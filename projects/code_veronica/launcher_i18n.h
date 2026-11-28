@@ -3437,7 +3437,7 @@ static const wchar_t* const k_original_language_text[LANG_COUNT][4] = {
 
 // Order matches Lang and Enhancement.
 inline const wchar_t* enhancement_text(int language,int option,bool description) {
-    static const wchar_t* const texts[LANG_COUNT][7][2]={
+    static const wchar_t* const texts[LANG_COUNT][8][2]={
         {
             {L"Animações suaves a 60 FPS",L"Câmeras, personagens, objetos e cenas. Selecione também 60 FPS."},
             {L"Confirmação aprimorada",L"Preserva toques curtos e permite confirmar textos enquanto corre e na tela inicial. Reinicie o jogo."},
@@ -3446,6 +3446,7 @@ inline const wchar_t* enhancement_text(int language,int option,bool description)
             {L"Contador de munição legível",L"Exibe munição carregada e reserva abaixo da arma. Reinicie o jogo."},
             {L"Ocultar launcher ao jogar",L"Oculta ao jogar ou retomar. As configurações continuam acessíveis; reaparece ao sair."},
             {L"Pular animações de elevadores e submarino",L"Você chega direto ao destino sem esperar a cena dos elevadores e do submarino. Reinicie o jogo."},
+            {L"Inventário mais rápido",L"Reduz o atraso do direcional no inventário, baú de itens, mapa e arquivos, deixando a troca de slots mais rápida e responsiva. Reinicie o jogo."},
         },
         {
             {L"Smooth 60 FPS animation",L"Cameras, actors, objects and cutscenes. Also select 60 FPS."},
@@ -3455,6 +3456,7 @@ inline const wchar_t* enhancement_text(int language,int option,bool description)
             {L"Readable ammunition counter",L"Show loaded rounds and carried reserve below the weapon. Restart the game."},
             {L"Hide launcher while playing",L"Hide on Play or Resume. Settings remain accessible; the launcher returns after exiting."},
             {L"Skip elevator and submarine animations",L"Arrive straight at the destination without waiting for elevator, lift, or submarine rides. Restart the game."},
+            {L"Faster inventory",L"Reduces directional input delay in the inventory, item box, map, and files for faster, more responsive slot navigation. Restart the game."},
         },
         {
             {L"Animaciones fluidas a 60 FPS",L"Cámaras, personajes, objetos y escenas. Selecciona también 60 FPS."},
@@ -3464,6 +3466,7 @@ inline const wchar_t* enhancement_text(int language,int option,bool description)
             {L"Contador de munición legible",L"Muestra la munición cargada y la reserva bajo el arma. Reinicia el juego."},
             {L"Ocultar launcher al jugar",L"Se oculta al jugar o reanudar. Los ajustes siguen accesibles; reaparece al salir."},
             {L"Omitir animaciones de ascensores y submarino",L"Llegas directo al destino sin esperar las escenas de los ascensores y del submarino. Reinicia el juego."},
+            {L"Inventario más rápido",L"Reduce el retraso direccional en el inventario, baúl de objetos, mapa y archivos, haciendo más ágil el cambio de espacios. Reinicia el juego."},
         },
         {
             {L"滑らかな60 FPSアニメーション",L"カメラ、キャラクター、オブジェクト、イベントシーン。フレーム上限も60 FPSに設定してください。"},
@@ -3473,6 +3476,7 @@ inline const wchar_t* enhancement_text(int language,int option,bool description)
             {L"見やすい弾数表示",L"装填済みの弾数と所持する予備弾数を武器の下に表示します。ゲームの再起動が必要です。"},
             {L"プレイ中はランチャーを隠す",L"開始・再開時に非表示にします。設定は引き続き開けます。終了後に再表示されます。"},
             {L"エレベーターと潜水艇の移動演出をスキップ",L"エレベーターや潜水艇の移動シーンを待たずに目的地へ直接到着します。ゲームの再起動が必要です。"},
+            {L"インベントリ操作の高速化",L"インベントリ、アイテムボックス、マップ、ファイルでの方向入力の遅延を抑え、スロット移動をより素早く快適にします。ゲームの再起動が必要です。"},
         },
         {
             {L"Animations fluides à 60 FPS",L"Caméras, personnages, objets et cinématiques. Sélectionnez aussi 60 FPS."},
@@ -3482,6 +3486,7 @@ inline const wchar_t* enhancement_text(int language,int option,bool description)
             {L"Compteur de munitions lisible",L"Affiche les munitions chargées et la réserve sous l’arme. Redémarrez le jeu."},
             {L"Masquer le lanceur en jouant",L"Masqué au lancement et à la reprise. Les réglages restent accessibles ; il revient après la fermeture du jeu."},
             {L"Passer les animations d’ascenseurs et du sous-marin",L"Arrivez directement à destination sans attendre les trajets des ascenseurs et du sous-marin. Redémarrez le jeu."},
+            {L"Inventaire plus rapide",L"Réduit le délai directionnel dans l’inventaire, le coffre, la carte et les documents pour une navigation plus réactive. Redémarrez le jeu."},
         },
         {
             {L"Flüssige 60-FPS-Animationen",L"Kamera, Figuren, Objekte und Zwischensequenzen. Zusätzlich 60 FPS auswählen."},
@@ -3491,6 +3496,7 @@ inline const wchar_t* enhancement_text(int language,int option,bool description)
             {L"Lesbare Munitionsanzeige",L"Geladene Munition und mitgeführte Reserve unter der Waffe anzeigen. Spielneustart nötig."},
             {L"Launcher beim Spielen ausblenden",L"Beim Starten und Fortsetzen ausblenden. Einstellungen bleiben erreichbar; nach Spielende erscheint er wieder."},
             {L"Aufzug- und U-Boot-Animationen überspringen",L"Komme direkt am Ziel an, ohne auf die Fahrten der Aufzüge und des U-Boots zu warten. Spielneustart nötig."},
+            {L"Schnelleres Inventar",L"Verringert die Eingabeverzögerung in Inventar, Objektbox, Karte und Akten für schnellere, direktere Slot-Navigation. Spielneustart nötig."},
         },
         {
             {L"Animazioni fluide a 60 FPS",L"Telecamere, personaggi, oggetti e filmati di gioco. Seleziona anche 60 FPS."},
@@ -3500,6 +3506,7 @@ inline const wchar_t* enhancement_text(int language,int option,bool description)
             {L"Contatore munizioni leggibile",L"Mostra munizioni caricate e riserva sotto l’arma. Riavvia il gioco."},
             {L"Nascondi launcher durante il gioco",L"Si nasconde all’avvio e alla ripresa. Le impostazioni restano accessibili; riappare all’uscita."},
             {L"Salta le animazioni di ascensori e sottomarino",L"Arrivi direttamente a destinazione senza aspettare i viaggi di ascensori e sottomarino. Riavvia il gioco."},
+            {L"Inventario più veloce",L"Riduce il ritardo direzionale in inventario, baule, mappa e file, rendendo il cambio di slot più rapido e reattivo. Riavvia il gioco."},
         },
         {
             {L"Płynne animacje 60 FPS",L"Kamery, postacie, obiekty i przerywniki. Wybierz również 60 FPS."},
@@ -3509,6 +3516,7 @@ inline const wchar_t* enhancement_text(int language,int option,bool description)
             {L"Czytelny licznik amunicji",L"Pokazuje załadowaną amunicję i zapas pod bronią. Uruchom grę ponownie."},
             {L"Ukryj launcher podczas gry",L"Ukrywa przy starcie i wznowieniu. Ustawienia pozostają dostępne; launcher wraca po wyjściu."},
             {L"Pomiń animacje wind i łodzi podwodnej",L"Trafiasz od razu do celu bez czekania na jazdy windami i rejs łodzią podwodną. Uruchom grę ponownie."},
+            {L"Szybszy ekwipunek",L"Zmniejsza opóźnienie kierunkowe w ekwipunku, skrzyni, mapie i aktach, przyspieszając i usprawniając nawigację. Uruchom grę ponownie."},
         },
         {
             {L"Akıcı 60 FPS animasyonlar",L"Kameralar, karakterler, nesneler ve ara sahneler. Ayrıca 60 FPS seçin."},
@@ -3518,6 +3526,7 @@ inline const wchar_t* enhancement_text(int language,int option,bool description)
             {L"Okunaklı mühimmat sayacı",L"Silahtaki mühimmatı ve taşınan yedeği silahın altında gösterir. Oyunu yeniden başlatın."},
             {L"Oynarken başlatıcıyı gizle",L"Başlatırken ve devam ederken gizlenir. Ayarlar erişilebilir kalır; çıkışta yeniden görünür."},
             {L"Asansör ve denizaltı animasyonlarını atla",L"Asansör ve denizaltı sahnelerini beklemeden doğrudan hedefe varırsınız. Oyunu yeniden başlatın."},
+            {L"Daha hızlı envanter",L"Envanter, eşya sandığı, harita ve dosyalardaki yön gecikmesini azaltarak slot geçişlerini daha hızlı ve akıcı yapar. Oyunu yeniden başlatın."},
         },
         {
             {L"حركة سلسة بمعدل 60 FPS",L"الكاميرات والشخصيات والعناصر والمشاهد. اختر أيضًا حد 60 FPS."},
@@ -3527,6 +3536,7 @@ inline const wchar_t* enhancement_text(int language,int option,bool description)
             {L"عداد ذخيرة واضح",L"يعرض الذخيرة المحشوة والاحتياطية أسفل السلاح. أعد تشغيل اللعبة."},
             {L"إخفاء المشغّل أثناء اللعب",L"يختفي عند البدء والاستئناف. تبقى الإعدادات متاحة ويظهر مجددًا بعد الخروج."},
             {L"تخطي رسوم المصاعد والغواصة",L"تصل مباشرة إلى الوجهة دون انتظار مشاهد المصاعد والغواصة. أعد تشغيل اللعبة."},
+            {L"مخزون أسرع",L"يقلّل تأخير الاتجاهات في المخزون وصندوق العناصر والخريطة والملفات لتنقل أسرع وأكثر استجابة. أعد تشغيل اللعبة."},
         },
         {
             {L"流畅的60 FPS动画",L"摄像机、角色、物件和即时演算过场。请同时将帧率上限设为60 FPS。"},
@@ -3536,6 +3546,7 @@ inline const wchar_t* enhancement_text(int language,int option,bool description)
             {L"清晰的弹药计数",L"在武器下方显示已装填弹药和携带的备用弹药。需要重启游戏。"},
             {L"游戏时隐藏启动器",L"开始或继续游戏时隐藏。仍可打开设置，退出游戏后会重新显示。"},
             {L"跳过电梯和潜艇动画",L"无需等待电梯和潜艇的过场行程，直接到达目的地。需要重启游戏。"},
+            {L"更快的物品栏",L"减少物品栏、储物箱、地图和文件中的方向键延迟，让格子切换更加迅速灵敏。需要重启游戏。"},
         },
         {
             {L"부드러운 60 FPS 애니메이션",L"카메라, 캐릭터, 사물 및 실시간 컷신. 프레임 제한도 60 FPS로 설정하세요."},
@@ -3545,6 +3556,7 @@ inline const wchar_t* enhancement_text(int language,int option,bool description)
             {L"읽기 쉬운 탄약 표시",L"무기 아래에 장전된 탄약과 소지한 예비 탄약을 표시합니다. 게임을 재시작하세요."},
             {L"플레이 중 런처 숨기기",L"시작하거나 재개할 때 숨깁니다. 설정은 계속 열 수 있으며 게임 종료 후 다시 표시됩니다."},
             {L"엘리베이터 및 잠수정 애니메이션 건너뛰기",L"엘리베이터와 잠수정 이동 장면을 기다리지 않고 바로 목적지에 도착합니다. 게임을 재시작하세요."},
+            {L"더 빠른 인벤토리",L"인벤토리, 아이템 박스, 지도, 파일에서 방향 입력 지연을 줄여 슬롯 이동을 더 빠르고 쾌적하게 만듭니다. 게임을 재시작하세요."},
         },
         {
             {L"Плавные анимации 60 FPS",L"Камеры, персонажи, объекты и игровые сцены. Также выберите 60 FPS."},
@@ -3554,6 +3566,7 @@ inline const wchar_t* enhancement_text(int language,int option,bool description)
             {L"Читаемый счётчик патронов",L"Показывает заряженные патроны и запас под оружием. Перезапустите игру."},
             {L"Скрывать лаунчер во время игры",L"Скрывает при запуске и продолжении. Настройки остаются доступны; после выхода лаунчер возвращается."},
             {L"Пропуск анимаций лифтов и подлодки",L"Вы сразу оказываетесь на месте, не дожидаясь сцен поездок на лифтах и подлодке. Перезапустите игру."},
+            {L"Более быстрый инвентарь",L"Уменьшает задержку крестовины в инвентаре, сундуке, карте и файлах, делая навигацию быстрее и отзывчивее. Перезапустите игру."},
         },
     };
     if(language<0||language>=LANG_COUNT)language=LANG_EN;

@@ -17,7 +17,7 @@
 extern "C" {
 extern uint8_t* vm_base;extern int g_pad_block;void* rsx_d3d12_window();
 uint32_t vm_read32(uint64_t);uint16_t vm_read16(uint64_t);uint8_t vm_read8(uint64_t);
-void vm_write32(uint64_t,uint32_t);void vm_write16(uint64_t,uint16_t);
+void vm_write32(uint64_t,uint32_t);void vm_write16(uint64_t,uint16_t);void vm_write8(uint64_t,uint8_t);
 uint32_t cv_modern_axes();
 }
 namespace {
@@ -29,6 +29,43 @@ float real(uint32_t a){uint32_t w=vm_read32(a);float f;memcpy(&f,&w,4);return f;
 bool focused(){return !g_pad_block&&GetForegroundWindow()==static_cast<HWND>(rsx_d3d12_window());}
 void reset(){held.reset();steer=false;}
 std::wstring ini(){wchar_t path[32768];GetModuleFileNameW(nullptr,path,32768);return (std::filesystem::path(path).parent_path()/L"cv_launcher.ini").wstring();}
+// Optional responsive inventory navigation (opt-in, off by default):
+// 5-frame initial hold (~167 ms), 2.5-frame repeat (~83 ms, alternating 2/3),
+// and instant reset when switching directions without releasing to neutral.
+void fast_inventory_tick(uint32_t pad){
+ static uint32_t prev_dir=0;
+ static bool short_step=true;
+ if(!cv_options::enabled("CV_FAST_INVENTORY"))return;
+ const uint32_t state=vm_read32(CV_SCENE_SYSTEM);
+ if(!readable(state,0x78)||!readable(CV_SCENE_INVENTORY+0x98,2)){prev_dir=0;short_step=true;return;}
+ const uint32_t tasks=vm_read32(state+0x64)&~vm_read32(state+0x68);
+ if(!(tasks&0x200)||!(vm_read32(state+0x70)&8)){prev_dir=0;short_step=true;return;}
+ const uint32_t dir=pad&0xFu;
+ if(!dir){prev_dir=0;short_step=true;return;}
+ if(prev_dir&&dir!=prev_dir){
+  vm_write8(CV_SCENE_INVENTORY+0x98,0);
+  vm_write8(CV_SCENE_INVENTORY+0x99,0);
+  prev_dir=dir;
+  short_step=true;
+  return;
+ }
+ const uint8_t init=vm_read8(CV_SCENE_INVENTORY+0x98);
+ const uint8_t rep=vm_read8(CV_SCENE_INVENTORY+0x99);
+ if(init>=5&&init<11){
+  vm_write8(CV_SCENE_INVENTORY+0x98,11);
+  vm_write8(CV_SCENE_INVENTORY+0x99,3);
+  short_step=true;
+ }else if(init>=11){
+  if(short_step&&rep>=1&&rep<3){
+   vm_write8(CV_SCENE_INVENTORY+0x99,3);
+   short_step=false;
+  }else if(!short_step&&rep>=2&&rep<3){
+   vm_write8(CV_SCENE_INVENTORY+0x99,3);
+   short_step=true;
+  }
+ }
+ prev_dir=dir;
+}
 }
 extern "C" int cv_modern_get(){return modern;}
 extern "C" void cv_modern_set(int value){modern=value!=0;generation++;}
@@ -46,6 +83,7 @@ extern "C" uint32_t cv_controls_previous(uint32_t previous){
  return previous;
 }
 extern "C" uint32_t cv_controls_input(uint32_t pad){
+ fast_inventory_tick(pad);
  steer=false;if(seen!=generation){seen=generation;reset();}
  if(!modern||!focused()||cv_quick::consumes_stick()){reset();return pad;}
  const auto inv=cv_items::read();if(!inv.valid||!inv.playing||!readable(EXP_PLAYER_PTR,4)){reset();return pad;}

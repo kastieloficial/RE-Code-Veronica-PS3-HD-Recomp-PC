@@ -281,7 +281,7 @@ struct Settings {
     int contrast = 100;   /* 50..180 percent */
     int saturation = 100; /* 0..200 percent */
     int sharpness = 0;    /* FSR 1 RCAS, 0..100 percent in steps of 10; 0 off */
-    bool enhancements[7] = {}; // opt-in; applied at the next game start
+    bool enhancements[8] = {}; // opt-in; applied at the next game start
     bool patch[8] = {};    /* k_patches on/off */
     int door_skip_mode = 0;/* 0 off, 1 classic, 2 fast, 3 supreme (mutually exclusive) */
     int layout = 2;        /* button icons: 0 PlayStation, 1 Xbox, 2 automatic, 3 keyboard, 4 Nintendo Switch */
@@ -355,13 +355,13 @@ const PatchOpt k_patches[] = {
     { "cv_one_hit_kill", S_CHEAT_OHK_T, S_CHEAT_OHK_D, S_PATCH_LOGO_C },
 };
 const int NPATCHES = sizeof k_patches / sizeof k_patches[0];
-enum Enhancement { E_SMOOTH, E_INPUT, E_NOTICES, E_DOF, E_AMMO, E_HIDE, E_SKIP_TRANSITIONS, E_COUNT };
+enum Enhancement { E_SMOOTH, E_INPUT, E_NOTICES, E_DOF, E_AMMO, E_HIDE, E_SKIP_TRANSITIONS, E_FAST_INVENTORY, E_COUNT };
 static_assert(E_COUNT==sizeof(Settings::enhancements)/sizeof(bool),"one stored switch per enhancement");
 /* E_SKIP_TRANSITIONS: cv_test_tools.cpp elevator_skip (the area 7 elevator goes straight to the chosen floor) and
  * submarine_skip (the area 1 / area 4 voyage is not played; the character is inside, at the panel) and lift_skip
  * (the area 8 lift, up and down) and cave_lift_skip (the area 7 cave lift: its call and its ride). */
-const char* const enhancement_env[E_COUNT]={"CV_SMOOTH_ANIMATION","CV_INPUT_COMFORT","CV_SKIP_START_NOTICES","CV_DISABLE_DOF","CV_AMMO_READOUT","CV_HIDE_LAUNCHER","CV_SKIP_EVENTS"};
-const wchar_t* const enhancement_keys[E_COUNT]={L"smooth_animation",L"input_comfort",L"skip_start_notices",L"disable_dof",L"ammo_readout",L"hide_launcher",L"skip_transitions"};
+const char* const enhancement_env[E_COUNT]={"CV_SMOOTH_ANIMATION","CV_INPUT_COMFORT","CV_SKIP_START_NOTICES","CV_DISABLE_DOF","CV_AMMO_READOUT","CV_HIDE_LAUNCHER","CV_SKIP_EVENTS","CV_FAST_INVENTORY"};
+const wchar_t* const enhancement_keys[E_COUNT]={L"smooth_animation",L"input_comfort",L"skip_start_notices",L"disable_dof",L"ammo_readout",L"hide_launcher",L"skip_transitions",L"fast_inventory"};
 
 /* Infinite health and ammunition: shown on the Inventario page, beside the
  * item menu, rather than with the game patches. */
@@ -1113,7 +1113,7 @@ void section(Graphics& gr, const std::wstring& t, float x, float y, float w, con
 
 
 /* Release shown under the sidebar, beside the credit. Bump it per release. */
-const wchar_t* const k_launcher_version = L"v2.2.9";
+const wchar_t* const k_launcher_version = L"v2.3.0";
 extern "C" const wchar_t* cv_launcher_version(void) { return k_launcher_version; }   /* cv_discord.cpp */
 
 /* ---------------------------------------------------------------- updates
@@ -1939,13 +1939,20 @@ void draw_patches(Graphics& gr, const Font& head, const Font& body, const Font& 
         if (i == 0) {
             door_skip_card(gr, x, y, w, body, fsm);
             y += 158;
+            patch_card(gr, x, y, w, 56, g.s.enhancements[E_FAST_INVENTORY], !g.running, ID_ENHANCEMENT + E_FAST_INVENTORY,
+                       enhancement_text(g_lang, E_FAST_INVENTORY, false), enhancement_text(g_lang, E_FAST_INVENTORY, true),
+                       T(S_PATCH_LOGO_C), false, body, fsm);
+            y += 62;
             continue;
         }
         patch_card(gr, x, y, w, 50, g.s.patch[i], true, ID_PATCH + i, T(k_patches[i].title), T(k_patches[i].desc),
                    T(k_patches[i].credit), false, body, fsm);
         y += 56;
     }
-    draw_enhancement(gr,x,y,w,E_NOTICES,body,fsm);
+    patch_card(gr, x, y, w, 56, g.s.enhancements[E_NOTICES], !g.running, ID_ENHANCEMENT + E_NOTICES,
+               enhancement_text(g_lang, E_NOTICES, false), enhancement_text(g_lang, E_NOTICES, true),
+               T(S_PATCH_LOGO_C), false, body, fsm);
+    y += 62;
     /* patches from files: made by the player or shared by others */
     y += 10;
     section(gr, T(S_PATCH_CUSTOM_T), x, y, w, head);
