@@ -1123,7 +1123,7 @@ void section(Graphics& gr, const std::wstring& t, float x, float y, float w, con
 
 
 /* Release shown under the sidebar, beside the credit. Bump it per release. */
-const wchar_t* const k_launcher_version = L"v2.4.1";
+const wchar_t* const k_launcher_version = L"v2.4.2";
 extern "C" const wchar_t* cv_launcher_version(void) { return k_launcher_version; }   /* cv_discord.cpp */
 
 /* ---------------------------------------------------------------- updates
@@ -1600,7 +1600,10 @@ void draw_inicio(Graphics& gr,const Font& head,const Font& body,const Font&,cons
  text(gr,cv_enhanced_text::get(g_lang,cv_enhanced_text::RestartApply),x,688,hint_font,C_DIM,StringAlignmentNear,w,24);
  text(gr,cv_dof_help(g_lang),x,718,hint_font,C_DIM,StringAlignmentNear,w,32);
  std::wstring note=T(g.s.fps?S_FPS_NOTE_60:S_FPS_NOTE_30);if(g.s.fps&&g.s.frame_generation&&frame_generation_allowed())note+=L"\n"+std::wstring(T(S_FPS_NOTE_FG));if(g.s.vsync&&!(g.s.fps&&g.s.frame_generation&&frame_generation_allowed()))note+=L"\n"+std::wstring(T(S_FPS_NOTE_VSYNC));if(g.s.frame_pace&&!opt30_comparison()&&!(g.s.fps&&g.s.frame_generation&&frame_generation_allowed()))note+=L"\n"+std::wstring(T(S_FPS_NOTE_PACE));
- StringFormat sf;sf.SetLineAlignment(StringAlignmentNear);if(g_lang==LANG_AR)sf.SetFormatFlags(StringFormatFlagsDirectionRightToLeft);SolidBrush ink(C_DIM);gr.DrawString(note.c_str(),-1,&hint_font,RectF(x,748,w,60),&sf,&ink);g_page_end=808;
+ StringFormat sf;sf.SetLineAlignment(StringAlignmentNear);if(g_lang==LANG_AR)sf.SetFormatFlags(StringFormatFlagsDirectionRightToLeft);SolidBrush ink(C_DIM);
+ /* The note grows with VSync and frame pacing on: size it to its text so no paragraph is clipped and the page scrolls to it. */
+ RectF note_size;gr.MeasureString(note.c_str(),-1,&hint_font,RectF(0,0,w,100000.f),&sf,&note_size);const float note_h=std::max(60.f,note_size.Height+4);
+ gr.DrawString(note.c_str(),-1,&hint_font,RectF(x,748,w,note_h),&sf,&ink);g_page_end=748+note_h;
 }
 
 void path_row(Graphics& gr, float x, float y, const std::wstring& label, const std::wstring& value,

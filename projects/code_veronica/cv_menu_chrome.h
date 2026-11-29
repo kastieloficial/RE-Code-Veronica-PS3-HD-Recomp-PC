@@ -86,10 +86,10 @@ inline void legend(TextBatch& b,int kind){
  };
  if(keyboard){
   add({key(PA_UP),key(PA_DOWN)},Navigate);add({key(PA_LEFT),key(PA_RIGHT)},AdjustShort);
-  add({key(PA_CROSS)},ConfirmHint);add({key(PA_CIRCLE)},BackHint);
+  add({key(PA_CROSS)},ConfirmHint);   // no Back hint: the list's own Back row returns, and E is the next-tab key here
  }else{
   add({pad(PB_UP),pad(PB_DOWN)},Navigate);add({pad(PB_LEFT),pad(PB_RIGHT)},AdjustShort);
-  add({pad(PB_SOUTH)},ConfirmHint);add({pad(PB_EAST)},BackHint);   // Cross / Circle: A / B on Xbox, B / A on Switch
+  add({pad(PB_SOUTH)},ConfirmHint);   // Cross: A on Xbox, B on Switch. No Back hint: the list has its own Back row
  }
  if(items.empty())return;
  constexpr float kIconGap=3,kLabelGap=5,kItemGap=22;

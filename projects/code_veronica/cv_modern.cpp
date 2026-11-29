@@ -32,11 +32,12 @@ bool focused(){return !g_pad_block&&GetForegroundWindow()==static_cast<HWND>(rsx
 void reset(){held.reset();steer=false;}
 std::wstring ini(){wchar_t path[32768];GetModuleFileNameW(nullptr,path,32768);return (std::filesystem::path(path).parent_path()/L"cv_launcher.ini").wstring();}
 // Optional responsive inventory navigation (opt-in, off by default):
-// 5-frame initial hold (~167 ms), 2.5-frame repeat (~83 ms, alternating 2/3),
-// and instant reset when switching directions without releasing to neutral.
+// 5-frame initial hold (~167 ms), a steady 3-frame repeat (~100 ms; the old
+// 2.5-frame repeat alternated 2/3 and could step twice on a quick press), and
+// an instant reset when switching directions without releasing to neutral.
 void fast_inventory_tick(uint32_t pad){
  static uint32_t prev_dir=0;
- static bool short_step=true;
+ static bool short_step=true;(void)short_step;
  if(!cv_options::enabled("CV_FAST_INVENTORY"))return;
  const uint32_t state=vm_read32(CV_SCENE_SYSTEM);
  if(!readable(state,0x78)||!readable(CV_SCENE_INVENTORY+0x98,2)){prev_dir=0;short_step=true;return;}
@@ -57,14 +58,8 @@ void fast_inventory_tick(uint32_t pad){
   vm_write8(CV_SCENE_INVENTORY+0x98,11);
   vm_write8(CV_SCENE_INVENTORY+0x99,3);
   short_step=true;
- }else if(init>=11){
-  if(short_step&&rep>=1&&rep<3){
-   vm_write8(CV_SCENE_INVENTORY+0x99,3);
-   short_step=false;
-  }else if(!short_step&&rep>=2&&rep<3){
-   vm_write8(CV_SCENE_INVENTORY+0x99,3);
-   short_step=true;
-  }
+ }else if(init>=11&&rep>=2&&rep<3){
+  vm_write8(CV_SCENE_INVENTORY+0x99,3);   // the 3-frame step every time (the 2-frame one stepped twice on quick presses)
  }
  prev_dir=dir;
 }
