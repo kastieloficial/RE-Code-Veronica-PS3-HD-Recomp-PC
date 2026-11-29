@@ -17,7 +17,7 @@
 
 **Audio fixes**
 - **Stuck loud loop after Antarctica (reported by players):** the plane's engine loop from Claire's arrival in Antarctica could keep playing for the rest of the game — through Chris's part and even on the title screen. When the game rebuilds its sound system (the Disc 1 ↔ Disc 2 swap and the return to the title), any sound left from the old system is now silenced.
-- **Wrong sounds after skipped elevator rides:** with "Skip elevator and submarine animations" on, a ride could be cut while the game was still loading the scene's sounds, so the next room kept the elevator's sound set (for example, Chris's cave lift left the zombie room with another creature's sounds). Every skipped ride now waits for the sound loading to finish (a fraction of a second) before moving on.
+- **Wrong sounds after Chris's cave lift:** with "Skip elevator and submarine animations" on, the cave lift's ride was cut while the game was still loading the scene's sounds, so the zombie room above kept the lift's sound set and its zombies sounded like another creature. The skip now waits for that sound loading to finish (a fraction of a second) before moving on.
 
 Downloads: extract the complete **CodeVeronica-PC-v2.4.0.zip** and open **Code Veronica.exe**. Keep `bin/` and `assets/` alongside it. **Veronica-PKG-Extractor-v1.0.1.zip** is supplied separately and is unchanged. Supply your own original PS3 game files; no original game archives, 3D models, saves or personal settings are included.
 
@@ -38,6 +38,6 @@ Downloads: extract the complete **CodeVeronica-PC-v2.4.0.zip** and open **Code V
 
 **Correções de áudio**
 - **Som alto preso depois da Antártida (relatado por jogadores):** o loop do motor do avião, da chegada da Claire na Antártida, podia continuar tocando pelo resto do jogo — na parte do Chris e até na tela de título. Quando o jogo recarrega o sistema de som (troca do Disco 1 ↔ Disco 2 e volta ao título), qualquer som que tenha sobrado do sistema antigo agora é silenciado.
-- **Sons errados depois de pular elevadores:** com "Pular animações de elevadores e submarino" ligado, a viagem podia ser cortada enquanto o jogo ainda carregava os sons da cena, e a sala seguinte ficava com os sons do elevador (por exemplo, o elevador da caverna do Chris deixava a sala dos zumbis com os sons de outro bicho). Agora todo pulo espera o carregamento dos sons terminar (uma fração de segundo) antes de seguir.
+- **Sons errados depois do elevador da caverna do Chris:** com "Pular animações de elevadores e submarino" ligado, a viagem desse elevador era cortada enquanto o jogo ainda carregava os sons da cena, e a sala dos zumbis lá em cima ficava com os sons do elevador — os zumbis soavam como outro bicho. Agora esse pulo espera o carregamento dos sons terminar (uma fração de segundo) antes de seguir.
 
 Downloads: extraia o **CodeVeronica-PC-v2.4.0.zip** completo e abra **Code Veronica.exe**, mantendo `bin/` e `assets/` ao lado. **Veronica-PKG-Extractor-v1.0.1.zip** acompanha em arquivo separado, sem alterações. Forneça seus arquivos originais do jogo PS3; nenhum arquivo original do jogo, modelo 3D, save ou configuração pessoal acompanha o pacote.

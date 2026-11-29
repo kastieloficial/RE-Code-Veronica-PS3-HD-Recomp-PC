@@ -549,24 +549,10 @@ inline void title_probe() {}
 // runs 5-7 s and the script changes room. A ride writes no lasting state (system block diff before/after each of the six
 // rides), so the same door request the script makes at the end of the ride gives the same result. The script's request,
 // logged at +2A6A0 on natural rides: kind 2, area 7, the floor's room and variant, door animation 0x29.
-// A skip's trigger is often a scene's first frame, which is also when the sound monitor (state +0x1B130) loads that
-// variant's sounds. A door request taken while it is busy leaves the next room with this room's sound set (the zombies of
-// rm_70C sounded like another enemy, 2026-11-28). So a skip whose trigger is seen then holds it (the gate) and acts a few
-// frames later, once the monitor is idle, as long as the same room and variant are still loaded.
-struct SoundGate {bool armed=false;uint32_t where=0;};
-uint32_t scene_key() {return uint32_t(vm_read8(state_base+0x95))<<16|uint32_t(vm_read8(state_base+0x96))<<8|vm_read8(state_base+0x98);}
-// The trigger was seen and is being held (still the same scene).
-bool gate_held(SoundGate& g) {if(g.armed&&g.where!=scene_key())g.armed=false;return g.armed;}
-// True: act now. False: the monitor is busy; the trigger is held for the next frames.
-bool gate_ready(SoundGate& g) {
-    if(vm_read32(state_base+0x1B130)!=0){g.armed=true;g.where=scene_key();return false;}
-    g.armed=false;return true;
-}
 void elevator_skip(ppu_context* ctx) {
     static const bool on=cv_options::enabled("CV_SKIP_EVENTS");
-    if(!on||!mapped(state_base,0x2A6AC))return;
+    if(!on||!mapped(state_base,0x289E0))return;
     static bool confirmed=false;
-    static SoundGate gate;
     const uint32_t f74=vm_read32(state_base+0x74);
     const bool now=(f74&0x1000)!=0;
     const bool edge=now&&!confirmed;
@@ -575,8 +561,7 @@ void elevator_skip(ppu_context* ctx) {
     // 2026-11-26: same floor menu and floor word, its floors at rm_315, rm_303 and rm_30C, all at arrival point 0).
     const uint32_t area=vm_read8(state_base+0x95),room=vm_read8(state_base+0x96);
     const bool chris=area==7&&room==1,claire=area==3&&room==0x16;
-    const bool held=gate_held(gate);
-    if((!held&&(!edge||(f74&7)!=4))||(!chris&&!claire)||!live_character())return;
+    if(!edge||(!chris&&!claire)||(f74&7)!=4||!live_character())return;
     // entry: the arrival point, the byte +97 the script writes beside its door request (+94 reads 01 area room entry);
     // Chris's 2F has its elevator door at entry 1, the other floors at 0. Without it the character lands at 0,0,0.
     struct Arrival {uint8_t room,variant,entry;};
@@ -590,7 +575,6 @@ void elevator_skip(ppu_context* ctx) {
     // on event flag 0x15D (state+0xC8 bit 0x04, set by Wesker scene rm_70B/rm_710, cleared by rm_7191):
     // 0 -> rm_7190 (entry 0, zombies), 1 -> rm_7191 (entry 1, Seeker/Hunter).
     if(chris&&floor==1)entry=(vm_read32(state_base+0xC8)&0x00000004u)?1:0;
-    if(!gate_ready(gate))return;
     // At the end of a natural ride the script clears bit 4 of +70 and +74 in the same frame as its door request.
     vm_write32(state_base+0x70,vm_read32(state_base+0x70)&~4u);
     vm_write32(state_base+0x74,vm_read32(state_base+0x74)&~4u);
@@ -623,10 +607,7 @@ void lift_skip(ppu_context* ctx) {
     const uint32_t area=vm_read8(state_base+0x95);
     if((area!=8&&area!=4)||vm_read8(state_base+0x96)!=4)return;
     const uint32_t variant=vm_read8(state_base+0x98),f74=vm_read32(state_base+0x74),a4=vm_read32(state_base+0xA4);
-    static SoundGate gate;
-    if(variant!=0&&variant!=3)return;
-    if(!gate_held(gate)&&(vm_read32(state_base+0x2A6A0)==0||(f74&7)!=4||!(a4&0x08000000u)))return;
-    if(!gate_ready(gate))return;
+    if((variant!=0&&variant!=3)||vm_read32(state_base+0x2A6A0)==0||(f74&7)!=4||!(a4&0x08000000u))return;
     const bool up=variant==0,chris=area==8;
     if(!up)vm_write32(state_base+0xA4,a4&~0x08000000u);
     vm_write32(state_base+0x70,vm_read32(state_base+0x70)&~4u);
@@ -691,11 +672,9 @@ void area9_lift_skip(ppu_context* ctx,uint32_t previous_room) {
     if(!on||!mapped(state_base,0x2A6AC)||!live_character())return;
     if(vm_read8(state_base+0x95)!=9||vm_read8(state_base+0x96)!=0x0A||vm_read8(state_base+0x98)!=2)return;
     const uint32_t f74=vm_read32(state_base+0x74);
-    static SoundGate gate;
-    if(!gate_held(gate)&&(vm_read32(state_base+0x2A6A0)==0||(f74&7)!=4))return;
+    if(vm_read32(state_base+0x2A6A0)==0||(f74&7)!=4)return;
     const bool from_90d=(previous_room>>8)==0x090D,from_top=(previous_room>>8)==0x090A&&(previous_room&0xFF)!=2;
     if(!from_90d&&!from_top)return;   // came in some other way: the ride plays as in the original
-    if(!gate_ready(gate))return;
     const uint32_t d0=vm_read32(state_base+0xD0);
     vm_write32(state_base+0xD0,from_90d?d0&~0x2000u:d0|0x2000u);
     vm_write32(state_base+0x70,vm_read32(state_base+0x70)&~4u);
@@ -715,10 +694,7 @@ void area9_second_lift_skip(ppu_context* ctx) {
     if(!on||!mapped(state_base,0x2A6AC)||!live_character())return;
     if(vm_read8(state_base+0x95)!=9||vm_read8(state_base+0x96)!=0x10)return;
     const uint32_t variant=vm_read8(state_base+0x98),f74=vm_read32(state_base+0x74);
-    static SoundGate gate;
-    if(variant!=2&&variant!=3)return;
-    if(!gate_held(gate)&&(vm_read32(state_base+0x2A6A0)==0||(f74&7)!=4))return;
-    if(!gate_ready(gate))return;
+    if((variant!=2&&variant!=3)||vm_read32(state_base+0x2A6A0)==0||(f74&7)!=4)return;
     const bool up=variant==3;
     vm_write32(state_base+0x70,vm_read32(state_base+0x70)&~4u);
     vm_write32(state_base+0x74,f74&~4u);
@@ -742,10 +718,8 @@ void story_ride_skip(ppu_context* ctx) {
     const uint32_t f74=vm_read32(state_base+0x74);
     if(!in_car){from_scene=false;return;}
     if(f74&0x80)from_scene=true;   // arrived by the scene's door
-    static SoundGate gate;
-    const bool held=gate_held(gate);
     // +74 & 7 is 4 (script) or 6 (script and the fade in): the cut may land while the screen is still dark.
-    if(!from_scene||(!held&&(vm_read32(state_base+0x2A6A0)==0||((f74&7)!=4&&(f74&7)!=6))))return;
+    if(!from_scene||vm_read32(state_base+0x2A6A0)==0||((f74&7)!=4&&(f74&7)!=6))return;
     const uint32_t a4=vm_read32(state_base+0xA4);
     if(!(vm_read32(state_base+0xBC)&0x00010000u)||!(a4&0x200u))return;   // the ride's script not started, or already ended
     // The script's opening (fade in, ~0.8 s) finishes switching the character from Steve to Claire: cutting on its first
@@ -753,8 +727,7 @@ void story_ride_skip(ppu_context* ctx) {
     // showed the start of the ride; cutting at the car's first move (y >= 0.05) kept the voice but let the lift's sound
     // start. Now: the first frame of the fade in (+74 bit 2), the car still at rest and the screen dark.
     // Fallbacks if Steve's voice comes back: y >= 0.05 (kept the voice), then (f74&2)==0 and y >= 3.
-    if(!held&&!(f74&2))return;
-    if(!gate_ready(gate))return;
+    if(!(f74&2))return;
     vm_write32(state_base+0xA4,a4&~0x200u);
     vm_write32(state_base+0x70,vm_read32(state_base+0x70)&~4u);
     vm_write32(state_base+0x74,f74&~6u);   // the script bit and, when the cut lands in it, the fade in
@@ -774,10 +747,8 @@ void steve_voyage_skip(ppu_context* ctx) {
     if(!on||!mapped(state_base,0x2A6AC)||!live_character())return;
     if(vm_read8(state_base+0x95)!=1||vm_read8(state_base+0x96)!=0x0E||vm_read8(state_base+0x98)!=0)return;
     const uint32_t f74=vm_read32(state_base+0x74);
-    static SoundGate gate;
-    if(!gate_held(gate)&&(vm_read32(state_base+0x2A6A4)!=0x41||vm_read32(state_base+0x2A6A0)!=3||(f74&7)!=4))return;   // came by the scene's door
+    if(vm_read32(state_base+0x2A6A4)!=0x41||vm_read32(state_base+0x2A6A0)!=3||(f74&7)!=4)return;   // came by the scene's door
     if(!(vm_read32(state_base+0x270)&0x00800000u))return;   // the voyage's first frame not run yet
-    if(!gate_ready(gate))return;
     vm_write32(state_base+0x70,vm_read32(state_base+0x70)&~4u);
     vm_write32(state_base+0x74,f74&~4u);
     vm_write8(state_base+0x97,0);
@@ -799,9 +770,7 @@ void countdown_lift_skip(ppu_context* ctx) {
     const bool a4=(vm_read32(state_base+0xA4)&0x08000000u)!=0,started=a4&&!a4_was;
     a4_was=a4;
     // Phase 1: cut the ~3 s unskippable warehouse countdown scene straight into rm_317 v0.
-    static SoundGate gate1;
-    if(area==4&&room==4&&(variant==1||variant==2)&&(gate_held(gate1)||(started&&(f74&7)==4))) {
-        if(!gate_ready(gate1))return;
+    if(area==4&&room==4&&(variant==1||variant==2)&&started&&(f74&7)==4) {
         vm_write32(state_base+0x70,f70&~4u);vm_write32(state_base+0x74,f74&~4u);vm_write8(state_base+0x97,0);
         call_door(ctx,0x62,3,0x17,0,0x21);
         std::printf("[EVENT-SKIP] countdown lift: warehouse scene skipped\n");std::fflush(stdout);
@@ -819,7 +788,6 @@ void countdown_lift_skip(ppu_context* ctx) {
     if(!alfred_seen)return;
     if((f74&7)!=4&&(f74&7)!=6)return;
     if((f70&0x01004000u)!=0x01004000u||(f70&0x0200u))return;
-    if(vm_read32(state_base+0x1B130)!=0)return;   // sound monitor busy: the conditions above hold, try again next frame
     // Phase 3: Alfred's scene ended or was skipped -> cut the final lift ride straight to rm_309 v1.
     alfred_seen=false;pending_c0=true;
     vm_write32(state_base+0x70,f70&~4u);vm_write32(state_base+0x74,f74&~0x10000006u);vm_write8(state_base+0x97,1);
@@ -837,13 +805,11 @@ void submarine_skip(ppu_context* ctx) {
     const uint32_t step=vm_read32(state_base+0x2A6A0),f74=vm_read32(state_base+0x74);
     if(!far_side&&!rockfort){place=false;return;}
     if(variant==1) {
-        static SoundGate gate;
-        if(!gate_held(gate)&&(step!=3||(f74&7)!=4))return;   // the voyage's script running
+        if(step!=3||(f74&7)!=4)return;   // the voyage's script running
         // The flags the voyage flips in its first frame: wait for them, so the rest is reached with its own values.
         const bool flipped=far_side?!(vm_read32(state_base+0xB4)&0x00200000u)&&(vm_read32(state_base+0x270)&0x00800000u)
                                    :(vm_read32(state_base+0xB4)&0x00200000u)&&!(vm_read32(state_base+0x270)&0x00800000u);
         if(!flipped)return;
-        if(!gate_ready(gate))return;
         vm_write32(state_base+0x70,vm_read32(state_base+0x70)&~4u);
         vm_write32(state_base+0x74,f74&~4u);
         vm_write8(state_base+0x97,0);
