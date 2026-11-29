@@ -240,8 +240,9 @@ s32 cellAtracSetDataAndGetMemSize(u32 pHandle, u32 pucBufferAddr, u32 uiReadByte
         if (uiReadByte >= PS3_AUDIO_FP_BYTES && ps3_audio_is_voice_content(file, uiReadByte, &fp)) { s->is_voice = 1; why = "content"; }
         else if (ps3_audio_is_voice(pucBufferAddr)) { s->is_voice = 1; why = "registry"; }
         if (ps3_audio_log_enabled())
-            fprintf(stderr, "[audio] SetData handle=0x%08X buffer=0x%08X bytes=%u fp=%016llX class=%s reason=%s\n", pHandle,
-                    pucBufferAddr, uiReadByte, (unsigned long long)fp, s->is_voice ? "voice" : "music", why);
+            ps3_audio_logf("[audio-atrac] SetData handle=0x%08X buf=0x%08X bytes=%u fp=%016llX class=%s(%s) ch=%u frames=%u loop=[%d,%d)%s",
+                    pHandle, pucBufferAddr, uiReadByte, (unsigned long long)fp, s->is_voice ? "voice" : "music", why,
+                    t.channels, t.data_bytes / t.block_align, t.loop_start, t.loop_end, stream ? " stream" : "");
     }
     s->file = file;
     s->t = t;
@@ -293,6 +294,9 @@ s32 cellAtracDeleteDecoder(u32 pHandle)
 {
     AtracSlot* s = slot_of(pHandle);
     if (!s) return (s32)CELL_ATRAC_ERROR_UNSET_DATA;
+    if (ps3_audio_log_enabled())
+        ps3_audio_logf("[audio-atrac] DELETE handle=0x%08X class=%s pos=%d/%d",
+                       pHandle, s->is_voice ? "voice" : "music", s->pos, s->t.end);
     slot_free(s);
     return CELL_OK;
 }
@@ -308,11 +312,16 @@ s32 cellAtracDecode(u32 pHandle, u32 pfOutAddr, u32 puiSamples, u32 puiFinishfla
     if (puiSamples) vm_write32(puiSamples, 0);
     if (s->pos >= (looping(s) ? s->t.loop_end : s->t.end)) {
         if (!looping(s)) {
+            if (ps3_audio_log_enabled())
+                ps3_audio_logf("[audio-atrac] FINISH handle=0x%08X class=%s", pHandle, s->is_voice ? "voice" : "music");
             if (puiFinishflag) vm_write32(puiFinishflag, 1);
             return (s32)CELL_ATRAC_ERROR_ALLDATA_WAS_DECODED;
         }
         s->pos = s->t.loop_start;
         if (s->loop_num > 0) s->loop_num--;
+        if (ps3_audio_log_enabled())
+            ps3_audio_logf("[audio-atrac] LOOP-WRAP handle=0x%08X class=%s loop_rem=%d",
+                           pHandle, s->is_voice ? "voice" : "music", s->loop_num);
     }
     const s32 limit = looping(s) ? s->t.loop_end : s->t.end;
     const s32 k = s->pos / AT3P_SAMPLES, at = s->pos - k * AT3P_SAMPLES;
@@ -414,6 +423,9 @@ s32 cellAtracSetLoopNum(u32 pHandle, s32 iLoopNum)
     if (!s) return (s32)CELL_ATRAC_ERROR_UNSET_DATA;
     if (s->t.loop_start < 0 && iLoopNum != 0) return (s32)CELL_ATRAC_ERROR_UNSET_LOOP_NUM;
     s->loop_num = iLoopNum;
+    if (ps3_audio_log_enabled())
+        ps3_audio_logf("[audio-atrac] SET-LOOP handle=0x%08X class=%s loop=%d",
+                       pHandle, s->is_voice ? "voice" : "music", iLoopNum);
     return CELL_OK;
 }
 
@@ -432,6 +444,9 @@ s32 cellAtracResetPlayPosition(u32 pHandle, u32 uiSample, u32 uiWriteByte)
     const s32 p = s->t.first + (s32)uiSample;
     if (p >= s->t.end) return (s32)CELL_ATRAC_ERROR_ILLEGAL_SAMPLE;
     s->pos = p;
+    if (ps3_audio_log_enabled())
+        ps3_audio_logf("[audio-atrac] RESET handle=0x%08X class=%s sample=%u write=%u",
+                       pHandle, s->is_voice ? "voice" : "music", uiSample, uiWriteByte);
     if (s->stream && s->missing && uiWriteByte) {
         /* The title refilled the ring from its start, reading from the
          * offset GetBufferInfoForResetting gave it. */

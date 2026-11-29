@@ -15,8 +15,13 @@ static inline float ps3_audio_gain_float(float sample,int percent) {return perce
  * was last filled from "sound/voice" is a voice, anything else is music.
  * CV_AUDIO_LOG=1 writes a diagnostic line per classified read. */
 void ps3_audio_track_read(const char* path,uint32_t guest_addr,uint64_t bytes);
+/* Counts the sound system (re)initialisations: the game reads sound/bio_cv_cvdsman_disc*.srd at boot, at the
+ * Disc 1 <-> Disc 2 swap and on the way back to the title. ms_atrac3.c silences the MultiStream voices left from
+ * before (issue #56). */
+unsigned ps3_audio_sound_reinit_count(void);
 int ps3_audio_is_voice(uint32_t guest_addr);
 int ps3_audio_log_enabled(void);
+void ps3_audio_logf(const char* fmt, ...);
 /* Content fingerprint: the voices are loose .at3 files (sound/voice/disc1|disc2) whose RIFF
  * headers are nearly unique. The index is built once from PS3_VFS_ROOT; ATRAC data whose
  * first PS3_AUDIO_FP_BYTES bytes match a voice file is a voice, wherever it was copied to. */

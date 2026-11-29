@@ -40,6 +40,13 @@
 #include "../../third_party/at3_standalone/at3_bridge.h"
 #include <stdio.h>
 #include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+static unsigned long long ms_now_ms(void) { return GetTickCount64(); }
+#else
+static unsigned long long ms_now_ms(void) { return 0; }
+#endif
 
 #define FRAME_SAMPLES 1024
 #define STATE_BYTES   4992u
@@ -60,6 +67,14 @@ typedef struct {
     int16_t cur[FRAME_SAMPLES];
     int n_ahead;
     Ahead ahead[AHEAD];
+    uint32_t slot;
+    uint32_t calls;
+    int peak;
+    unsigned long long first_ms, last_ms, last_loud_ms;
+    int active_logged;
+    /* Left playing from before the last sound-system reinit (issue #56): its owner is gone, so it is
+     * silenced until the game starts a new sound on this slot (a reset). */
+    int muted;
 } Stream;
 
 static Stream s_streams[64];
@@ -82,7 +97,7 @@ static Stream* stream_for(uint32_t ea, int frame, int reset)
     for (int i = 0; i < 64; i++) {
         Stream* s = &s_streams[i];
         if (s->dec && s->ea == ea) {
-            if (reset || s->frame != frame) { s->frame = frame; stream_reset(s); }
+            if (reset || s->frame != frame) { s->frame = frame; stream_reset(s); s->muted = 0; }
             return s;
         }
         if (!s->dec && !free_slot) free_slot = s;
@@ -90,6 +105,7 @@ static Stream* stream_for(uint32_t ea, int frame, int reset)
     if (!free_slot) free_slot = &s_streams[0];       /* table full: recycle */
     free_slot->ea = ea;
     free_slot->frame = frame;
+    free_slot->muted = 0;
     stream_reset(free_slot);
     return free_slot->dec ? free_slot : NULL;
 }
@@ -158,6 +174,19 @@ uint32_t ms_atrac3_decode(uint8_t* ls, const uint32_t r[8])
 
     const int effects_volume=ps3_audio_gain_percent(1);
     lock();
+    /* The game rebuilt its sound system (disc swap, back to the title): every voice still playing belongs to
+     * the old one, which can no longer stop it -- a looping one (the plane landing in Antarctica) would play
+     * for the rest of the session. Silence them all; a sound the new system starts resets its slot. */
+    {
+        static unsigned seen_reinits;
+        const unsigned reinits = ps3_audio_sound_reinit_count();
+        if (reinits != seen_reinits) {
+            seen_reinits = reinits;
+            int silenced = 0;
+            for (int i = 0; i < 64; i++) if (s_streams[i].dec && !s_streams[i].muted) { s_streams[i].muted = 1; silenced++; }
+            if (silenced) fprintf(stderr, "[ms-atrac3] sound system reinitialised: %d leftover voice(s) silenced\n", silenced);
+        }
+    }
     for (int c = 0; c < (channels > 0 ? channels : 1) && c < 2; c++) {
         uint8_t* o = ls + ((out + (uint32_t)c * 0x1000) & mask);
         if (!supported) {
@@ -165,7 +194,28 @@ uint32_t ms_atrac3_decode(uint8_t* ls, const uint32_t r[8])
             continue;
         }
         const uint32_t slot = rd32(ls + strm + 0x368 + 4u * (uint32_t)c);
-        Stream* s = stream_for(base + slot * STATE_BYTES, frame, reset);
+        const int log_on = ps3_audio_log_enabled();
+        const uint32_t ea = base + slot * STATE_BYTES;
+        int was_known = 0;
+        if (log_on) {
+            for (int k = 0; k < 64; k++) if (s_streams[k].dec && s_streams[k].ea == ea) { was_known = 1; break; }
+        }
+        Stream* s = stream_for(ea, frame, reset);
+        if (log_on && s) {
+            const unsigned long long now = ms_now_ms();
+            if (!was_known || reset || !s->active_logged) {
+                s->slot = slot;
+                s->first_ms = now;
+                s->calls = 0;
+                s->peak = 0;
+                s->active_logged = 1;
+                ps3_audio_logf("[ms-atrac3] %s ea=0x%08X slot=%u fmt=%u ch=%d/%d n=%d p=%d vol=%d%%",
+                               reset ? "RESET" : (!was_known ? "NEW" : "RESUME"),
+                               ea, slot, fmt, c, channels, n, p, effects_volume);
+            }
+            s->last_ms = now;
+            s->calls++;
+        }
         for (int i = 0; i < n; i++) {
             const int at = p + i;
             int16_t v = 0;
@@ -186,7 +236,24 @@ uint32_t ms_atrac3_decode(uint8_t* ls, const uint32_t r[8])
         }
         // Scale only the delivered window, after extrapolation. Decoder state
         // and lookahead stay unscaled, so gain never compounds or resets audio.
-        ps3_audio_gain_s16be(o,(unsigned)n+4,effects_volume);
+        ps3_audio_gain_s16be(o,(unsigned)n+4,s && s->muted ? 0 : effects_volume);
+        if (log_on && s) {
+            int pk = 0;
+            for (int i = 0; i < n; i += 4) {
+                int v = rd16(o + 2 * i);
+                if (v < 0) v = -v;
+                if (v > pk) pk = v;
+            }
+            if (pk > s->peak) s->peak = pk;
+            if (pk >= 24000) {
+                const unsigned long long now = ms_now_ms();
+                if (now - s->last_loud_ms >= 1000) {
+                    s->last_loud_ms = now;
+                    ps3_audio_logf("[ms-atrac3] LOUD ea=0x%08X slot=%u peak=%d n=%d vol=%d%%",
+                                   s->ea, s->slot, pk, n, effects_volume);
+                }
+            }
+        }
         if (s && advance) {
             if (!s->n_ahead) {                      /* never reached in practice */
                 const uint8_t* in = ls + ((work + (uint32_t)(c * frame)) & mask);
@@ -195,6 +262,32 @@ uint32_t ms_atrac3_decode(uint8_t* ls, const uint32_t r[8])
             memcpy(s->cur, s->ahead[0].pcm, sizeof s->cur);
             memmove(&s->ahead[0], &s->ahead[1], sizeof(Ahead) * (AHEAD - 1));
             s->n_ahead--;
+        }
+    }
+    if (ps3_audio_log_enabled()) {
+        static unsigned long long last_report = 0;
+        const unsigned long long now = ms_now_ms();
+        if (now - last_report >= 2500) {
+            last_report = now;
+            char buf[768];
+            int pos = 0, active = 0;
+            for (int i = 0; i < 64; i++) {
+                Stream* st = &s_streams[i];
+                if (!st->dec || !st->active_logged) continue;
+                if (now - st->last_ms >= 2500) {
+                    ps3_audio_logf("[ms-atrac3] STOPPED ea=0x%08X slot=%u dur=%.1fs peak=%d calls=%u",
+                                   st->ea, st->slot, (st->last_ms - st->first_ms) / 1000.0, st->peak, st->calls);
+                    st->active_logged = 0;
+                } else {
+                    active++;
+                    if (pos < (int)sizeof(buf) - 80)
+                        pos += snprintf(buf + pos, sizeof(buf) - (size_t)pos,
+                                        "%s[ea=0x%08X s=%u %.1fs pk=%d]",
+                                        active > 1 ? " " : "", st->ea, st->slot,
+                                        (now - st->first_ms) / 1000.0, st->peak);
+                }
+            }
+            if (active > 0) ps3_audio_logf("[ms-atrac3] ACTIVE(%d): %s", active, buf);
         }
     }
     unlock();

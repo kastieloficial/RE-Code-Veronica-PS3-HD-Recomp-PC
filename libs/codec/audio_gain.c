@@ -1,4 +1,5 @@
 #include "audio_gain.h"
+#include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,8 +28,37 @@ static void lock(void){while(atomic_flag_test_and_set_explicit(&range_lock,memor
 static void unlock(void){atomic_flag_clear_explicit(&range_lock,memory_order_release);}
 int ps3_audio_log_enabled(void){
     static int state=-1;
-    if(state<0){const char* e=getenv("CV_AUDIO_LOG");state=e&&e[0]=='1';}
+    if(state<0){
+        const char* e=getenv("CV_AUDIO_LOG");
+        const char* f=getenv("CV_AUDIO_LOG_FILE");
+        state=(e&&e[0]=='1')||(f&&f[0]!=0);
+    }
     return state;
+}
+static atomic_flag log_lock=ATOMIC_FLAG_INIT;
+void ps3_audio_logf(const char* fmt, ...){
+    if(!ps3_audio_log_enabled())return;
+    char body[1024];
+    va_list ap;va_start(ap,fmt);vsnprintf(body,sizeof body,fmt,ap);va_end(ap);
+    char line[1100];
+#ifdef _WIN32
+    static ULONGLONG t0=0;
+    const ULONGLONG now=GetTickCount64();
+    if(!t0)t0=now;
+    snprintf(line,sizeof line,"[+%7.2fs] %s\n",(now-t0)/1000.0,body);
+#else
+    snprintf(line,sizeof line,"%s\n",body);
+#endif
+    while(atomic_flag_test_and_set_explicit(&log_lock,memory_order_acquire)){}
+    fputs(line,stderr);
+    fflush(stderr);
+    static FILE* log_fp=(FILE*)-1;
+    if(log_fp==(FILE*)-1){
+        const char* path=getenv("CV_AUDIO_LOG_FILE");
+        log_fp=(path&&path[0])?fopen(path,"a"):NULL;
+    }
+    if(log_fp){fputs(line,log_fp);fflush(log_fp);}
+    atomic_flag_clear_explicit(&log_lock,memory_order_release);
 }
 /* 1 when path contains `part` (case-insensitive, '\' counts as '/'). */
 static int has_part(const char* path,const char* part){
@@ -44,8 +74,12 @@ static int has_part(const char* path,const char* part){
     }
     return 0;
 }
+static atomic_uint sound_reinits;
+unsigned ps3_audio_sound_reinit_count(void){return atomic_load_explicit(&sound_reinits,memory_order_acquire);}
 void ps3_audio_track_read(const char* path,uint32_t guest_addr,uint64_t bytes){
     if(!path||!bytes||!has_part(path,"sound/"))return;
+    /* The sound manager file: the game is (re)initialising its whole sound system (boot, disc swap, title). */
+    if(has_part(path,"bio_cv_cvdsman_disc")&&bytes>16)atomic_fetch_add_explicit(&sound_reinits,1,memory_order_release);
     if(bytes>0xFFFFFFFFull-guest_addr)bytes=0xFFFFFFFFull-guest_addr;
     const int voice=has_part(path,"sound/voice");
     lock();
@@ -54,8 +88,8 @@ void ps3_audio_track_read(const char* path,uint32_t guest_addr,uint64_t bytes){
     unlock();
     if(ps3_audio_log_enabled()){
         static atomic_int lines;
-        if(atomic_fetch_add(&lines,1)<600)
-            fprintf(stderr,"[audio] read %s ea=0x%08X bytes=%llu class=%s\n",path,guest_addr,(unsigned long long)bytes,voice?"voice":"music");
+        if(atomic_fetch_add(&lines,1)<50000)
+            ps3_audio_logf("[audio] read %s ea=0x%08X bytes=%llu class=%s",path,guest_addr,(unsigned long long)bytes,voice?"voice":"music");
     }
 }
 int ps3_audio_is_voice(uint32_t guest_addr){
