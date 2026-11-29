@@ -68,12 +68,15 @@ static u32 s_fsr_depth_at=0xFFFFFFFFu,s_fsr_depth_w,s_fsr_depth_h;
 static int s_vsync = 0, s_tearing = 0;   /* present mode, see the swap chain setup */
 static int s_fg_chain;                   /* AMD frame-generation swapchain: it paces itself, VSync ignored */
 static volatile LONG s_vsync_live = -1;  /* rsx_d3d12_set_vsync, -1 = keep VSYNC */
+static volatile LONG s_pace_hz_live = -1; /* rsx_d3d12_set_frame_pace, -1 = use CV_FRAME_PACE, 0 = off */
 #include "../../runtime/platform/host_thread_name.h"
 
 /* Link libraries */
 #pragma comment(lib, "d3d12.lib")
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "d3dcompiler.lib")
+#pragma comment(lib, "dwmapi.lib")
+#include <dwmapi.h>
 
 /* ---------------------------------------------------------------------------
  * Constants
@@ -1951,35 +1954,71 @@ static HWND create_window(u32 width, u32 height, const char* title)
 
 /* Live options for a title's launcher; safe from any thread. */
 /* VSync: each present waits for the next refresh (VSYNC=1 at start, or
- * rsx_d3d12_set_vsync live). The launcher offers it in 60 FPS mode only and
- * never with frame generation, whose swapchain paces itself. Always every
+ * rsx_d3d12_set_vsync live). The launcher offers it in 30 and 60 FPS modes
+ * and never with frame generation, whose swapchain paces itself. Always every
  * refresh: on a 120 Hz display, syncing every 2nd refresh blocked presents
  * and split the 60 FPS cadence into ~10/30 ms pairs (JP cutscene, p90 29 ms
  * against 20 ms every refresh and 22 ms unsynced). VSYNC_INTERVAL=n forces
  * an interval for such comparisons. */
 void rsx_d3d12_set_vsync(int on) { InterlockedExchange(&s_vsync_live, on ? 1 : 0); }
-/* CV_FRAME_PACE=1: RTSS-style limiter for unsynced presents. A present that
- * comes early waits for its slot (previous present + 1/CV_FRAME_PACE_HZ,
- * default 60): a high-resolution waitable timer sleeps most of it, a short
- * spin finishes it. A late present goes out at once and resets the slot, so
- * it never adds latency to a slow frame. Off with vsync (the swap chain paces)
- * and with FSR frame generation (FSR paces its own pairs). */
+void rsx_d3d12_set_frame_pace(int hz) { InterlockedExchange(&s_pace_hz_live, hz > 0 ? hz : 0); }
+/* Frame pacing: CV_FRAME_PACE=1 at start (CV_FRAME_PACE_HZ, default 60) or
+ * rsx_d3d12_set_frame_pace live (hz, 0 = off). RTSS-style limiter: a present
+ * that comes early waits for its slot (previous present + one period): a
+ * high-resolution waitable timer sleeps most of it, a short spin finishes it.
+ * A late present goes out at once and resets the slot, so it never adds
+ * latency to a slow frame. Without VSync the period is 1/target. With VSync
+ * the slot must match the monitor: when the refresh rate is within 2% of an
+ * integer multiple N of the target, the period is N / refresh (30 FPS on a
+ * 59.94 Hz display = 2 / 59.94 = 33.37 ms), otherwise 1/target. The refresh
+ * rate comes from DWM and is re-read every ~2 s. Off with FSR frame
+ * generation (FSR paces its own pairs). */
+static double pace_refresh_hz(void)
+{
+    DWM_TIMING_INFO ti; memset(&ti, 0, sizeof ti); ti.cbSize = sizeof ti;
+    if (SUCCEEDED(DwmGetCompositionTimingInfo(NULL, &ti)) && ti.rateRefresh.uiDenominator && ti.rateRefresh.uiNumerator)
+        return (double)ti.rateRefresh.uiNumerator / (double)ti.rateRefresh.uiDenominator;
+    DEVMODEA dm; memset(&dm, 0, sizeof dm); dm.dmSize = sizeof dm;
+    if (EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1) return (double)dm.dmDisplayFrequency;
+    return 60.0;
+}
 static void frame_pace_wait(UINT interval)
 {
-    static int on = -1; static double period = 1.0 / 60.0, next = 0.0;
+    static int env_init = 0, env_on = 0, last_vs = -1, last_on = -1;
+    static double env_hz = 60.0, period = 1.0 / 60.0, next = 0.0, refresh = 0.0, refresh_t = -100.0, last_target = 0.0, last_period = 0.0;
     static HANDLE timer = NULL;
-    if (on < 0) {
-        const char* e = getenv("CV_FRAME_PACE"); on = e && e[0] == '1';
+    if (!env_init) {
+        env_init = 1;
+        const char* e = getenv("CV_FRAME_PACE"); env_on = e && e[0] == '1';
         const char* hz = getenv("CV_FRAME_PACE_HZ");
-        if (hz && atof(hz) >= 20.0) period = 1.0 / atof(hz);
-        if (on) {
+        if (hz && atof(hz) >= 20.0) env_hz = atof(hz);
+    }
+    const int vs = interval ? 1 : 0;
+    if (vs != last_vs) { fprintf(stderr, "[VSYNC] %s%c", vs ? "on" : "off", 10); last_vs = vs; next = 0.0; }
+    const LONG live = s_pace_hz_live;
+    double target = (live >= 0) ? (double)live : (env_on ? env_hz : 0.0);
+    if (s_fg_chain) target = 0.0;
+    if (target < 1.0) {
+        if (last_on != 0) { if (last_on > 0) fprintf(stderr, "[PACE] frame pacing off (vsync %s)%c", vs ? "on" : "off", 10); last_on = 0; last_target = 0.0; next = 0.0; }
+        return;
+    }
+    double now = perf_now();
+    if (vs && now - refresh_t > 2.0) { refresh = pace_refresh_hz(); refresh_t = now; }
+    double p = 1.0 / target;
+    if (vs && refresh > 1.0) {
+        const double n = floor(refresh / target + 0.5);
+        if (n >= 1.0 && fabs(refresh / (n * target) - 1.0) < 0.02) p = n / refresh;
+    }
+    if (last_on != 1 || target != last_target || fabs(p - last_period) > 0.00005) {
+        if (!timer) {
             timer = CreateWaitableTimerExW(NULL, NULL, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
             if (!timer) timer = CreateWaitableTimerW(NULL, TRUE, NULL);
-            fprintf(stderr, "[PACE] frame pacing on: %.2f ms slots%s%c", period * 1000.0, timer ? "" : " (no timer, Sleep)", 10);
         }
+        if (vs) fprintf(stderr, "[PACE] frame pacing on: %.2f ms slots (target %.0f Hz, vsync on, refresh %.2f Hz)%s%c", p * 1000.0, target, refresh, timer ? "" : " (no timer, Sleep)", 10);
+        else fprintf(stderr, "[PACE] frame pacing on: %.2f ms slots (target %.0f Hz, vsync off)%s%c", p * 1000.0, target, timer ? "" : " (no timer, Sleep)", 10);
+        last_on = 1; last_target = target; last_period = p; next = 0.0;
     }
-    if (!on || interval || s_fg_chain) { next = 0.0; return; }
-    double now = perf_now();
+    period = p;
     if (next > now && next - now < period * 1.5) {
         const double left = next - now;
         if (left > 0.0015) {

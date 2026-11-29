@@ -104,6 +104,7 @@ void  rsx_d3d12_set_color_adjust(int brightness, int contrast);
 void  rsx_d3d12_set_saturation(int saturation);
 void  rsx_d3d12_set_sharpness(int pct);
 void  rsx_d3d12_set_vsync(int on);
+void  rsx_d3d12_set_frame_pace(int hz);
 void  rsx_d3d12_close(void);
 void* rsx_d3d12_window(void);
 extern void (*g_rsx_menu_hook)(void);
@@ -275,6 +276,7 @@ struct Settings {
     int aa = 0;            /* anti-aliasing: 0 off, 1 FXAA, 2 SMAA */
     int frame_generation = 0; /* opt-in FSR 3.1, restart required */
     int vsync = 0;         /* 30 FPS or 60 FPS, never with frame generation; switches live */
+    int frame_pace = 0;    /* precise frame pacing (even present slots), off with frame generation; switches live */
     int pose_device = 0; /* CPU default; GPU compute requires restart, 60 FPS only */
     int fps = 0;           /* 0 original 30; 1 experimental 60 with render-only interpolation */
     int brightness = 0;   /* -80..80, zero leaves the image unchanged */
@@ -340,6 +342,8 @@ std::wstring mode_name(int i) { return T(S_MODE_WINDOW + i); }
 std::wstring aa_name(int i) { return T(S_AA_OFF + i); }
 std::wstring pose_device_name(int i){return T(i?S_POSE_GPU:S_POSE_CPU);}
 bool frame_generation_allowed(){const char* d=getenv("CV_FPS_DIAGNOSTIC"),*p=getenv("CV_FSR_DIAGNOSTIC");return !(d&&!strcmp(d,"1"))||(p&&!strcmp(p,"1"));}
+/* Present-slot rate for the precise frame pacing option: 0 = off (option off, FPS comparison, or frame generation running). */
+static int frame_pace_target(const Settings& s){if(!s.frame_pace||opt30_comparison())return 0;if(s.fps==1&&s.frame_generation&&frame_generation_allowed())return 0;return s.fps==1?60:30;}
 int pose_device_override(){const char* d=std::getenv("CV_FPS_DIAGNOSTIC"),*p=std::getenv("CV_POSE_COMPUTE");return d&&std::strcmp(d,"1")==0&&p?(std::strcmp(p,"1")==0?1:0):-1;}
 std::wstring fps_name(int i) { return T(i ? S_FPS_60_DIAG : S_FPS_ORIG); }
 std::wstring sharp_name(int i) { return i ? std::to_wstring(i * 10) + L"%" : T(S_AA_OFF); }
@@ -582,6 +586,8 @@ Settings load_settings()
     s.frame_generation=_wtoi(ini_get(L"tela",L"fsr_frame_generation",L"0").c_str())==1;
     s.vsync=_wtoi(ini_get(L"tela",L"vsync",L"0").c_str())==1;
     if(s.vsync)s.frame_generation=0;   // the two never run together
+    s.frame_pace=_wtoi(ini_get(L"tela",L"ritmo_quadros",L"0").c_str())==1;
+    if(s.frame_pace)s.frame_generation=0;   // pacing and frame generation never run together
     if(pose_device_override()>=0)s.pose_device=pose_device_override();
     if(opt30_comparison())s.fps=0;   // this process only; saved FPS choice is preserved
     // Forced anisotropy temporarily retired: never restore legacy 2x-16x preferences.
@@ -717,6 +723,7 @@ void save_settings(const Settings& s)
     if(pose_device_override()<0)ini_set(L"tela",L"interpolacao_gpu",std::to_wstring(s.pose_device));
     ini_set(L"tela",L"fsr_frame_generation",std::to_wstring(s.frame_generation));
     ini_set(L"tela",L"vsync",std::to_wstring(s.vsync));
+    ini_set(L"tela",L"ritmo_quadros",std::to_wstring(s.frame_pace));
     ini_set(L"tela", L"anisotropico", L"0");
     ini_set(L"tela", L"brilho", std::to_wstring(s.brightness));
     ini_set(L"tela", L"contraste", std::to_wstring(s.contrast));
@@ -968,7 +975,7 @@ UI g;
 /* ids */
 enum {
     ID_NAV = 100,               /* + page */
-    ID_DD_MODE = 200, ID_DD_RES = 201, ID_DD_AA = 202, ID_DD_LANG = 203, ID_DD_FPS = 204, ID_DD_SHARP = 206, ID_DD_POSE_DEVICE = 207, ID_GRAPHICS_FRAME_GEN = 208, ID_GRAPHICS_VSYNC = 209, ID_GRAPHICS_FILM = 210, ID_DD_GAME_TEXT = 211, ID_GRAPHICS_SHADOWS=212, ID_DD_COMBAT_HUD=213, ID_DD_MANUAL_RELOAD=214, ID_DD_ORIGINAL_LANGUAGE=215, ID_GRAPHICS_SMOOTH=216, ID_GRAPHICS_DOF=217, ID_GRAPHICS_LETTERBOX=218, ID_DD_ITEM = 300,  /* + item index */
+    ID_DD_MODE = 200, ID_DD_RES = 201, ID_DD_AA = 202, ID_DD_LANG = 203, ID_DD_FPS = 204, ID_DD_SHARP = 206, ID_DD_POSE_DEVICE = 207, ID_GRAPHICS_FRAME_GEN = 208, ID_GRAPHICS_VSYNC = 209, ID_GRAPHICS_FILM = 210, ID_DD_GAME_TEXT = 211, ID_GRAPHICS_SHADOWS=212, ID_DD_COMBAT_HUD=213, ID_DD_MANUAL_RELOAD=214, ID_DD_ORIGINAL_LANGUAGE=215, ID_GRAPHICS_SMOOTH=216, ID_GRAPHICS_DOF=217, ID_GRAPHICS_LETTERBOX=218, ID_GRAPHICS_FRAME_PACE=219, ID_DD_ITEM = 300,  /* + item index */
     ID_DD_UP = 390, ID_DD_DOWN = 391,
     ID_PLAY = 400, ID_RESUME, ID_QUIT,
     ID_GAME_BROWSE = 500, ID_GAME_OPEN, ID_RAP_BROWSE, ID_RAP_OPEN, ID_SAVE_BROWSE, ID_SAVE_OPEN, ID_SAVE_DEFAULT,
@@ -1116,7 +1123,7 @@ void section(Graphics& gr, const std::wstring& t, float x, float y, float w, con
 
 
 /* Release shown under the sidebar, beside the credit. Bump it per release. */
-const wchar_t* const k_launcher_version = L"v2.4.0";
+const wchar_t* const k_launcher_version = L"v2.4.1";
 extern "C" const wchar_t* cv_launcher_version(void) { return k_launcher_version; }   /* cv_discord.cpp */
 
 /* ---------------------------------------------------------------- updates
@@ -1588,10 +1595,11 @@ void draw_inicio(Graphics& gr,const Font& head,const Font& body,const Font&,cons
  /* VSync switches live in both 30 FPS and 60 FPS modes, except when frame generation is running (its swapchain paces itself). */
  if(!opt30_comparison()){const bool show_fg=(g.s.fps==1||pose_device_override()>=0);
   const bool fg_running=g.running&&g.s.fps==1&&g.s.frame_generation&&frame_generation_allowed();
-  toggle(2,show_fg?2:1,T(S_VSYNC),!fg_running&&g.s.vsync,ID_GRAPHICS_VSYNC,!fg_running);}
+  toggle(2,show_fg?2:1,T(S_VSYNC),!fg_running&&g.s.vsync,ID_GRAPHICS_VSYNC,!fg_running);
+  toggle(2,show_fg?3:2,T(S_FRAME_PACE),!fg_running&&g.s.frame_pace,ID_GRAPHICS_FRAME_PACE,!fg_running);}
  text(gr,cv_enhanced_text::get(g_lang,cv_enhanced_text::RestartApply),x,688,hint_font,C_DIM,StringAlignmentNear,w,24);
  text(gr,cv_dof_help(g_lang),x,718,hint_font,C_DIM,StringAlignmentNear,w,32);
- std::wstring note=T(g.s.fps?S_FPS_NOTE_60:S_FPS_NOTE_30);if(g.s.fps&&g.s.frame_generation&&frame_generation_allowed())note+=L"\n"+std::wstring(T(S_FPS_NOTE_FG));if(g.s.vsync&&!(g.s.fps&&g.s.frame_generation&&frame_generation_allowed()))note+=L"\n"+std::wstring(T(S_FPS_NOTE_VSYNC));
+ std::wstring note=T(g.s.fps?S_FPS_NOTE_60:S_FPS_NOTE_30);if(g.s.fps&&g.s.frame_generation&&frame_generation_allowed())note+=L"\n"+std::wstring(T(S_FPS_NOTE_FG));if(g.s.vsync&&!(g.s.fps&&g.s.frame_generation&&frame_generation_allowed()))note+=L"\n"+std::wstring(T(S_FPS_NOTE_VSYNC));if(g.s.frame_pace&&!opt30_comparison()&&!(g.s.fps&&g.s.frame_generation&&frame_generation_allowed()))note+=L"\n"+std::wstring(T(S_FPS_NOTE_PACE));
  StringFormat sf;sf.SetLineAlignment(StringAlignmentNear);if(g_lang==LANG_AR)sf.SetFormatFlags(StringFormatFlagsDirectionRightToLeft);SolidBrush ink(C_DIM);gr.DrawString(note.c_str(),-1,&hint_font,RectF(x,748,w,60),&sf,&ink);g_page_end=808;
 }
 
@@ -3182,6 +3190,7 @@ void apply_live(bool restore_menu = true)
     rsx_d3d12_set_saturation(g.s.saturation);
     rsx_d3d12_set_sharpness(g.s.sharpness);
     if(!opt30_comparison()&&!(g.s.fps==1&&g.s.frame_generation&&frame_generation_allowed()))rsx_d3d12_set_vsync(g.s.vsync);
+    rsx_d3d12_set_frame_pace(frame_pace_target(g.s));
     g_pad_shortcut_chords=1;
     cellpad_set_map(&g.s.btn[0][0], &g.s.key[0][0]);
     set_map_env();
@@ -3427,8 +3436,9 @@ void click(int id)
     else if(id==ID_GRAPHICS_SHADOWS){g.s.dynamic_shadows=!g.s.dynamic_shadows;changed();}
     else if(id==ID_GRAPHICS_LETTERBOX){g.s.no_letterbox=!g.s.no_letterbox;changed();}
     else if(id==ID_GRAPHICS_DOF&&!g.running){g.s.enhancements[E_DOF]=!g.s.enhancements[E_DOF];changed();}
-    else if(id==ID_GRAPHICS_FRAME_GEN&&!g.running&&frame_generation_allowed()){g.s.frame_generation=!g.s.frame_generation;if(g.s.frame_generation)g.s.vsync=0;changed();}
+    else if(id==ID_GRAPHICS_FRAME_GEN&&!g.running&&frame_generation_allowed()){g.s.frame_generation=!g.s.frame_generation;if(g.s.frame_generation){g.s.vsync=0;g.s.frame_pace=0;}changed();}
     else if(id==ID_GRAPHICS_VSYNC&&!(g.running&&g.s.fps==1&&g.s.frame_generation&&frame_generation_allowed())){g.s.vsync=!g.s.vsync;if(g.s.vsync&&!g.running)g.s.frame_generation=0;changed();}
+    else if(id==ID_GRAPHICS_FRAME_PACE&&!(g.running&&g.s.fps==1&&g.s.frame_generation&&frame_generation_allowed())){g.s.frame_pace=!g.s.frame_pace;if(g.s.frame_pace&&!g.running)g.s.frame_generation=0;changed();}
     else if(id>=ID_ENHANCEMENT&&id<ID_ENHANCEMENT+int(E_COUNT)&&id!=ID_ENHANCEMENT+int(E_SMOOTH)&&(!g.running||id==ID_ENHANCEMENT+int(E_HIDE))){g.s.enhancements[id-ID_ENHANCEMENT]^=true;changed();}
     else if (id >= ID_DOOR_MODE && id < ID_DOOR_MODE + 4) {
         g.s.door_skip_mode = id - ID_DOOR_MODE;
@@ -4207,7 +4217,10 @@ void start_game()
         /* Existing CPU/GPU benchmarks remain comparable after saving FSR on. */
         set_env("CV_FSR_FRAME_GENERATION",!fps_unlocked&&s.frame_generation&&frame_generation_allowed()?"1":"");
     }
-    std::fprintf(stderr,"[FRAME-PACING] region=%s smooth=%d fps60=%d fg_requested=%d legacy_pose_interpolation=%s\n",CV_TITLE_ID,int(native_camera),int(s.fps==1),int(s.frame_generation),native_camera?"off":"on");
+    const int pace_hz=fps_diagnostic?0:frame_pace_target(s);
+    std::fprintf(stderr,"[FRAME-PACING] region=%s smooth=%d fps60=%d fg_requested=%d legacy_pose_interpolation=%s vsync=%d pace_hz=%d\n",CV_TITLE_ID,int(native_camera),int(s.fps==1),int(s.frame_generation),native_camera?"off":"on",int(s.vsync),pace_hz);
+    set_env("CV_FRAME_PACE",pace_hz?"1":"");
+    set_env("CV_FRAME_PACE_HZ",pace_hz==60?"60":pace_hz==30?"30":"");
     set_env("VSYNC",!opt30_comparison()&&!fps_diagnostic&&s.vsync&&!(s.fps==1&&s.frame_generation&&frame_generation_allowed())?"1":"");
     if(!fps_diagnostic) {
         for(const char* name:{"CV_POSE_PROFILE","CV_POSE_SEARCH_PROFILE","CV_FRAME_PROFILE",
