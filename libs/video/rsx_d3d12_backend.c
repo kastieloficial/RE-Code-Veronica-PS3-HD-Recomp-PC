@@ -3666,13 +3666,15 @@ static void rsx_capture_frame(u32 fi, u32 ndraws, u32 capidx)
             else {
                 fprintf(mf, "op%03u DRAW  rt=0x%08X mrt=0x%X/0x%X/0x%X vp=%u,%u,%ux%u fp=0x%08X vs=%d "
                             "n=%u cmask=%X blend=%d bk=0x%X t0=0x%08X t1=0x%08X t2=0x%08X t3=0x%08X"
-                            " zeta=0x%08X ztest=%d zfunc=0x%X srgb=%u gamma=0x%X/0x%X\n",
+                            " zeta=0x%08X ztest=%d zfunc=0x%X srgb=%u gamma=0x%X/0x%X topo=%s\n",
                         d, r->rt_off, r->rt_mrt[0], r->rt_mrt[1], r->rt_mrt[2],
                         r->vp_x, r->vp_y, r->vp_w, r->vp_h,
                         r->fp_addr, r->vs_idx, r->vertex_count, r->cmask, r->blend, r->blend_key,
                         r->tex[0].raw, r->tex[1].raw, r->tex[2].raw, r->tex[3].raw,
                         r->zeta_off, r->dtest, r->dfunc, (r->cull >> 9) & 1u,
-                        (r->tex[0].addr >> 20) & 0xFu, (r->tex[1].addr >> 20) & 0xFu);
+                        (r->tex[0].addr >> 20) & 0xFu, (r->tex[1].addr >> 20) & 0xFu,
+                        r->topology == RSX_TOPOLOGY_LINES ? "LINES" : r->topology == RSX_TOPOLOGY_LINE_STRIP ? "LINE_STRIP"
+                        : r->topology == RSX_TOPOLOGY_POINTS ? "POINTS" : "TRI");
                 const u8* fp_ucode = fp_snap_ptr(r);
                 if (fp_ucode) {
                     u32 fp_hdr[4];
@@ -5359,6 +5361,7 @@ static HRESULT pso_create_cached_impl(const D3D12_GRAPHICS_PIPELINE_STATE_DESC* 
 #define PH(p, n) do { const u8* _q = (const u8*)(p); for (size_t _i = 0; _i < (size_t)(n); _i++) { h ^= _q[_i]; h *= 1099511628211ull; } } while (0)
         PH(pd->VS.pShaderBytecode, pd->VS.BytecodeLength);
         PH(pd->PS.pShaderBytecode, pd->PS.BytecodeLength);
+        if (pd->GS.pShaderBytecode) PH(pd->GS.pShaderBytecode, pd->GS.BytecodeLength);   /* no GS: name unchanged */
         PH(&pd->BlendState, sizeof pd->BlendState);
         PH(&pd->SampleMask, sizeof pd->SampleMask);
         PH(&pd->RasterizerState, sizeof pd->RasterizerState);
@@ -5411,6 +5414,42 @@ static HRESULT pso_create_cached(const D3D12_GRAPHICS_PIPELINE_STATE_DESC* pd, I
  * shaders), and worker threads do the work. FP_ASYNC=0 builds inline;
  * FP_ASYNC_THREADS=<n> sets the worker count (default 2).
  * -------------------------------------------------------------------------*/
+/* Wide-line support (see wide_line_key): guest target sizes the key word can
+ * name, and the geometry shader that widens a segment to one guest pixel. */
+#define WL_FLAG   0x200000u
+#define WL_SHIFT  22
+static const unsigned short k_wl_sizes[][2] = {
+    {1280,720},{1920,1080},{640,360},{960,540},{854,480},{640,480},{720,480},{720,576},
+    {1024,768},{1280,1024},{1280,768},{800,600},{512,512},{256,256},{1024,1024},{512,256},
+    {320,180},{320,240},{2048,1152},{2560,1440},{3840,2160},{1152,648},{1600,900},{1366,768},
+    {1440,810},{1600,1200},{1680,1050},{1920,1200},{1280,800},{1024,576},{768,432},{576,324}
+};
+/* VSOutput must match the struct rsx_vp_decompiler.c emits, member for member.
+ * pos is D3D clip space already (viewport transform folded into the VS), so
+ * one guest pixel is 2/W (2/H) in NDC; half of it each side of the segment. */
+static const char k_wide_line_gs[] =
+    "struct VSOutput {\n"
+    "    float4 pos:SV_Position; float4 col0:COLOR0; float4 col1:COLOR1;\n"
+    "    float4 fog:FOG;\n"
+    "    float4 t0:TEXCOORD0; float4 t1:TEXCOORD1; float4 t2:TEXCOORD2; float4 t3:TEXCOORD3;\n"
+    "    float4 t4:TEXCOORD4; float4 t5:TEXCOORD5; float4 t6:TEXCOORD6; float4 t7:TEXCOORD7;\n"
+    "    float2 zclip:SV_ClipDistance0;\n"
+    "};\n"
+    "[maxvertexcount(4)]\n"
+    "void main(line VSOutput v[2], inout TriangleStream<VSOutput> ts) {\n"
+    "    float4 p0 = v[0].pos; float4 p1 = v[1].pos;\n"
+    "    if (p0.w <= 0.0 || p1.w <= 0.0) return;\n"
+    "    float2 wh = float2(LD_LINE_W, LD_LINE_H);\n"
+    "    float2 d = (p1.xy / p1.w - p0.xy / p0.w) * wh * 0.5;\n"
+    "    float l = length(d);\n"
+    "    float2 n = l > 1e-5 ? float2(-d.y, d.x) / l : float2(0.0, 1.0);\n"
+    "    float2 o = n / wh;\n"
+    "    VSOutput a = v[0]; VSOutput b = v[0]; VSOutput c = v[1]; VSOutput e = v[1];\n"
+    "    a.pos.xy += o * p0.w; b.pos.xy -= o * p0.w;\n"
+    "    c.pos.xy += o * p1.w; e.pos.xy -= o * p1.w;\n"
+    "    ts.Append(a); ts.Append(b); ts.Append(c); ts.Append(e);\n"
+    "}\n";
+
 enum { FPB_OK = 0, FPB_FAIL = 1, FPB_SKIP = 2 };
 typedef struct FpJob {
     struct FpJob* next;
@@ -6247,6 +6286,33 @@ static int fp_build_pso(FpJob* j)
     pd.PrimitiveTopologyType = (cull & 0x100u) ? D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE
                                                : D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     if (cull & 0x100u) pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    /* Wide line (cull bits 21-27, see wide_line_key): a geometry shader turns
+     * each segment into a quad one guest pixel thick. The guest target size
+     * comes from the key word, so it is part of the PSO cache key already; the
+     * GS bytecode is also hashed into the pipeline-library name. A compile or
+     * creation failure falls back to the plain 1 px line (pd.GS cleared). */
+    ID3DBlob* gsb = NULL;
+    if ((cull & 0x100u) && (cull & 0x200000u)) {
+        const u32 wi = (cull >> 22) & 0x3Fu;
+        if (wi < sizeof k_wl_sizes / sizeof k_wl_sizes[0]) {
+            char gsrc[2048];
+            int gn = snprintf(gsrc, sizeof gsrc, "#define LD_LINE_W %u.0\n#define LD_LINE_H %u.0\n%s",
+                              (u32)k_wl_sizes[wi][0], (u32)k_wl_sizes[wi][1], k_wide_line_gs);
+            ID3DBlob* ge = NULL;
+            HRESULT ghr = (gn > 0 && gn < (int)sizeof gsrc)
+                ? shader_compile_guest(gsrc, (size_t)gn, "wide_line_gs", "gs_5_0", &gsb, &ge) : E_FAIL;
+            if (FAILED(ghr) || !gsb) {
+                static int _g1 = 0; if (_g1++ < 2)
+                    fprintf(stderr, "[LINE-DIAG] wide-line GS compile failed, 1 px lines: %s%c",
+                            ge ? (const char*)ge->lpVtbl->GetBufferPointer(ge) : "?", 10);
+                gsb = NULL;
+            } else {
+                pd.GS.pShaderBytecode = gsb->lpVtbl->GetBufferPointer(gsb);
+                pd.GS.BytecodeLength  = gsb->lpVtbl->GetBufferSize(gsb);
+            }
+            if (ge) ge->lpVtbl->Release(ge);
+        }
+    }
     pd.NumRenderTargets = (UINT)nrt;
     for (int _r = 0; _r < nrt; _r++) {
         pd.RTVFormats[_r] = rtfmt;
@@ -6290,6 +6356,13 @@ static int fp_build_pso(FpJob* j)
 
     ID3D12PipelineState* pso = NULL;
     hr = pso_create_cached(&pd, &pso);
+    if (FAILED(hr) && gsb) {   /* the GS pipeline would not build: plain 1 px line */
+        static int _g2 = 0; if (_g2++ < 2)
+            fprintf(stderr, "[LINE-DIAG] wide-line PSO failed (0x%08lX), 1 px line%c", hr, 10);
+        memset(&pd.GS, 0, sizeof pd.GS);
+        hr = pso_create_cached(&pd, &pso);
+    }
+    if (gsb) gsb->lpVtbl->Release(gsb);
     pb->lpVtbl->Release(pb);
     if (FAILED(hr)) {
         static int _e3=0; if (_e3++<16) printf("[FP] PSO FAIL (fp=0x%08X, 0x%08lX)\n", fp_addr, hr);
@@ -15894,6 +15967,75 @@ static u32 upload_linestrip_vp(const rsx_state* state, u32 first, u32 count)
     return out_n;
 }
 
+/* Indexed LINES / LINE_STRIP through the VP path, expanded CPU-side to a line
+ * list (Code Veronica's rain is two indexed LINE_STRIP blocks per frame).
+ * Honours primitive restart; a strip split across DRAW_INDEX_ARRAY entries
+ * loses the one segment that joins them (rain strips fit one entry). */
+static u32 upload_lines_vp_indexed(const rsx_state* state, u32 first, u32 count, int strip)
+{
+    VP_FETCH_BEGIN();
+    extern uint8_t* vm_base;
+    if (!state || !vm_base || !s_d3d.vp_vb_mapped || count < 2) return 0;
+    if (!state->vertex_attribs[0].enabled) return 0;
+    u32 maxv = (MAX_VERTICES * VP_VERT_STRIDE - s_d3d.vp_vb_offset) / VP_VERT_STRIDE;
+    u32 want = strip ? (count - 1) * 2 : (count & ~1u);
+    if (want > maxv) { s_drop_draws++; want = maxv & ~1u; }
+    VPSlot* out = (VPSlot*)((u8*)s_d3d.vp_vb_mapped
+        + (u64)s_d3d.vp_parity * MAX_VERTICES * VP_VERT_STRIDE + s_d3d.vp_vb_offset);
+    int idx16 = ((state->index_array_dma >> 4) & 0xF) == 1;
+    int restart = state->restart_index_enable &&
+                  !(idx16 && state->restart_index > 0xFFFFu);
+    u32 sentinel = state->restart_index;
+    u32 o = 0;
+    if (strip) {
+        int have = 0; u32 prev = 0;
+        for (u32 k = 0; k < count && o + 2 <= want; k++) {
+            u32 cur = read_guest_index(state, first + k);
+            if (restart && cur == sentinel) { have = 0; continue; }   /* strip ends; the next index starts a new one */
+            if (have) {
+                read_vp_vertex(state, prev, &out[o*16]); o++;
+                read_vp_vertex(state, cur,  &out[o*16]); o++;
+            }
+            prev = cur; have = 1;
+        }
+    } else {
+        for (u32 k = 0; k + 1 < count && o + 2 <= want; k += 2) {
+            u32 a = read_guest_index(state, first + k), b = read_guest_index(state, first + k + 1);
+            if (restart && (a == sentinel || b == sentinel)) continue;
+            read_vp_vertex(state, a, &out[o*16]); o++;
+            read_vp_vertex(state, b, &out[o*16]); o++;
+        }
+    }
+    s_d3d.vp_vb_offset += o * VP_VERT_STRIDE;
+    return o;
+}
+
+/* Wide lines. D3D12 rasterises a line one pixel wide in the INTERNAL target,
+ * which at HD scale is a hair-thin streak; the console's line is one pixel of
+ * the game's own target. Line pipelines for targets of the game's size get a
+ * geometry shader that turns each segment into a quad one guest pixel thick.
+ * The guest target size rides in the PSO key word (dr->cull, see rsx_cull_key):
+ * bit 21 = wide line, bits 22-27 = index into k_wl_sizes (a fixed table, so the
+ * on-disk pipeline cache stays valid across runs). The 1024x1 colour-grading
+ * table (height < 64) stays a plain line. CV_WIDE_LINES=0 turns this off. */
+/* (WL_FLAG, k_wl_sizes and the geometry shader source sit before fp_build_pso.) */
+static u32 wide_line_key(const rsx_state* st)
+{
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("CV_WIDE_LINES"); on = !(e && e[0] == '0'); }
+    if (!on || !st) return 0;
+    u32 w = st->surface_clip_w, h = st->surface_clip_h;
+    if (!w || !h) { w = st->viewport_w; h = st->viewport_h; }
+    if (w < 64 || h < 64) return 0;
+    for (u32 i = 0; i < sizeof k_wl_sizes / sizeof k_wl_sizes[0]; i++)
+        if (k_wl_sizes[i][0] == w && k_wl_sizes[i][1] == h) return WL_FLAG | (i << WL_SHIFT);
+#ifndef CV_DISTRIBUTION
+    { static int n = 0; if (n++ < 4)
+        fprintf(stderr, "[LINE-DIAG] wide line: target %ux%u not in the size table, 1 px line%c", w, h, 10); }
+#endif
+    return 0;
+}
+
 static int early_merge_on(void)
 {
     static int on = -1;
@@ -16187,6 +16329,7 @@ static void d3d12_draw_arrays_impl(void* ud, u32 primitive, u32 first, u32 count
             if (s_d3d.current_rsx_state && s_d3d.current_rsx_state->shader_packer && !getenv("NO_SRGB_OUT")) dr->cull |= 0x200u;
             dr->cull |= rsx_depth_key(s_d3d.current_rsx_state);
             dr->cull |= rsx_alpha_key(s_d3d.current_rsx_state);
+            if (is_line) dr->cull |= wide_line_key(s_d3d.current_rsx_state);
         dr->begin_epoch = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->begin_epoch : 0;
             dr->begin_epoch = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->begin_epoch : 0;
             dr->cmask = 0xF;
@@ -16344,16 +16487,32 @@ static void d3d12_draw_indexed_impl(void* ud, u32 primitive, u32 first, u32 coun
     }
     u32 emitted = 0;
     u32 rec = s_d3d.vp_vb_offset;
+    int is_line = 0;
+    if (primitive == RSX_PRIMITIVE_LINES || primitive == RSX_PRIMITIVE_LINE_STRIP) {
+        static int on = -1;
+        if (on < 0) { const char* e = getenv("CV_INDEXED_LINES"); on = !(e && e[0] == '0'); }
+        is_line = on;
+        if (on) s_d3d.merge_prev_draw = 0;   /* a line draw never joins a triangle stream */
+    }
     ps3_tl_begin(8);
     if (primitive == RSX_PRIMITIVE_QUADS)             emitted = upload_quads_vp_indexed(s_d3d.current_rsx_state, first, count);
     else if (primitive == RSX_PRIMITIVE_TRIANGLES)    emitted = upload_tris_vp_indexed(s_d3d.current_rsx_state, first, count);
     else if (primitive == RSX_PRIMITIVE_TRIANGLE_STRIP) emitted = upload_strip_vp_indexed(s_d3d.current_rsx_state, first, count, 0, 0);
     else if (primitive == RSX_PRIMITIVE_TRIANGLE_FAN)   emitted = upload_strip_vp_indexed(s_d3d.current_rsx_state, first, count, 1, 0);
+    else if (is_line) {
+        emitted = upload_lines_vp_indexed(s_d3d.current_rsx_state, first, count,
+                                          primitive == RSX_PRIMITIVE_LINE_STRIP);
+#ifndef CV_DISTRIBUTION
+        { static int n = 0; if (n++ < 8)
+            fprintf(stderr, "[LINE-DIAG] indexed prim=%u first=%u count=%u emitted=%u%c",
+                    primitive, first, count, emitted, 10); }
+#endif
+    }
     else {
         ps3_tl_end(8);
         static int _skip = 0;
         if (_skip++ < 3)
-            printf("[D3D12] draw_indexed: skipping prim=%u (not wired)\n", primitive);
+            fprintf(stderr, "[D3D12] draw_indexed: skipping prim=%u (not wired)%c", primitive, 10);
         return;
     }
     ps3_tl_end(8);
@@ -16375,7 +16534,7 @@ static void d3d12_draw_indexed_impl(void* ud, u32 primitive, u32 first, u32 coun
             return;
         }
     }
-    if (early_merge_try(s_d3d.current_rsx_state, RSX_TOPOLOGY_TRIANGLES, rec, emitted)) {
+    if (early_merge_try(s_d3d.current_rsx_state, is_line ? RSX_TOPOLOGY_LINES : RSX_TOPOLOGY_TRIANGLES, rec, emitted)) {
         s_d3d.merge_prev_draw = (primitive == RSX_PRIMITIVE_TRIANGLES) ? 1
                               : (primitive == RSX_PRIMITIVE_TRIANGLE_STRIP ||
                                  primitive == RSX_PRIMITIVE_TRIANGLE_FAN) ? (int)primitive + 0x100 : 0;
@@ -16387,7 +16546,7 @@ static void d3d12_draw_indexed_impl(void* ud, u32 primitive, u32 first, u32 coun
         D3D12DrawRecord* dr = &s_d3d.draws[s_d3d.draw_count];
         dr->vb_byte_offset = rec;
         dr->vertex_count   = emitted;
-        dr->topology       = RSX_TOPOLOGY_TRIANGLES;
+        dr->topology       = is_line ? RSX_TOPOLOGY_LINES : RSX_TOPOLOGY_TRIANGLES;
         dr->textured       = s_d3d.tex_bound;
         dr->is_vp          = 1;
         dr->fp_addr = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->shader_program : 0;
@@ -16398,6 +16557,7 @@ static void d3d12_draw_indexed_impl(void* ud, u32 primitive, u32 first, u32 coun
         if (s_d3d.current_rsx_state && s_d3d.current_rsx_state->shader_packer && !getenv("NO_SRGB_OUT")) dr->cull |= 0x200u;
         dr->cull |= rsx_depth_key(s_d3d.current_rsx_state);
         dr->cull |= rsx_alpha_key(s_d3d.current_rsx_state);
+        if (is_line) dr->cull |= wide_line_key(s_d3d.current_rsx_state);   /* line PSO marker (0x100) is added from topology at draw time */
         dr->begin_epoch = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->begin_epoch : 0;
         dr->cmask = 0xF;
         if (s_d3d.current_rsx_state) {
