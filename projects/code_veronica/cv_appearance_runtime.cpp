@@ -69,16 +69,19 @@ struct Visual {
 };
 Visual visuals[appearance_count];
 unsigned desired=0,current=0;
-// chosen: the menu was used this session. Index 0 is then Claire's own body
-// for Chris, Steve and Wesker; untouched, every character keeps their own.
-bool loading=false,failed=false,active=false,chosen=false;
+bool loading=false,failed=false,active=false;
 // Playing character (CV_SRT_CHARACTER: Claire, Chris, Steve, Wesker) and the
 // catalog entry of that character's own body.
 unsigned character=0;
 constexpr unsigned kOwnAppearance[]={0,2,3,4};
+// The session's choice per character. `desired` is always choice[character]:
+// the choice of whoever is playing (or played last). Defaults are each
+// character's own body, so nothing changes until the menu is used.
+unsigned choice[4]={kOwnAppearance[0],kOwnAppearance[1],kOwnAppearance[2],kOwnAppearance[3]};
 Visual& visual(){return visuals[desired];}
 // Claire keeps the original rule: entry0 is her original, entry1 her alternate.
-bool wanted(){return character==0?desired!=0:chosen&&desired!=kOwnAppearance[character];}
+// Everyone else is "wanted" as soon as the choice differs from their own body.
+bool wanted(){return desired!=kOwnAppearance[character];}
 // Another character's body: hide the player's own auxiliary trees and hair,
 // and use the selected body's motions. For Claire this is entries 2 and up.
 bool foreign(){return character==0?desired>=2:desired!=kOwnAppearance[character];}
@@ -289,6 +292,7 @@ bool prepare(const PlayerAsset* asset){
  }return false;
 }
 
+void restore();
 bool player(uint32_t& sys,uint32_t& actor){
  if(!mapped(kSys,4)||!mapped(kPlayer,4)||!mapped(CV_SRT_CHARACTER,1))return false;
  sys=vm_read32(kSys);actor=vm_read32(kPlayer);
@@ -314,7 +318,13 @@ bool player(uint32_t& sys,uint32_t& actor){
  }
  if(who!=character){
   std::fprintf(stderr,"[appearance] playing character %u actor=%08X slots=%u\n",who,actor,vm_read32(actor+0x90));
-  character=who;
+  // Take down what the previous character wore while `desired` still names it,
+  // then follow the new character's own choice. An unfinished load belonged to
+  // the previous character: drop it so it is not realized for this one.
+  restore();
+  if(loading){loading=false;std::fprintf(stderr,"[appearance] load abandoned: character changed\n");}
+  failed=false;
+  character=who;desired=choice[who];
  }
  return true;
 }
@@ -597,16 +607,38 @@ bool realize(Call& call,uint32_t list){
 unsigned applied(){return active?current:0;}
 bool busy(){return loading;}
 const char* status(){return message.c_str();}
-bool request(ppu_context* ctx,unsigned choice,const PlayerAsset* asset){
- std::fprintf(stderr,"[appearance] request choice=%u asset=%u loading=%u current=%u\n",choice,unsigned(asset!=nullptr),unsigned(loading),current);
- if(choice>=appearance_count||loading)return false;
- if(choice!=desired){restore();desired=choice;}
- chosen=true;
- uint32_t sys=0,actor=0;const bool present=player(sys,actor);
+unsigned playing_character(){uint32_t sys=0,actor=0;return player(sys,actor)?character:4;}
+unsigned choice_of(unsigned slot){return slot<4?choice[slot]:0;}
+void restore_all(ppu_context*){
+ for(unsigned i=0;i<4;i++)choice[i]=kOwnAppearance[i];
+ // restore() reads visuals[desired]: take the active body down before desired changes.
+ restore();desired=choice[character];
+ failed=false;message="Original appearance applied";
+ std::fprintf(stderr,"[appearance] all characters restored to their own appearance\n");
+}
+// slot: 0 Claire, 1 Chris, 2 Steve, 3 Wesker (the menu offers the first three).
+// The playing character's slot is applied live; another slot is only stored
+// (and its asset prepared) for when that character enters.
+bool request(ppu_context* ctx,unsigned slot,unsigned selection,const PlayerAsset* asset){
+ std::fprintf(stderr,"[appearance] request slot=%u choice=%u asset=%u loading=%u current=%u\n",slot,selection,unsigned(asset!=nullptr),unsigned(loading),current);
+ if(slot>3||selection>=appearance_count||loading)return false;
+ uint32_t sys=0,actor=0;const bool present=player(sys,actor);   // may switch to the character now playing
+ choice[slot]=selection;
+ if(slot!=character){
+  if(selection==kOwnAppearance[slot]){message="Original appearance applied";return true;}
+  const unsigned keep=desired;desired=selection;
+  const bool ready_asset=prepare(asset);
+  desired=keep;
+  if(!ready_asset){choice[slot]=kOwnAppearance[slot];message="Incompatible model; original appearance retained";return false;}
+  message="Selected; applies when that character enters";
+  std::fprintf(stderr,"[appearance] slot %u prepared for later (playing %u)\n",slot,character);
+  return true;
+ }
+ if(selection!=desired){restore();desired=selection;}
  // Prepared even when it is the current player's own body: a later save with
  // another character uses it in this same session.
  const bool prepared=prepare(asset);
- if(present?!wanted():!choice){
+ if(!wanted()){
   failed=!prepared;restore();message="Original appearance applied";return true;
  }
  if(!prepared){failed=true;message="Incompatible model; original appearance retained";return false;}
@@ -620,7 +652,11 @@ bool request(ppu_context* ctx,unsigned choice,const PlayerAsset* asset){
  message="Loading appearance...";frame(ctx,true);return !failed;
 }
 void frame(ppu_context* ctx,bool in_menu){
- if((!desired&&!chosen)||failed||inside_frame)return;
+ // Nothing to do while every character wears their own body and nothing is
+ // installed; as soon as any choice differs (or something is active) go on.
+ bool any=active||loading;
+ for(unsigned i=0;i<4;i++)if(choice[i]!=kOwnAppearance[i])any=true;
+ if(!any||failed||inside_frame)return;
  struct Guard{Guard(){inside_frame=true;}~Guard(){inside_frame=false;}} guard;
  if(!in_menu&&!cv_items::read().playing)return;
  uint32_t sys=0,actor=0;

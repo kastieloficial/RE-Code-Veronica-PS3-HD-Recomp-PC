@@ -123,6 +123,7 @@ void reset_colors() {
 
 }
 #include "cv_menu_text.h"
+#include "cv_port_ui.h"
 namespace {
 using TextBatch=cv_menu_text::TextBatch;
 uint32_t selected_color(bool selected) {
@@ -150,7 +151,9 @@ std::string tr(cv_enhanced_text::Id id){
     if(id==cv_enhanced_text::RestartApply)return "Restart the game to apply.";
     return cv_enhanced_text::utf8(cv_enhanced_language(),id);
 }
-int menu_rows(){return pc_tab==0?kPcRowCount:pc_tab==1?4:2;}
+int menu_rows(){return pc_tab==0?kPcRowCount:pc_tab==1?5:2;}
+// Audio tab: Music, Voices, Sound effects, Restore volumes, Back. Settings bridge ids 8, 15 and 9.
+int audio_setting(int row){return row==0?8:row==1?15:9;}
 bool menu_back(){return pc_row==menu_rows()-1;}
 int tab_direction(uint32_t input,bool q,bool e){
  int direction=(input&(1u<<PB_L1))?-1:(input&(1u<<PB_R1))?1:0;
@@ -166,17 +169,11 @@ int keyboard_tab(unsigned port,bool interactive){
  bool active=interactive&&GetForegroundWindow()==static_cast<HWND>(rsx_d3d12_window());
  return tab_direction(edge,active&&(GetAsyncKeyState('Q')&0x8000),active&&(GetAsyncKeyState('E')&0x8000));
 }
+// The same rule as the Arquivos screen: CV_BUTTON_ICONS (ps, xbox, switch, keyboard) wins; otherwise the last
+// device used (a DualSense shows the PlayStation glyphs). Read every frame, so the launcher setting and a change
+// of device take effect live.
 int tab_hint_kind(){
- const int last=pad_last_input();
- if(pc_keyboard_tabs||last==PAD_INPUT_KEYBOARD)return PAD_INPUT_KEYBOARD;
- const auto configured=menu_environment("CV_BUTTON_ICONS");
- if(!configured.empty()){
-  if(configured=="keyboard")return PAD_INPUT_KEYBOARD;
-  if(configured=="ps")return PAD_KIND_DS4;
-  if(configured=="xbox")return PAD_KIND_XINPUT;
-  if(configured=="switch")return PAD_KIND_SWITCH;
- }
- return last;
+ return cv_port_ui::hint_kind(pad_last_input());
 }
 void draw_tabs(cv_menu_text::TextBatch& batch){
  using namespace cv_enhanced_text;
@@ -191,25 +188,26 @@ void draw_tabs(cv_menu_text::TextBatch& batch){
 void draw_extra(cv_menu_text::TextBatch& batch){
  using namespace cv_enhanced_text;
  for(int row=0;row<menu_rows();row++){
-  float y=174.f+row*48;auto color=selected_color(pc_row==row);
-  Id id=pc_tab==1?(row==0?Music:row==1?Effects:row==2?Restore:Back):(row==0?Battle:Back);
+  float y=pc_tab==1?148.f+row*41:174.f+row*48;auto color=selected_color(pc_row==row);
+  Id id=pc_tab==1?(row==0?Music:row==1?Voices:row==2?Effects:row==3?Restore:Back):(row==0?Battle:Back);
   batch.text(tr(id),32,y,color,.70f,false,365);
-  if(pc_tab==1&&row<2){
-   int v=cv_enhanced_get(8+row);batch.text("< "+std::to_string(v)+"% >",456,y,color,.7f,false,145);
-   batch.quads.push_back({40,y+31,520,3,0x6FAFAFAF,0xFFFFFFFF});
-   if(v)batch.quads.push_back({40,y+31,520.f*v/100,3,0xFFDCCEB1,0xFFFFFFFF});
+  if(pc_tab==1&&row<3){
+   int v=cv_enhanced_get(audio_setting(row));batch.text("< "+std::to_string(v)+"% >",456,y,color,.7f,false,145);
+   batch.quads.push_back({40,y+30,520,3,0x6FAFAFAF,0xFFFFFFFF});
+   if(v)batch.quads.push_back({40,y+30,520.f*v/100,3,0xFFDCCEB1,0xFFFFFFFF});
   }else if(pc_tab==2&&row==0)batch.text("< "+tr(cv_enhanced_get(10)?On:Off)+" >",444,y,color,.64f,false,162);
  }
- batch.text(tr(pc_tab==1?MusicHelp:BattleHelp),320,386,0xCFDCCEB1,.51f,true,570);
+ if(pc_tab==2)batch.text(tr(BattleHelp),320,386,0xCFDCCEB1,.51f,true,570);
+ else if(pc_row<3)batch.text(tr(pc_row==0?MusicHelp:pc_row==1?VoicesHelp:EffectsHelp),320,386,0xCFDCCEB1,.51f,true,570);
  batch.text(tr(Adjust),320,417,0xBFCFCFCF,.5f,true);
 }
-bool extra_input(uint32_t input,uint32_t repeat){
+bool extra_input(ppu_context* ctx,uint32_t input,uint32_t repeat){
  if(pc_tab==0)return false;
- if(repeat&kUp)pc_row=(pc_row+menu_rows()-1)%menu_rows();
- else if(repeat&kDown)pc_row=(pc_row+1)%menu_rows();
- else if(pc_tab==1&&pc_row<2&&((repeat&(kLeft|kRight))||(input&kConfirm))){int which=8+pc_row;cv_pc_settings_change(which,std::clamp(cv_enhanced_get(which)+((repeat&kLeft)?-5:5),0,100));}
- else if(pc_tab==1&&pc_row==2&&(input&kConfirm)){cv_pc_settings_change(8,100);cv_pc_settings_change(9,100);}
- else if(pc_tab==2&&pc_row==0&&((repeat&(kLeft|kRight))||(input&kConfirm)))cv_pc_settings_change(10,!cv_enhanced_get(10));
+ if(repeat&kUp){pc_row=(pc_row+menu_rows()-1)%menu_rows();sound(ctx,2);}
+ else if(repeat&kDown){pc_row=(pc_row+1)%menu_rows();sound(ctx,2);}
+ else if(pc_tab==1&&pc_row<3&&((repeat&(kLeft|kRight))||(input&kConfirm))){int which=audio_setting(pc_row);cv_pc_settings_change(which,std::clamp(cv_enhanced_get(which)+((repeat&kLeft)?-5:5),0,100));sound(ctx,2);}
+ else if(pc_tab==1&&pc_row==3&&(input&kConfirm)){cv_pc_settings_change(8,100);cv_pc_settings_change(15,100);cv_pc_settings_change(9,100);sound(ctx,3);}
+ else if(pc_tab==2&&pc_row==0&&((repeat&(kLeft|kRight))||(input&kConfirm))){cv_pc_settings_change(10,!cv_enhanced_get(10));sound(ctx,2);}
  return true;
 }
 
@@ -305,7 +303,7 @@ void CV_FN_MENU_INPUT(ppu_context* ctx) {
             consume(input_address,repeat_address);ctx->gpr[4]=0;
         } else {
             if(tab_change) {pc_tab=(pc_tab+tab_change+3)%3;pc_row=0;pc_adjust_direction=0;sound(ctx,2);}
-            else if(extra_input(input,repeat)) {}
+            else if(extra_input(ctx,input,repeat)) {}
             else if(repeat&kUp) {pc_row=(pc_row+kPcRowCount-1)%kPcRowCount;pc_adjust_direction=0;sound(ctx,2);}
             else if(repeat&kDown) {pc_row=(pc_row+1)%kPcRowCount;pc_adjust_direction=0;sound(ctx,2);}
             else if(pc_row==kResetColorsRow && (input&kConfirm)) { reset_colors();sound(ctx,3); }

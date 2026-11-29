@@ -2188,4 +2188,6 @@ extern "C" void cv_button_icons_init(void)
 
 /* The launcher draws the same keycaps beside its key settings. */
 std::wstring cv_key_cap_label(int vk) { return key_label(vk); }
+/* The key the player gave PS3 action `a` (pad_map.h PA_*), 0 when none. */
+extern "C" int cv_key_for_action(int a) { return (a >= 0 && a < PA_COUNT) ? key_for(a) : 0; }
 const wchar_t* cv_key_cap_font(void) { gdiplus_once(); return key_font(); }

@@ -65,6 +65,7 @@ typedef struct {
     u32 ring_base;             /* file offset that maps to ring offset 0 */
     u32 run_start, rd;         /* current contiguous run [run_start, rd) */
     u32 missing;               /* frames not yet arrived */
+    int is_voice;              /* buffer came from sound/voice: uses the Voices volume */
 } AtracSlot;
 
 static AtracSlot s_slots[ATRAC_MAX_SLOTS];
@@ -230,6 +231,18 @@ s32 cellAtracSetDataAndGetMemSize(u32 pHandle, u32 pucBufferAddr, u32 uiReadByte
         return (s32)CELL_ATRAC_ERROR_READSIZE_OVER_BUFFER;
     slot_free(s);
     s->handle_ea = pHandle;
+    /* Voice or music: by content first (the file's RIFF header matches a sound/voice file, wherever
+     * the title copied it), then by the memory its loose files were read into; music otherwise. */
+    {
+        uint64_t fp = 0;
+        const char* why = "default";
+        s->is_voice = 0;
+        if (uiReadByte >= PS3_AUDIO_FP_BYTES && ps3_audio_is_voice_content(file, uiReadByte, &fp)) { s->is_voice = 1; why = "content"; }
+        else if (ps3_audio_is_voice(pucBufferAddr)) { s->is_voice = 1; why = "registry"; }
+        if (ps3_audio_log_enabled())
+            fprintf(stderr, "[audio] SetData handle=0x%08X buffer=0x%08X bytes=%u fp=%016llX class=%s reason=%s\n", pHandle,
+                    pucBufferAddr, uiReadByte, (unsigned long long)fp, s->is_voice ? "voice" : "music", why);
+    }
     s->file = file;
     s->t = t;
     if (stream) {
@@ -307,7 +320,7 @@ s32 cellAtracDecode(u32 pHandle, u32 pfOutAddr, u32 puiSamples, u32 puiFinishfla
     if (n > limit - s->pos) n = limit - s->pos;
     decode_frame(s, k);
     const u32 ch = s->t.channels;
-    const int volume=ps3_audio_gain_percent(0);
+    const int volume=ps3_audio_gain_percent(s->is_voice ? 2 : 0);
     for (s32 i = 0; i < n; i++)
         for (u32 c = 0; c < ch; c++) {
             u32 bits;

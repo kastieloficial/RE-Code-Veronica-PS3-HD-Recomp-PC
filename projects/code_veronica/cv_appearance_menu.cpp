@@ -59,7 +59,6 @@ bool pc_selected=false, pc_open=false, drawing_main=false;
 int pc_row=0;
 cv_appearance::AppearancePreview appearance_preview;
 bool appearance_assets_attempted=false;
-unsigned appearance_choice=0;
 constexpr int kSettingCount=9, kResetColorsRow=kSettingCount;
 constexpr int kBackRow=kResetColorsRow+1, kPcRowCount=kBackRow+1;
 std::array<int,kSettingCount> values={1,0,0,80,50,100,0,1,1}; // neutral brightness, contrast and saturation
@@ -122,6 +121,7 @@ void reset_colors() {
 
 }
 #include "cv_menu_text.h"
+#include "cv_menu_chrome.h"
 namespace {
 using TextBatch=cv_menu_text::TextBatch;
 uint32_t selected_color(bool selected) {
@@ -129,6 +129,10 @@ uint32_t selected_color(bool selected) {
     const uint32_t pulse=vm_read32(CV_MENU_PULSE)&255;
     return ((pulse?pulse:255)<<24)|0xFFFFFF;
 }
+
+/* Rows inside RECOMP SETTINGS: the selected one pulses like the game's, the others are lighter
+ * than selected_color(false) so they read on the contrast bands. */
+uint32_t row_color(bool selected){return selected?selected_color(true):cv_menu_chrome::kUnselected;}
 
 int pc_tab=0;
 bool tab_q=false,tab_e=false;
@@ -147,7 +151,11 @@ uint32_t tab_buttons(unsigned port){
 std::string tr(cv_enhanced_text::Id id){
     return cv_enhanced_text::utf8(cv_enhanced_language(),id);
 }
-int menu_rows(){return pc_tab==0?kPcRowCount:pc_tab==1?4:6;}
+// Tabs: 0 Graphics, 1 Audio, 2 Gameplay, 3 Appearance.
+constexpr int kTabCount=4;
+int menu_rows(){return pc_tab==0?kPcRowCount:5;}
+// Audio tab: Music, Voices, Sound effects, Restore volumes, Back. Settings bridge ids 8, 15 and 9.
+int audio_setting(int row){return row==0?8:row==1?15:9;}
 bool menu_back(){return pc_row==menu_rows()-1;}
 int tab_direction(uint32_t input,bool q,bool e){
  int direction=(input&(1u<<PB_L1))?-1:(input&(1u<<PB_R1))?1:0;
@@ -163,85 +171,152 @@ int keyboard_tab(unsigned port,bool interactive){
  bool active=interactive&&GetForegroundWindow()==static_cast<HWND>(rsx_d3d12_window());
  return tab_direction(edge,active&&(GetAsyncKeyState('Q')&0x8000),active&&(GetAsyncKeyState('E')&0x8000));
 }
+// The same rule as the Arquivos screen: CV_BUTTON_ICONS (ps, xbox, switch, keyboard) wins; otherwise the last
+// device used (a DualSense shows the PlayStation glyphs). Read every frame, so the launcher setting and a change
+// of device take effect live.
 int tab_hint_kind(){
- const int last=pad_last_input();
- if(pc_keyboard_tabs||last==PAD_INPUT_KEYBOARD)return PAD_INPUT_KEYBOARD;
- const char* configured=std::getenv("CV_BUTTON_ICONS");
- if(configured){
-  if(std::strcmp(configured,"keyboard")==0)return PAD_INPUT_KEYBOARD;
-  if(std::strcmp(configured,"ps")==0)return PAD_KIND_DS4;
-  if(std::strcmp(configured,"xbox")==0)return PAD_KIND_XINPUT;
-  if(std::strcmp(configured,"switch")==0)return PAD_KIND_SWITCH;
- }
- return last;
+ return cv_port_ui::hint_kind(pad_last_input());
 }
 void draw_tabs(cv_menu_text::TextBatch& batch){
  using namespace cv_enhanced_text;
- batch.text(cv_enhanced_language()==0?"CONFIGURA\xC3\x87\xC3\x95" "ES DO RECOMP":"RECOMP SETTINGS",320,78,0xDFFFFFFF,1.08f,true);
- const Id names[]={Graphics,Audio,Gameplay};
- const int kind=tab_hint_kind();
- const char* left=kind==PAD_KIND_XINPUT?"LB":kind==PAD_KIND_SWITCH?"L":kind==PAD_KIND_DS4||kind==PAD_KIND_DUALSENSE?"L1":"Q";
- const char* right=kind==PAD_KIND_XINPUT?"RB":kind==PAD_KIND_SWITCH?"R":kind==PAD_KIND_DS4||kind==PAD_KIND_DUALSENSE?"R1":"E";
- batch.text(left,34,114,0xFFDCCEB1,.48f);batch.text(right,578,114,0xFFDCCEB1,.48f);
- for(int i=0;i<3;i++)batch.text(tr(names[i]),146.f+i*172,111,selected_color(pc_tab==i),.62f,true,155);
+ batch.text(cv_enhanced_language()==0?"CONFIGURA\xC3\x87\xC3\x95" "ES DO RECOMP":"RECOMP SETTINGS",320,65,0xDFFFFFFF,1.08f,true);
+ const Id names[]={Graphics,Audio,Gameplay,Appearance};
+ cv_menu_chrome::top_band(batch);
+ cv_menu_chrome::tab_icons(batch,tab_hint_kind());
+ // Active tab: solid gold plate (corners rounded by 2 units) with the label in dark ink, like the gold tab of the
+ // Arquivos screen. The label is at most 93 units wide, so the plate (label + 14 each side) stays under the
+ // 125-unit pitch: plates never touch each other or the Q/E icons (x 34..~56 and ~584..606).
+ for(int i=0;i<kTabCount;i++){
+  const std::string label=tr(names[i]);
+  const float cx=132.5f+i*125,w=std::min(93.f,cv_menu_text::raster(label).width*.62f);
+  if(pc_tab==i){
+   using cv_menu_chrome::rect;
+   const float x0=cx-w/2-14,x1=cx+w/2+14,y0=107,y1=131;
+   rect(batch,x0+2,y0,x1-x0-4,y1-y0,0xFFD9B25F);rect(batch,x0,y0+2,x1-x0,y1-y0-4,0xFFD9B25F);rect(batch,x0+1,y0+1,x1-x0-2,y1-y0-2,0xFFD9B25F);
+  }
+  const size_t text_start=batch.quads.size();
+  batch.text(label,cx,111,pc_tab==i?0xFF1A1206:0xFF9F9276,.62f,true,93);
+  // The text batch draws a dark offset shadow first; on the gold plate the label must stay crisp, so drop it.
+  if(pc_tab==i)batch.quads.erase(batch.quads.begin()+text_start,batch.quads.begin()+text_start+(batch.quads.size()-text_start)/2);
+ }
 }
-void draw_appearance(cv_menu_text::TextBatch& batch,const ppu_context* caller){
-    if(!appearance_assets_attempted){
-        appearance_assets_attempted=true;
-        if(const char* root=std::getenv("PS3_VFS_ROOT"))try{
-            if(!appearance_preview.open(cv_appearance::appearance_system_directory(std::filesystem::path(root))))
-                std::fprintf(stderr,"[appearance] Preview unavailable: %s\n",appearance_preview.error().c_str());
-        }catch(const std::exception& e){std::fprintf(stderr,"[appearance] Preview unavailable: %s\n",e.what());}
+void open_preview_assets(){
+    if(appearance_assets_attempted)return;
+    appearance_assets_attempted=true;
+    if(const char* root=std::getenv("PS3_VFS_ROOT"))try{
+        if(!appearance_preview.open(cv_appearance::appearance_system_directory(std::filesystem::path(root))))
+            std::fprintf(stderr,"[appearance] Preview unavailable: %s\n",appearance_preview.error().c_str());
+    }catch(const std::exception& e){std::fprintf(stderr,"[appearance] Preview unavailable: %s\n",e.what());}
+}
+// The runtime's status lines are English; the menu shows them in its own language (PT-BR or English).
+std::string status_text(const char* status){
+    using namespace cv_enhanced_text;
+    const std::string s=status?status:"";
+    if(s=="Select an appearance to apply")return tr(StatusSelect);
+    if(s=="Appearance applied")return tr(StatusApplied);
+    if(s=="Original appearance applied")return tr(StatusOriginal);
+    if(s=="Incompatible model; original appearance retained")return tr(StatusIncompatible);
+    if(s=="Loading appearance...")return tr(StatusLoading);
+    if(s=="Selected; applies when gameplay starts")return tr(StatusWhenPlaying);
+    if(s=="Selected; applies when that character enters")return tr(AppliesLater);
+    if(s.find("retained")!=std::string::npos)return tr(StatusFailed);   // load/setup failures
+    return s;
+}
+void draw_preview(cv_menu_text::TextBatch& batch,unsigned choice){
+    appearance_preview.select(choice);
+    appearance_preview.append(batch.quads,390,135,230,225);
+    batch.text(tr(appearance_preview.error().empty()?cv_enhanced_text::Preview:cv_enhanced_text::NoPreview),505,364,0xCFDCCEB1,.45f,true,230);
+}
+// The Appearance tab: one entry per playable character, applied as soon as it changes; the preview
+// follows the selected entry. Help text goes above the legend band (R1), the list never reaches it.
+void draw_appearance_tab(cv_menu_text::TextBatch& batch){
+    using namespace cv_enhanced_text;
+    static const char* const names[3]={"Claire","Chris","Steve"};
+    open_preview_assets();
+    const unsigned playing=cv_appearance::playing_character();
+    cv_menu_chrome::band(batch,20,378,138,352);
+    for(int row=0;row<5;row++){
+        const float y=row<3?146.f+row*42:row==3?282.f:318.f,h=row<3?38.f:24.f;
+        if(pc_row==row)cv_menu_chrome::row_highlight(batch,22,376,y-5,h);
+        const auto color=row_color(pc_row==row);
+        if(row<3){
+            batch.text(names[row],32,y,color,.62f,false,200);
+            if(playing==unsigned(row)){
+                const std::string tag=tr(PlayingNow);
+                const float width=std::min(160.f,cv_menu_text::raster(tag).width*.42f);
+                batch.text(tag,370-width,y+3,0xFFE0BB6C,.42f,false,160);
+            }
+            batch.text(std::string("< ")+cv_appearance::catalog[cv_appearance::choice_of(unsigned(row))].name+" >",32,y+21,color,.43f,false,335);
+        }else batch.text(tr(row==3?RestoreAll:Back),32,y,color,.62f,false,335);
     }
-    batch.text(std::string("< ")+cv_appearance::catalog[appearance_choice].name+" >",32,179,selected_color(pc_row==0),.43f,false,335);
-    if(pc_row==0){
-        appearance_preview.select(appearance_choice);
-        appearance_preview.append(batch.quads,390,135,230,225);
-        batch.text(tr(appearance_preview.error().empty()?cv_enhanced_text::Preview:cv_enhanced_text::NoPreview),505,369,0xCFDCCEB1,.45f,true,230);
+    const unsigned shown=pc_row<3?cv_appearance::choice_of(unsigned(pc_row)):cv_appearance::choice_of(playing<3?playing:0);
+    draw_preview(batch,shown);
+    const std::string help=pc_row<3?(playing<4&&unsigned(pc_row)!=playing?tr(AppliesLater):status_text(cv_appearance::status())):pc_row==3?tr(AppearanceHelp):std::string();
+    if(pc_row<3){
+        // First line: what this row is for (each character keeps its own choice); second: the row's state.
+        std::string row_help=tr(AppearanceRow);const size_t at=row_help.find("%s");
+        if(at!=std::string::npos)row_help.replace(at,2,names[pc_row]);
+        batch.text(row_help,320,cv_menu_chrome::kHelpY2,0xCFDCCEB1,.47f,true,590);
     }
+    if(!help.empty())batch.text(help,320,cv_menu_chrome::kHelpY,0xCFDCCEB1,.47f,true,590);
 }
 void draw_extra(cv_menu_text::TextBatch& batch,const ppu_context* caller){
  using namespace cv_enhanced_text;
+ if(pc_tab==3){draw_appearance_tab(batch);cv_menu_chrome::band(batch,20,620,418,444);cv_menu_chrome::legend(batch,tab_hint_kind());return;}
+ if(pc_tab==1)cv_menu_chrome::band(batch,20,620,140,348);
+ else cv_menu_chrome::band(batch,20,620,140,340);
  for(int row=0;row<menu_rows();row++){
-  const float y=pc_tab==1?174.f+row*48:row==0?151.f:213.f+(row-1)*31;
-  const auto color=selected_color(pc_row==row);
+  const float y=pc_tab==1?148.f+row*41:150.f+row*38;
+  if(pc_row==row){if(pc_tab==1)cv_menu_chrome::row_highlight(batch,22,618,y-6,33);else cv_menu_chrome::row_highlight(batch,22,618,y-5,30);}
+  const auto color=row_color(pc_row==row);
   if(pc_tab==1){
-   const Id id=row==0?Music:row==1?Effects:row==2?Restore:Back;
-   batch.text(tr(id),32,y,color,.70f,false,365);
-   if(row<2){
-    const int v=cv_enhanced_get(8+row);batch.text("< "+std::to_string(v)+"% >",456,y,color,.7f,false,145);
-    batch.quads.push_back({40,y+31,520,3,0x6FAFAFAF,0xFFFFFFFF});
-    if(v)batch.quads.push_back({40,y+31,520.f*v/100,3,0xFFDCCEB1,0xFFFFFFFF});
+   const Id id=row==0?Music:row==1?Voices:row==2?Effects:row==3?Restore:Back;
+   batch.text(tr(id),32,y,color,.66f,false,365);
+   if(row<3){
+    const int v=cv_enhanced_get(audio_setting(row));batch.text("< "+std::to_string(v)+"% >",456,y,color,.66f,false,145);
+    batch.quads.push_back({40,y+30,520,3,0x6FAFAFAF,0xFFFFFFFF});
+    if(v)batch.quads.push_back({40,y+30,520.f*v/100,3,0xFFDCCEB1,0xFFFFFFFF});
    }
   }else{
-   const Id names[]={Appearance,Back,CombatHUD,ManualReload,Battle,Back};
-   batch.text(row==1?modern_text(0):tr(names[row]),32,y,color,.62f,false,219);
-   if(row>0&&row<5){
-    const std::string v=row==1?modern_text(cv_modern_get()?2:1):tr(cv_enhanced_get(row==2?13:row==3?14:10)?On:Off);
+   // Gameplay: Movement style, Combat HUD, Manual reload, Battle Game, Back.
+   const Id names[]={Back,CombatHUD,ManualReload,Battle,Back};
+   batch.text(row==0?modern_text(0):tr(names[row]),32,y,color,.62f,false,219);
+   if(row<4){
+    const std::string v=row==0?modern_text(cv_modern_get()?2:1):tr(cv_enhanced_get(row==1?13:row==2?14:10)?On:Off);
     batch.text("< "+v+" >",255,y,color,.58f,false,125);
    }
   }
  }
  if(pc_tab==2){
-  draw_appearance(batch,caller);
-  if(pc_row==1){batch.text(modern_text(3),320,389,0xCFDCCEB1,.47f,true,590);batch.text(modern_text(4),320,407,0xCFDCCEB1,.45f,true,590);}
-  else batch.text(pc_row==0?cv_appearance::status():tr(pc_row==2?HUDHelp:pc_row==3?ReloadHelp:BattleHelp),320,408,0xCFDCCEB1,.47f,true,590);
- }else batch.text(tr(MusicHelp),320,386,0xCFDCCEB1,.51f,true,570);
- batch.text(tr(Adjust),320,426,0xBFCFCFCF,.48f,true);
+  if(pc_row==0){batch.text(modern_text(3),320,cv_menu_chrome::kHelpY2,0xCFDCCEB1,.47f,true,590);batch.text(modern_text(4),320,cv_menu_chrome::kHelpY,0xCFDCCEB1,.45f,true,590);}
+  else if(pc_row<4)batch.text(tr(pc_row==1?HUDHelp:pc_row==2?ReloadHelp:BattleHelp),320,cv_menu_chrome::kHelpY,0xCFDCCEB1,.47f,true,590);
+ }else if(pc_row<3)batch.text(tr(pc_row==0?MusicHelp:pc_row==1?VoicesHelp:EffectsHelp),320,cv_menu_chrome::kHelpY,0xCFDCCEB1,.51f,true,570);
+ cv_menu_chrome::band(batch,20,620,418,444);
+ cv_menu_chrome::legend(batch,tab_hint_kind());
+}
+// Appearance tab input. Back (Circle, or Confirm on the last row) closes the menu like the other tabs.
+bool appearance_input(ppu_context* ctx,uint32_t input,uint32_t repeat){
+ if(cv_appearance::busy())return true;
+ if(repeat&kUp){pc_row=(pc_row+4)%5;sound(ctx,2);}
+ else if(repeat&kDown){pc_row=(pc_row+1)%5;sound(ctx,2);}
+ else if(pc_row<3&&((repeat&(kLeft|kRight))||(input&kConfirm))){
+  unsigned choice=cv_appearance::choice_of(unsigned(pc_row));
+  if(repeat&(kLeft|kRight))choice=(choice+((repeat&kRight)?1:cv_appearance::appearance_count-1))%cv_appearance::appearance_count;
+  const bool ok=cv_appearance::request(ctx,unsigned(pc_row),choice,appearance_preview.asset(choice));sound(ctx,ok?3:0);
+ }
+ else if(pc_row==3&&(input&kConfirm)){cv_appearance::restore_all(ctx);sound(ctx,3);}
+ return true;
 }
 bool extra_input(ppu_context* ctx,uint32_t input,uint32_t repeat){
  if(pc_tab==0)return false;
- if(repeat&kUp)pc_row=(pc_row+menu_rows()-1)%menu_rows();
- else if(repeat&kDown)pc_row=(pc_row+1)%menu_rows();
- else if(pc_tab==1&&pc_row<2&&((repeat&(kLeft|kRight))||(input&kConfirm))){int which=8+pc_row;cv_pc_settings_change(which,std::clamp(cv_enhanced_get(which)+((repeat&kLeft)?-5:5),0,100));}
- else if(pc_tab==1&&pc_row==2&&(input&kConfirm)){cv_pc_settings_change(8,100);cv_pc_settings_change(9,100);}
- else if(pc_tab==2&&pc_row==0&&!cv_appearance::busy()&&((repeat&(kLeft|kRight))||(input&kConfirm))){
-  if(repeat&(kLeft|kRight))appearance_choice=(appearance_choice+((repeat&kRight)?1:cv_appearance::appearance_count-1))%cv_appearance::appearance_count;
-  const bool ok=cv_appearance::request(ctx,appearance_choice,appearance_preview.asset(appearance_choice));sound(ctx,ok?3:0);
- }
- else if(pc_tab==2&&pc_row==1&&((repeat&(kLeft|kRight))||(input&kConfirm)))cv_modern_change(!cv_modern_get());
- else if(pc_tab==2&&pc_row>=2&&pc_row<=4&&((repeat&(kLeft|kRight))||(input&kConfirm))){
-  const int which=pc_row==2?13:pc_row==3?14:10;cv_pc_settings_change(which,!cv_enhanced_get(which));
+ if(pc_tab==3)return appearance_input(ctx,input,repeat);
+ if(repeat&kUp){pc_row=(pc_row+menu_rows()-1)%menu_rows();sound(ctx,2);}
+ else if(repeat&kDown){pc_row=(pc_row+1)%menu_rows();sound(ctx,2);}
+ else if(pc_tab==1&&pc_row<3&&((repeat&(kLeft|kRight))||(input&kConfirm))){int which=audio_setting(pc_row);cv_pc_settings_change(which,std::clamp(cv_enhanced_get(which)+((repeat&kLeft)?-5:5),0,100));sound(ctx,2);}
+ else if(pc_tab==1&&pc_row==3&&(input&kConfirm)){cv_pc_settings_change(8,100);cv_pc_settings_change(15,100);cv_pc_settings_change(9,100);sound(ctx,3);}
+ else if(pc_tab==2&&pc_row==0&&((repeat&(kLeft|kRight))||(input&kConfirm))){cv_modern_change(!cv_modern_get());sound(ctx,2);}
+ else if(pc_tab==2&&pc_row>=1&&pc_row<=3&&((repeat&(kLeft|kRight))||(input&kConfirm))){
+  const int which=pc_row==1?13:pc_row==2?14:10;cv_pc_settings_change(which,!cv_enhanced_get(which));sound(ctx,2);
  }
  return true;
 }
@@ -289,13 +364,16 @@ void draw_settings(const ppu_context* caller) {
     else std::snprintf(sharpness,sizeof sharpness,"%s",off.c_str());
     const std::string on=tr(On);
     const char* current[]={resolution[values[0]],aa[values[1]],mode[values[2]],brightness,contrast,saturation,sharpness,values[7]?on.c_str():off.c_str(),values[8]?on.c_str():off.c_str()};
+    cv_menu_chrome::band(batch,20,620,138,380);
     for(int row=0;row<kPcRowCount;row++) {
-        const auto color=selected_color(pc_row==row);const float y=146.f+row*23.f;
+        const auto color=row_color(pc_row==row);const float y=142.f+row*21.f;
+        if(pc_row==row)cv_menu_chrome::row_highlight(batch,22,618,y-1,20);
         batch.text(labels[row],32,y,color,.65f,false,305);
         if(row<kSettingCount)batch.text(std::string("< ")+current[row]+" >",350,y,color,.63f,false,250);
     }
-    if(pc_row==7||pc_row==8)batch.text(tr(pc_row==7?RestartApply:ShadowHelp),320,407,0xCFDCCEB1,.45f,true,590);
-    batch.text(tr(cv_enhanced_text::Adjust),320,426,0xBFCFCFCF,.48f,true);
+    if(pc_row==7||pc_row==8)batch.text(tr(pc_row==7?RestartApply:ShadowHelp),320,cv_menu_chrome::kHelpY,0xCFDCCEB1,.45f,true,590);
+    cv_menu_chrome::band(batch,20,620,418,444);
+    cv_menu_chrome::legend(batch,tab_hint_kind());
     batch.submit(caller);
     auto work=call_context(caller);invoke(&work,CV_FN_MENU_FRAME);
 }
@@ -340,7 +418,7 @@ void CV_FN_MENU_INPUT(ppu_context* ctx) {
             pc_open=false;pc_selected=true;vm_write32(kCursor,5);sound(ctx,0);
             consume(input_address,repeat_address);ctx->gpr[4]=0;
         } else {
-            if(!cv_appearance::busy() && tab_change) {pc_tab=(pc_tab+tab_change+3)%3;pc_row=0;pc_adjust_direction=0;sound(ctx,2);}
+            if(!cv_appearance::busy() && tab_change) {pc_tab=(pc_tab+tab_change+kTabCount)%kTabCount;pc_row=0;pc_adjust_direction=0;sound(ctx,2);}
             else if(extra_input(ctx,input,repeat)) {}
             else if(repeat&kUp) {pc_row=(pc_row+kPcRowCount-1)%kPcRowCount;pc_adjust_direction=0;sound(ctx,2);}
             else if(repeat&kDown) {pc_row=(pc_row+1)%kPcRowCount;pc_adjust_direction=0;sound(ctx,2);}
@@ -410,6 +488,13 @@ extern "C" int cv_native_pc_menu_selftest(void) {
     check(!move_extra_row(cursor,selected,kDown)&&cursor==1&&!selected,"existing rows keep native navigation");
     cursor=5;
     check(!move_extra_row(cursor,selected,kDown)&&cursor==5&&!selected,"EXIT wrap remains native");
+    pc_tab=1;check(menu_rows()==5&&audio_setting(0)==8&&audio_setting(1)==15&&audio_setting(2)==9,"audio tab: music, voices, effects, restore, back");
+    pc_tab=2;check(menu_rows()==5,"gameplay tab: movement, HUD, reload, Battle Game, back");
+    pc_tab=3;check(menu_rows()==5,"appearance tab: Claire, Chris, Steve, restore all, back");
+    check(kTabCount==4,"four tabs");pc_tab=0;
+    {TextBatch chrome;cv_menu_chrome::top_band(chrome);cv_menu_chrome::legend(chrome,PAD_INPUT_KEYBOARD);cv_menu_chrome::legend(chrome,PAD_KIND_XINPUT);
+     check(!chrome.quads.empty()&&chrome.quads.size()<131072,"bands and legend fit single GPU batch");
+     for(const auto& q:chrome.quads)check(q.x>=0&&q.x+q.w<=640&&q.y>=100&&q.y+q.h<=448,"bands and legend stay in the menu panel");}
     TextBatch text;text.text("RECOMP SETTINGS",32,310,0xFFFFFFFF);
     check(!text.quads.empty(),"serif glyphs available");
     check(text.quads.size()<131072,"entry fits single GPU batch");

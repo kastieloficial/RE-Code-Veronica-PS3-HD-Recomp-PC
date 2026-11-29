@@ -5,6 +5,7 @@
 #include "sys_fs.h"
 #include "../../libs/filesystem/edat.h"
 #include "../../libs/filesystem/vfs_overlay.h"
+#include "../../libs/codec/audio_gain.h"   /* ps3_audio_track_read */
 #include "../memory/vm.h"
 #include <string.h>
 #include <stdio.h>
@@ -585,6 +586,7 @@ int64_t sys_fs_read(ppu_context* ctx)
      * video. ppu_fs.cpp fs_prefault is the same fix for cellFs. */
     if (size) vm_commit(buf_addr, (uint32_t)size);
     size_t nread = fread(buf, 1, (size_t)size, f->fp);
+    if (nread) ps3_audio_track_read(f->path, buf_addr, (uint64_t)nread);
 
     /* PS3_FSTRACE=<n>: every nth read, the fd and the file offset it came from.
      *

@@ -239,7 +239,7 @@ int cv_audio_pcm(CvAudioDecoder* d,u32 bw,u8* dst,int consume)
  unsigned i=d->read%64;AVFrame* f=d->frames[i].frame;
  if(dst){
   unsigned word=bw&127;if(word!=2&&word!=3&&word!=4){ReleaseSRWLockExclusive(&d->lock);return -1;}
-  const int volume=ps3_audio_gain_percent(0);
+  const int volume=ps3_audio_gain_percent(2);   /* movies are spoken: Voices */
   for(int sample=0;sample<f->nb_samples;sample++)for(int ch=0;ch<f->ch_layout.nb_channels;ch++){
    float v=((float*)f->extended_data[ch])[sample];if(v>0.99999988f)v=0.99999988f;if(v< -1.f)v=-1.f;
    if(volume!=100)v=ps3_audio_gain_float(v,volume);

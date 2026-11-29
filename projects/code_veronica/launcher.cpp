@@ -296,7 +296,7 @@ struct Settings {
     std::wstring tex_dump_dir;         /* where dumps go; empty: <tex_dir>\<version>\dump */
     bool tex_replace = false, tex_dump = false, tex_dump_all = false, tex_dds = false;
     bool test_tools=false; // optional experimental map window, off by default
-    int music_volume=100,sfx_volume=100;
+    int music_volume=100,sfx_volume=100,voice_volume=100;
     bool battle_unlocked=false;
     bool film_filter=true;
     bool dynamic_shadows=true;
@@ -639,6 +639,8 @@ Settings load_settings()
     s.items_menu=_wtoi(ini_get(L"inventario",L"menu_itens",L"0").c_str())!=0;
     s.music_volume=std::clamp(_wtoi(ini_get(L"audio",L"musica",L"100").c_str()),0,100);
     s.sfx_volume=std::clamp(_wtoi(ini_get(L"audio",L"efeitos",L"100").c_str()),0,100);
+    // Voices and movie audio used to follow the single music slider: without a saved value, keep that level.
+    s.voice_volume=std::clamp(_wtoi(ini_get(L"audio",L"vozes",std::to_wstring(s.music_volume)).c_str()),0,100);
     s.trophy_corner=std::clamp(_wtoi(ini_get(L"trofeus",L"posicao",L"1").c_str()),0,3);
     s.trophies=_wtoi(ini_get(L"trofeus",L"registrar",L"1").c_str())!=0;
     s.trophy_notifications=_wtoi(ini_get(L"trofeus",L"notificacoes",L"1").c_str())!=0;
@@ -741,6 +743,7 @@ void save_settings(const Settings& s)
     ini_set(L"inventario",L"menu_itens",s.items_menu?L"1":L"0");
     ini_set(L"audio",L"musica",std::to_wstring(s.music_volume));
     ini_set(L"audio",L"efeitos",std::to_wstring(s.sfx_volume));
+    ini_set(L"audio",L"vozes",std::to_wstring(s.voice_volume));
     ini_set(L"extras",L"battle_game",s.battle_unlocked?L"1":L"0");
     ini_set(L"tela",L"filtro_filme",s.film_filter?L"1":L"0");
     ini_set(L"tela",L"sombras_dinamicas",s.dynamic_shadows?L"1":L"0");
@@ -1667,8 +1670,10 @@ std::wstring shortcut_text(const wchar_t* key, const wchar_t* ps, const wchar_t*
            L"   ·   Switch: " + sw;
 }
 
-constexpr int ID_AUDIO_MUSIC=2780,ID_AUDIO_SFX=2781,ID_BATTLE=2782;
-RectF g_audio_slider[2];
+constexpr int ID_AUDIO_MUSIC=2780,ID_AUDIO_SFX=2781,ID_BATTLE=2782,ID_AUDIO_VOICE=2783;
+RectF g_audio_slider[3];   // music, effects, voices
+static int audio_slider_slot(int id){return id==ID_AUDIO_VOICE?2:id-ID_AUDIO_MUSIC;}
+static bool is_audio_slider(int id){return id==ID_AUDIO_MUSIC||id==ID_AUDIO_SFX||id==ID_AUDIO_VOICE;}
 void srt_slider(Graphics&,int,RectF,int,int,int,const Font&,bool);
 void draw_jogo(Graphics& gr, const Font& head, const Font& body, const Font& fsm)
 {
@@ -1773,15 +1778,16 @@ void draw_jogo(Graphics& gr, const Font& head, const Font& body, const Font& fsm
     const int text_choice=g.s.region_selected==2?0:cv_original_language::text_entry(g.s.original_language,g.s.game_text_ptbr,true);
     dropdown(gr,RectF(x+250,ty,w-250,32),text_choices[text_choice].c_str(),ID_DD_GAME_TEXT,body,!g.running&&g.s.region_selected!=2);
     text(gr,ptbr_ui(3),x,ty+39,fsm,C_DIM,StringAlignmentNear,w,28);
-    const float ay=yy+hh+280,col=(w-28)/2;
+    const float ay=yy+hh+280,col=(w-56)/3;
     text(gr,get(g_lang,Audio),x,ay,head,C_TEXT);
-    for(int i=0;i<2;i++){
+    for(int i=0;i<3;i++){
         const float xx=x+i*(col+28);
-        text(gr,get(g_lang,i?Effects:Music),xx,ay+42,body,C_TEXT);
-        srt_slider(gr,i?ID_AUDIO_SFX:ID_AUDIO_MUSIC,RectF(xx,ay+72,col,32),i?g.s.sfx_volume:g.s.music_volume,0,100,body,true);
+        const int sid=i==0?ID_AUDIO_MUSIC:i==1?ID_AUDIO_VOICE:ID_AUDIO_SFX;
+        text(gr,get(g_lang,i==0?Music:i==1?Voices:Effects),xx,ay+42,body,C_TEXT);
+        srt_slider(gr,sid,RectF(xx,ay+72,col,32),i==0?g.s.music_volume:i==1?g.s.voice_volume:g.s.sfx_volume,0,100,body,true);
     }
     g_page_end=std::max(g_page_end,ay+149);
-    text(gr,get(g_lang,MusicHelp),x,ay+119,fsm,C_DIM,StringAlignmentNear,w,30);
+    text(gr,std::wstring(get(g_lang,MusicHelp))+L" "+get(g_lang,VoicesHelp),x,ay+119,fsm,C_DIM,StringAlignmentNear,w,30);
 
 
 }
@@ -2455,14 +2461,14 @@ std::wstring srt_language_value() {return g.s.srt_language?k_lang_name[cv_srt_i1
 RectF g_srt_slider[3];   /* ID_SRT_SCALE, ID_SRT_OPACITY, ID_SRT_INV_SCALE */
 float g_srt_preview_y = 0;
 RectF srt_slider_rect(int id) {
-    if(id==ID_AUDIO_MUSIC||id==ID_AUDIO_SFX)return g_audio_slider[id-ID_AUDIO_MUSIC];
+    if(is_audio_slider(id))return g_audio_slider[audio_slider_slot(id)];
     if(id==ID_RUMBLE)return RectF(SIDE+32.f+310,g_rumble_y,360,32);
     return g_srt_slider[id==ID_SRT_SCALE?0:id==ID_SRT_OPACITY?1:2];
 }
 /* Draws the slider in r (the value goes in the last 72 pixels); a disabled
  * one is dimmed and takes no clicks. */
 void srt_slider(Graphics& gr,int id,RectF r,int value,int minimum,int maximum,const Font& body,bool enabled) {
-    if(id==ID_AUDIO_MUSIC||id==ID_AUDIO_SFX){r.Width-=72;g_audio_slider[id-ID_AUDIO_MUSIC]=r;}
+    if(is_audio_slider(id)){r.Width-=72;g_audio_slider[audio_slider_slot(id)]=r;}
     else if(id!=ID_RUMBLE){r.Width-=72;g_srt_slider[id==ID_SRT_SCALE?0:id==ID_SRT_OPACITY?1:2]=r;}
     const float left=r.X+8,span=r.Width-16,cy=r.Y+16;
     const float thumb=left+span*cv_launcher_controls::slider_fraction(value,minimum,maximum);
@@ -3155,7 +3161,7 @@ void apply_live(bool restore_menu = true)
     cv_test_tools_enable(g.s.test_tools);
     cv_item_menu_enable(g.s.items_menu);
     cv_cheats_set(g.s.patch[2],g.s.patch[3],g.s.patch[4]);
-    cv_enhanced_set(8,g.s.music_volume);cv_enhanced_set(9,g.s.sfx_volume);cv_enhanced_set(10,g.s.battle_unlocked);cv_enhanced_set(11,g.s.film_filter);cv_enhanced_set(12,g.s.dynamic_shadows);cv_enhanced_set(13,g.s.combat_hud);cv_enhanced_set(14,g.s.manual_reload);cv_manual_reload_bindings_set(g.s.reload_key,g.s.reload_button);cv_quick::configure(g.s.quick);
+    cv_enhanced_set(8,g.s.music_volume);cv_enhanced_set(9,g.s.sfx_volume);cv_enhanced_set(15,g.s.voice_volume);cv_enhanced_set(10,g.s.battle_unlocked);cv_enhanced_set(11,g.s.film_filter);cv_enhanced_set(12,g.s.dynamic_shadows);cv_enhanced_set(13,g.s.combat_hud);cv_enhanced_set(14,g.s.manual_reload);cv_manual_reload_bindings_set(g.s.reload_key,g.s.reload_button);cv_quick::configure(g.s.quick);
     cv_focus_pause_enable(g.s.focus_pause);
     cv_focus_pause_label(T(S_PAUSED));
     if (!g.running) return;
@@ -3281,12 +3287,12 @@ void changed()
 /* The SRT's size and opacity, and the vibration strength (Controles). */
 void update_srt_slider(int id,int x) {
     const RectF r=srt_slider_rect(id);
-    const bool audio=id==ID_AUDIO_MUSIC||id==ID_AUDIO_SFX;
-    int& value=id==ID_AUDIO_MUSIC?g.s.music_volume:id==ID_AUDIO_SFX?g.s.sfx_volume:id==ID_RUMBLE?g.s.rumble:id==ID_SRT_SCALE?g.s.srt_scale:id==ID_SRT_INV_SCALE?g.s.srt_inventory_scale:g.s.srt_opacity;
+    const bool audio=is_audio_slider(id);
+    int& value=id==ID_AUDIO_MUSIC?g.s.music_volume:id==ID_AUDIO_SFX?g.s.sfx_volume:id==ID_AUDIO_VOICE?g.s.voice_volume:id==ID_RUMBLE?g.s.rumble:id==ID_SRT_SCALE?g.s.srt_scale:id==ID_SRT_INV_SCALE?g.s.srt_inventory_scale:g.s.srt_opacity;
     const int next=cv_launcher_controls::slider_value(float(x),r.X+8,r.Width-16,(id==ID_SRT_SCALE||id==ID_SRT_INV_SCALE)?50:0,(audio||id==ID_SRT_OPACITY)?100:200);
     if(next==value)return;
     value=next;g.srt_drag_dirty=true;
-    if(audio)cv_enhanced_set(id==ID_AUDIO_MUSIC?8:9,value);else if(id==ID_RUMBLE)set_rumble_env();else set_srt_env();
+    if(audio)cv_enhanced_set(id==ID_AUDIO_MUSIC?8:id==ID_AUDIO_VOICE?15:9,value);else if(id==ID_RUMBLE)set_rumble_env();else set_srt_env();
     InvalidateRect(g.hwnd,NULL,FALSE);
 }
 void finish_srt_drag() {
@@ -3634,6 +3640,7 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         else if (wp == 7) return 0; // Retired anisotropy bridge ID.
         else if(wp==8&&lp>=0&&lp<=100)g.s.music_volume=int(lp);
         else if(wp==9&&lp>=0&&lp<=100)g.s.sfx_volume=int(lp);
+        else if(wp==15&&lp>=0&&lp<=100)g.s.voice_volume=int(lp);
         else if(wp==10&&lp>=0&&lp<=1)g.s.battle_unlocked=lp!=0;
         else if(wp==11&&lp>=0&&lp<=1)g.s.film_filter=lp!=0;
         else if(wp==14&&lp>=0&&lp<=1)g.s.manual_reload=lp!=0;
@@ -3707,7 +3714,7 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
             g.srt_grab_x=logical_x(GET_X_LPARAM(lp))-panel.X;g.srt_grab_y=logical_y(GET_Y_LPARAM(lp))+g.page_scroll[P_SRT]-panel.Y;
             g.srt_layout_dirty=false;SetCapture(h);return 0;
         }
-        if(g.open_dd<0&&((g.page==P_SRT&&(id==ID_SRT_SCALE||id==ID_SRT_OPACITY||id==ID_SRT_INV_SCALE))||(g.page==P_CONTROLES&&id==ID_RUMBLE)||(g.page==P_JOGO&&(id==ID_AUDIO_MUSIC||id==ID_AUDIO_SFX)))) {
+        if(g.open_dd<0&&((g.page==P_SRT&&(id==ID_SRT_SCALE||id==ID_SRT_OPACITY||id==ID_SRT_INV_SCALE))||(g.page==P_CONTROLES&&id==ID_RUMBLE)||(g.page==P_JOGO&&is_audio_slider(id)))) {
             g.srt_drag=id;g.srt_drag_dirty=false;SetCapture(h);
             update_srt_slider(id,logical_x(GET_X_LPARAM(lp)));InvalidateRect(h,NULL,FALSE);return 0;
         }
@@ -4275,7 +4282,7 @@ DWORD WINAPI launcher_thread(void*)
     GdiplusStartup(&gtok, &gsi, NULL);
     g.s = load_settings();
     refresh_game_menu_language();
-    cv_enhanced_set(8,g.s.music_volume);cv_enhanced_set(9,g.s.sfx_volume);cv_enhanced_set(10,g.s.battle_unlocked);cv_enhanced_set(11,g.s.film_filter);cv_enhanced_set(12,g.s.dynamic_shadows);cv_enhanced_set(13,g.s.combat_hud);cv_enhanced_set(14,g.s.manual_reload);cv_manual_reload_bindings_set(g.s.reload_key,g.s.reload_button);cv_quick::configure(g.s.quick);
+    cv_enhanced_set(8,g.s.music_volume);cv_enhanced_set(9,g.s.sfx_volume);cv_enhanced_set(15,g.s.voice_volume);cv_enhanced_set(10,g.s.battle_unlocked);cv_enhanced_set(11,g.s.film_filter);cv_enhanced_set(12,g.s.dynamic_shadows);cv_enhanced_set(13,g.s.combat_hud);cv_enhanced_set(14,g.s.manual_reload);cv_manual_reload_bindings_set(g.s.reload_key,g.s.reload_button);cv_quick::configure(g.s.quick);
     init_social_links();
     for(int i=0;i<2;i++)g.social_urls[i]=social_url(i);
     cv_test_tools_enable(g.s.test_tools);
@@ -4435,15 +4442,15 @@ extern "C" int cv_pc_settings_film_read(void){
 }
 extern "C" void cv_pc_settings_change(int which,int value)
 {
-    static const int maximum[]={4,2,2,160,130,200,100,4,100,100,1,1,1,1,1};
+    static const int maximum[]={4,2,2,160,130,200,100,4,100,100,1,1,1,1,1,100};
     if(which==7)return; // Prevent stale callers from re-enabling retired anisotropy.
-    if (which<0 || which>=15 || value<0 || value>maximum[which] || (which==6 && value%10!=0)) return;
+    if (which<0 || which>=16 || value<0 || value>maximum[which] || (which==6 && value%10!=0)) return;
     if (g.hwnd && IsWindow(g.hwnd)) { SendMessageW(g.hwnd,WM_PC_SETTINGS_CHANGE,WPARAM(which),LPARAM(value)); return; }
     if(which==14){cv_enhanced_set(14,value);ini_set(L"jogo",L"recarga_manual",std::to_wstring(value));return;}
     if(which==13){cv_enhanced_set(13,value);ini_set(L"jogo",L"hud_combate",std::to_wstring(value));return;}
     if(which==12){cv_enhanced_set(12,value);ini_set(L"tela",L"sombras_dinamicas",std::to_wstring(value));return;}
     if(which==11){cv_enhanced_set(11,value);ini_set(L"tela",L"filtro_filme",std::to_wstring(value));return;}
-    if(which>=8){cv_enhanced_set(which,value);ini_set(which==10?L"extras":L"audio",which==8?L"musica":which==9?L"efeitos":L"battle_game",std::to_wstring(value));return;}
+    if(which>=8){cv_enhanced_set(which,value);ini_set(which==10?L"extras":L"audio",which==8?L"musica":which==9?L"efeitos":which==15?L"vozes":L"battle_game",std::to_wstring(value));return;}
     int packed=cv_pc_settings_read();
     if(which==0) {
         packed=(packed&~0x70)|(value<<4);

@@ -32,6 +32,25 @@ int main(void){
    assert(guest_float(0x1000)==.5f*percent/100&&guest_float(0x1004)==-.5f*percent/100);assert(slot->pcm[0][0]==.5f);
  }
  slot->pos=0;ps3_audio_gain_set(100,0);cellAtracDecode(0x100,0x1000,0,0,0);assert(guest_float(0x1000)==.5f);
+ /* A voice follows the Voices volume, never Music; unclassified data follows Music. */
+ ps3_audio_gain_set(0,100);ps3_audio_gain_set_voice(50);slot->pos=0;slot->is_voice=1;cellAtracDecode(0x100,0x1000,0x200,0x204,0x208);assert(guest_float(0x1000)==.25f);
+ slot->pos=0;slot->is_voice=0;cellAtracDecode(0x100,0x1000,0x200,0x204,0x208);assert(guest_float(0x1000)==0.f);
+ ps3_audio_gain_set(100,100);ps3_audio_gain_set_voice(100);
+ ps3_audio_track_read("/dev_hdd0/game/X/USRDIR/BHCV/nativePS3/sound/voice/disc1.arc",0x4000,0x1000);
+ ps3_audio_track_read("/dev_hdd0/game/X/USRDIR/BHCV/nativePS3/sound/bgm/bgm_all.arc",0x8000,0x1000);
+ ps3_audio_track_read("/dev_hdd0/game/X/USRDIR/other.bin",0x4000,0x100);
+ assert(ps3_audio_is_voice(0x4010)&&!ps3_audio_is_voice(0x8010)&&!ps3_audio_is_voice(0x9000)&&!ps3_audio_is_voice(0x3FFF));
+ ps3_audio_track_read("/x/sound/bgm/a.arc",0x4000,0x1000);assert(!ps3_audio_is_voice(0x4010));
+ /* Content fingerprint: the same RIFF header matches, a different one does not, non-RIFF is ignored. */
+ {uint8_t riff[0x100]={0};memcpy(riff,"RIFF",4);memcpy(riff+8,"WAVEfmt ",8);riff[4]=0x10;riff[0x70]=7;
+  uint8_t other[0x100];memcpy(other,riff,sizeof riff);other[0x70]=8;uint8_t junk[0x100]={0};uint64_t fp=0;
+  assert(ps3_audio_fingerprint(junk,0x100)==0&&ps3_audio_fingerprint(riff,0x7F)==0);
+  ps3_audio_voice_index_add(ps3_audio_fingerprint(riff,0x100));
+  assert(ps3_audio_is_voice_content(riff,0x100,&fp)&&fp==ps3_audio_fingerprint(riff,0x100));
+  assert(!ps3_audio_is_voice_content(other,0x100,&fp)&&fp!=0);
+  assert(!ps3_audio_is_voice_content(junk,0x100,&fp)&&fp==0);
+  /* a voice header copied to a different address is still a voice, and bytes past 0x80 do not matter */
+  riff[0xA0]=9;assert(ps3_audio_is_voice_content(riff,0x100,&fp));}
  uint8_t ls[0x40000]={0};uint32_t reg[8]={0x1000,0x2000,0,16,0x5000,0x7000,0x9000,0};
  wr32(ls+0x52d0,5);ls[0x5021]=1;wr32(ls+0x907c,0x100000);
  for(int i=0;i<5;i++){
@@ -44,12 +63,12 @@ int main(void){
  AVFrame frame={0};frame.nb_samples=2;frame.ch_layout.nb_channels=2;frame.extended_data=planes;
  decoder.frames[0].frame=&frame;decoder.write=1;uint8_t pcm[32];
  for(int percent=100;percent>=0;percent-=50){
-   ps3_audio_gain_set(percent,100);assert(cv_audio_pcm(&decoder,0x84,pcm,0)==1);
+   ps3_audio_gain_set(100,100);ps3_audio_gain_set_voice(percent);assert(cv_audio_pcm(&decoder,0x84,pcm,0)==1);
    assert(be_float(pcm)==.5f*percent/100&&be_float(pcm+4)==-.25f*percent/100);
    assert(left[0]==.5f&&right[0]==-.25f&&decoder.read==0);
    assert(cv_audio_pcm(&decoder,2,pcm,0)==1);assert(rd16(pcm)==16384*percent/100);
  }
- ps3_audio_gain_set(100,0);cv_audio_pcm(&decoder,0x84,pcm,0);assert(be_float(pcm)==.5f);
+ ps3_audio_gain_set(100,0);ps3_audio_gain_set_voice(100);cv_audio_pcm(&decoder,0x84,pcm,0);assert(be_float(pcm)==.5f);
  puts("[audio-path-test] PASS: cellAtrac, MultiStream and cellAdec; mute/half/default, independent channels, raw caches preserved and gain restored");
  return 0;
 }

@@ -42,6 +42,7 @@ static int cv_gameplay_filter_key(int key){return cv_manual_reload_key_consumed(
 static unsigned cv_gameplay_filter_buttons(unsigned buttons){return cv_quick::filter_buttons(cv_manual_reload_filter_buttons(buttons));}
 static int cv_gameplay_filter_stick(){return cv_quick::consumes_stick();}
 
+extern "C" void cv_audio_voice_index_prebuild(void);   /* cv_enhanced_settings.cpp */
 extern "C" int cv_pc_settings_hud_read(void);
 extern "C" int cv_pc_settings_reload_read(void);
 extern "C" void cv_pc_settings_reload_bindings_read(void);
@@ -636,6 +637,7 @@ int main(int argc, char** argv)
 #endif
     }
 
+    cv_audio_voice_index_prebuild();   /* PS3_VFS_ROOT is known now: index the voice files off the audio path */
 #ifdef _WIN32
 #pragma comment(lib, "winmm.lib")
     cv_enhanced_set(11,cv_pc_settings_film_read());

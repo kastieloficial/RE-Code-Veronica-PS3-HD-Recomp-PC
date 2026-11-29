@@ -59,7 +59,7 @@ inline void startup(const char* region){
  previous_filter=SetUnhandledExceptionFilter(terminal);
 }
 inline void settings(){
- static const char* keys[]={"WINDOW_MODE","RES_SCALE","VBLANK_HZ","CV_FPS_TEST_60","CV_SMOOTH_ANIMATION","CV_RENDER_INTERPOLATION","CV_POSE_COMPUTE","CV_FSR_FRAME_GENERATION","CV_FSR_ASYNC","CV_SHARPNESS","AA_MODE","RSX_ANISO","VSYNC","CV_NO_LETTERBOX","CV_DEPTH_OF_FIELD","CV_SKIP_EVENTS","CV_SKIP_START_NOTICES","SRT","PS3_PATCHES","RSX_GPU_VFETCH","SPU_MAX_RUNNING","SPU_TASK_POOL","CV_MUSIC_VOLUME","CV_SFX_VOLUME"};
+ static const char* keys[]={"WINDOW_MODE","RES_SCALE","VBLANK_HZ","CV_FPS_TEST_60","CV_SMOOTH_ANIMATION","CV_RENDER_INTERPOLATION","CV_POSE_COMPUTE","CV_FSR_FRAME_GENERATION","CV_FSR_ASYNC","CV_SHARPNESS","AA_MODE","RSX_ANISO","VSYNC","CV_NO_LETTERBOX","CV_DEPTH_OF_FIELD","CV_SKIP_EVENTS","CV_SKIP_START_NOTICES","SRT","PS3_PATCHES","RSX_GPU_VFETCH","SPU_MAX_RUNNING","SPU_TASK_POOL","CV_MUSIC_VOLUME","CV_VOICE_VOLUME","CV_SFX_VOLUME"};
  for(const char* key:keys){const char* value=getenv(key);fprintf(stderr,"[SUPPORT-SETTING] %s=%s\n",key,value&&*value?value:"<default>");}
  const char* patches=getenv("PS3_PATCHES");
  auto has=[](const char* list,const char* token){

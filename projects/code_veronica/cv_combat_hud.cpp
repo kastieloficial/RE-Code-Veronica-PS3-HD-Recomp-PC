@@ -16,6 +16,7 @@
 #include <filesystem>
 #include "cv_combat_hud.h"
 #include "cv_combat_hud_model.h"
+#include "cv_ui_raster.h"
 #include "cv_srt_icons.h"
 #include "cv_items.h"
 #include "cv_version.h"
@@ -167,25 +168,7 @@ std::vector<DamagePixel> damage_ring(float scale){
  for(int y=0;y<r.Height;y++){const auto* row=(const uint32_t*)((const uint8_t*)data.Scan0+y*data.Stride);for(int x=0;x<r.Width;x++)if(row[x]>>24){float a=std::atan2((y+.5f)/scale-91,(x+.5f)/scale-86)*180/3.14159265f-90;if(a<0)a+=360;result.push_back({{float(x),float(y),1,1,row[x],0},a/270});}}
  image.UnlockBits(&data);return result;
 }
-void raster(Bitmap& image,std::vector<rsx_ui_quad>& output,size_t budget=10000){
- Rect r(0,0,image.GetWidth(),image.GetHeight());BitmapData data{};output.clear();
- if(image.LockBits(&r,ImageLockModeRead,PixelFormat32bppARGB,&data)!=Ok)return;
- struct Run{int x,end;uint32_t color;size_t index;};std::vector<Run> old,row;
- for(unsigned step=4;step<=256;step*=2){
-  old.clear();output.clear();
-  auto color=[&](uint32_t c){if(!(c>>24))return uint32_t(0);uint32_t out=0;for(int shift=0;shift<32;shift+=8){unsigned v=(c>>shift)&255;v=std::min(255u,(v+step/2)/step*step);out|=v<<shift;}return out;};
-  for(int y=0;y<r.Height;y++){
-   const auto* p=(const uint32_t*)((const uint8_t*)data.Scan0+y*data.Stride);row.clear();size_t search=0;
-   for(int x=0;x<r.Width;){auto c=color(p[x]);int end=x+1;while(end<r.Width&&color(p[end])==c)end++;
-    if(c>>24){while(search<old.size()&&old[search].x<x)search++;size_t index=output.size();
-     if(search<old.size()&&old[search].x==x&&old[search].end==end&&old[search].color==c){index=old[search].index;output[index].h++;}
-     else output.push_back({float(x),float(y),float(end-x),1,c,0});row.push_back({x,end,c,index});}x=end;}
-   old.swap(row);
-  }
-  if(output.size()<=budget)break;
- }
- image.UnlockBits(&data);
-}
+void raster(Bitmap& image,std::vector<rsx_ui_quad>& output,size_t budget=10000){cv_ui_raster::raster(image,output,budget);}
 cv_srt_state sample(){
  cv_srt_state s{};const auto inventory=cv_items::read();if(!inventory.valid||!inventory.playing)return s;
  s.valid=1;s.character=inventory.character;s.equipped=inventory.equipped;

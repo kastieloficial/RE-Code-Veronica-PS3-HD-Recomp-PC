@@ -13,6 +13,7 @@ int main(){
  cv_enhanced_set(8,25);assert(cv_enhanced_get(8)==25&&cv_enhanced_get(9)==100);
  cv_enhanced_set(9,-5);assert(cv_enhanced_get(9)==0&&cv_enhanced_get(8)==25);
  cv_enhanced_set(8,120);assert(cv_enhanced_get(8)==100);
+ cv_enhanced_set(15,40);assert(cv_enhanced_get(15)==40&&cv_enhanced_get(8)==100&&cv_enhanced_get(9)==0);cv_enhanced_set(15,100);
  uint8_t pcm[]={0x7f,0xff,0x80,0,0xff,0xff,0,0,0x40,0};
  ps3_audio_gain_s16be(pcm,5,100);assert(pcm[0]==0x7f&&pcm[1]==0xff&&pcm[2]==0x80);
  ps3_audio_gain_s16be(pcm,5,50);assert(pcm[0]==0x3f&&pcm[1]==0xff&&pcm[2]==0xc0&&pcm[3]==0&&pcm[8]==0x20);
