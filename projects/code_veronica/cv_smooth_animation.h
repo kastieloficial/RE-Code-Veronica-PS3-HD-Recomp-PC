@@ -32,10 +32,9 @@ bool native_scene_ready() {
     // 001AF3E0/00146F90 call message update/draw routine 001611C8 for bit 9.
     // Scene preparation would free its text lists. Keep the original frame
     // until the message closes, without repeating its input/timer logic.
-    // Sniper Rifle / Linear Launcher scope view: control 0x00800000 and
-    // 6C 0x000800C0 are set only while the scope is up (player state 0x47).
-    // Its overlay is not rebuilt by the extra scene pass; keep original frames.
-    const bool scope_view=(control&0x00800000)||(vm_read32(system+0x6C)&0x000800C0);
+    // Sniper Rifle / Linear Launcher scope view (control 0x00800000): allowed
+    // at 60 FPS now that render_scene_between_ticks() calls the game's own
+    // native scope overlay draw routine (CV_SCENE_FN_SCOPE).
     // 6C bits 0x100/0x200 mark rooms with special render paths and stay
     // excluded, except in rooms where 0x200 stays set during normal gameplay
     // and would drop the entire room to 30 Hz:
@@ -45,13 +44,13 @@ bool native_scene_ready() {
     //   scripted zoom onto Alexia's monitor (camera_mode & 7 == 4) stays native
     //   and never blanks the screen.
     // Only 0x200 is let through there; every other guard above (Game Over,
-    // monitor, fader, scope, messages, loads, cutscenes) still applies.
+    // monitor, fader, messages, loads, cutscenes) still applies.
     const unsigned stage_id=vm_read8(CV_SRT_ROOM),room_id=vm_read8(CV_SRT_ROOM+1);
     const bool allow_6c_200=(stage_id==1&&room_id==5)||
         (stage_id==7&&room_id==3&&!(camera_mode&7));
     const uint32_t special_render=allow_6c_200?0x100u:0x300u;
     return (tasks&0x80)&&!(tasks&0x1803F)&&(!(camera_mode&7)||scripted_camera)&&
-        !(control&0x5C040308)&&!(vm_read32(system+0x6C)&special_render)&&!scope_view;
+        !(control&0x5C040308)&&!(vm_read32(system+0x6C)&special_render);
 }
 // Room numbers and camera IDs can be reused after loading. Match the actual
 // scene resources as well, and never carry render endpoints across a transition.
@@ -70,7 +69,8 @@ bool scene_matches(const uint32_t* scene) {
     return scene_read(current)&&std::memcmp(current,scene,sizeof current)==0;
 }
 static uint32_t scene_previous[10],scene_cut[3],scene_scene[scene_words];
-static bool scene_previous_valid=false,scene_scripted=false;
+static bool scene_previous_valid=false,scene_scripted=false,scene_scope=false;
+static int32_t scene_scope_zoom_prev=0;
 // Scene preparation may retain camera pointers until the later draw submission.
 // Restore gameplay camera products only when the next BioUpdate begins.
 static uint32_t scene_derived[5],scene_derived_saved[5][16];
@@ -84,7 +84,8 @@ struct ProbeModel {
     float position[3]{}, root_matrix[16]{}, bones[64][16]{};
 };
 struct ProbePose {
-    bool scripted=false, camera_cut=false;
+    bool scripted=false, camera_cut=false, scope=false;
+    int32_t scope_zoom=0;
     uint32_t camera[10]{}, cut[3]{}, scene[scene_words]{}, count=0;
     ProbeModel models[5]{}; // Claire and at most four direct attachments.
     uint32_t enemy_count=0;
@@ -525,6 +526,8 @@ void native_scene_before() {
     scene_previous_valid=on&&std::strcmp(on,"1")==0&&native_scene_ready()&&scene_read(scene_scene);
     if(!scene_previous_valid)return;
     scene_scripted=(vm_read32(vm_read32(CV_SCENE_SYSTEM)+0x74)&4)!=0;
+    scene_scope=(vm_read32(vm_read32(CV_SCENE_SYSTEM)+0x70)&0x00800000u)!=0;
+    scene_scope_zoom_prev=static_cast<int32_t>(vm_read32(CV_SCENE_CAMERA+0x84));
     for(unsigned i=0;i<10;i++)scene_previous[i]=vm_read32(CV_SCENE_CAMERA+scene_fields[i]);
     scene_cut[0]=vm_read32((CV_SCENE_CAMERA+0x4));scene_cut[1]=vm_read32((CV_SCENE_CAMERA+0x8C));scene_cut[2]=vm_read32((CV_SCENE_CAMERA+0xA4));
 }
@@ -583,14 +586,15 @@ void native_scene_after() {
         scene_pose_have=scene_pose_pair=false;return;
     }
     const bool scripted=(vm_read32(vm_read32(CV_SCENE_SYSTEM)+0x74)&4)!=0;
-    // Script entry/exit can change the view without changing the room camera IDs.
-    // Treat that ownership change as a cut, including the first post-update image.
+    const bool scope=(vm_read32(vm_read32(CV_SCENE_SYSTEM)+0x70)&0x00800000u)!=0;
+    // Script entry/exit and scope entry/exit can change the view without changing
+    // the room camera IDs. Treat those ownership changes as a hard cut.
     const bool cut=inspection_cut||!scene_camera_matches(scene_cut)||scripted!=scene_scripted||
-        (scene_pose_have&&scripted!=scene_pose_current.scripted);
+        scope!=scene_scope||(scene_pose_have&&(scripted!=scene_pose_current.scripted||scope!=scene_pose_current.scope));
     // Avoid a large stack frame now that the bounded enemy pool is included.
     static ProbePose next;
     next.count=next.enemy_count=next.object_count=0;
-    next.scripted=scripted;next.camera_cut=cut;
+    next.scripted=scripted;next.camera_cut=cut;next.scope=scope;
     std::memcpy(next.scene,scene_scene,sizeof next.scene);
     const uint32_t actor=vm_read32(CV_SCENE_ACTOR);
     if(!scene_model_read(actor,next.models[0])) {scene_pose_have=scene_pose_pair=false;return;}
@@ -630,9 +634,11 @@ void native_scene_after() {
     if(cut) {
         scene_room_cut();
         for(unsigned i=0;i<10;i++)next.camera[i]=vm_read32(CV_SCENE_CAMERA+scene_fields[i]);
+        next.scope_zoom=static_cast<int32_t>(vm_read32(CV_SCENE_CAMERA+0x84));
         next.cut[0]=vm_read32((CV_SCENE_CAMERA+0x4));next.cut[1]=vm_read32((CV_SCENE_CAMERA+0x8C));next.cut[2]=vm_read32((CV_SCENE_CAMERA+0xA4));
     }else {
         std::memcpy(next.camera,scene_previous,sizeof next.camera);
+        next.scope_zoom=scene_scope_zoom_prev;
         std::memcpy(next.cut,scene_cut,sizeof next.cut);
     }
     const auto& old=scene_pose_current;
@@ -673,7 +679,8 @@ void render_scene_between_ticks(ppu_context* ctx, unsigned count, double phase) 
         return;
     }
     if(!scene_camera_matches(scene_pose_current.cut)||!scene_matches(scene_pose_current.scene)||
-       scene_pose_current.scripted!=((vm_read32(vm_read32(CV_SCENE_SYSTEM)+0x74)&4)!=0)) {
+       scene_pose_current.scripted!=((vm_read32(vm_read32(CV_SCENE_SYSTEM)+0x74)&4)!=0)||
+       scene_pose_current.scope!=((vm_read32(vm_read32(CV_SCENE_SYSTEM)+0x70)&0x00800000u)!=0)) {
         scene_pose_have=scene_pose_pair=false;
         consecutive_ticks=0;
         scene_replacing_active.store(false,std::memory_order_relaxed);
@@ -742,6 +749,13 @@ void render_scene_between_ticks(ppu_context* ctx, unsigned count, double phase) 
             vm_write32(camera+scene_fields[i],(previous_pose.camera[i]+static_cast<int>(std::lround(delta*phase)))&0xFFFFu);
         }
     }
+    const uint32_t saved_scope_zoom=vm_read32(camera+0x84);
+    if(current_pose.scope) {
+        const int32_t zoom=blend
+            ? previous_pose.scope_zoom+static_cast<int32_t>(std::lround((current_pose.scope_zoom-previous_pose.scope_zoom)*phase))
+            : current_pose.scope_zoom;
+        vm_write32(camera+0x84,static_cast<uint32_t>(zoom));
+    }
     CV_SCENE_FN_00034478(ctx);drain_scene(ctx);
     if(current_pose.camera_cut) {
         // 0022C108 consumes the previous HD eye/direction before caching the
@@ -765,6 +779,30 @@ void render_scene_between_ticks(ppu_context* ctx, unsigned count, double phase) 
     }
     CV_SCENE_FN_00158620(ctx);drain_scene(ctx);
     CV_SCENE_FN_00146BE0(ctx);drain_scene(ctx);
+    if(current_pose.scope) {
+        CV_SCENE_FN_SCOPE(ctx);drain_scene(ctx);
+    }
+    // Attract-mode Play Demo ("HOW TO PLAY"): task bit 6 (0x40) sets
+    // system+0x1B3F4 to the localized string and draws it before 000155D0
+    // clears the 2D list; redraw it natively on the interpolated frame.
+    if((vm_read32(system+0x50)&0x00C00000u)==0x00400000u && !(vm_read32(system+0x74)&2u)) {
+        const uint32_t msg=vm_read32(system+0x1B3F4);
+        if(msg) {
+            ctx->gpr[3]=static_cast<uint64_t>((vm_read32(system+0x1B168)<<11)&0x7800u);
+            CV_SCENE_FN_SIN(ctx);drain_scene(ctx);
+            const int32_t alpha=std::clamp(static_cast<int32_t>(static_cast<float>(ctx->fpr[1])*127.0f+128.0f),0,255);
+            const uint32_t color=(static_cast<uint32_t>(alpha)<<24)|0x00E0E000u;
+            ctx->gpr[3]=msg;
+            CV_SCENE_FN_MES_WIDTH(ctx);drain_scene(ctx);
+            const float width=static_cast<float>(ctx->fpr[1]);
+            ctx->fpr[1]=320.0f-width*0.5f;
+            ctx->fpr[2]=88.0f;
+            ctx->fpr[3]=-0.9f;
+            ctx->gpr[6]=2;ctx->gpr[7]=0;ctx->gpr[8]=color;ctx->gpr[9]=0;
+            CV_SCENE_FN_DISP_FONT(ctx);drain_scene(ctx);
+        }
+    }
+    vm_write32(camera+0x84,saved_scope_zoom);
     for(unsigned i=0;i<10;i++)vm_write32(camera+scene_fields[i],saved[i]);
     *ctx=incoming;
 }
