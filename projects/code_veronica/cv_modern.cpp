@@ -118,7 +118,9 @@ extern "C" uint32_t cv_controls_previous(uint32_t previous){
  }
  return previous;
 }
+extern "C" std::atomic<int> g_hold_door_release_frames;
 extern "C" uint32_t cv_controls_input(uint32_t pad){
+ if(g_hold_door_release_frames.exchange(0,std::memory_order_relaxed)>0)pad&=~0x0200u;
  fast_inventory_tick(pad);
 #ifndef CV_DISTRIBUTION
  audio_diag_tick();   // dev: CV_AUDIO_LOG room/sound states and F9 marks

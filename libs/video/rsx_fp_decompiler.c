@@ -825,12 +825,15 @@ static int rsx_fp_decompile_internal(
             }
             handled = 0;   /* no destination write */
             break;
-        default:
-            out_puts(&o, "    /* TODO: unhandled FP opcode ");
-            out_puts(&o, rsx_fp_opcode_name(opcode));
-            out_puts(&o, " */\n");
+        default: {
+            char ubuf[160];
+            snprintf(ubuf, sizeof ubuf,
+                     "    /* TODO: unhandled FP opcode %s (op=0x%02X off=0x%X w0=%08X w1=%08X w2=%08X w3=%08X) */\n",
+                     rsx_fp_opcode_name(opcode), opcode, off - 16u, w0, w1, w2, w3);
+            out_puts(&o, ubuf);
             handled = 0;
             break;
+        }
         }
 
         /* Texture results pass through RSX_TEXOUT so a backend can apply the

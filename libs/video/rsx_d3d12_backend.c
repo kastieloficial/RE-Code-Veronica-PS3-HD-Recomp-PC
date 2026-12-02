@@ -5825,12 +5825,19 @@ static int fp_build_pso(FpJob* j)
     if (strstr(hlsl + k_pre, "unhandled FP opcode")) {
         static int _w = 0;
         if (_w++ < 16) {
+            extern uint8_t* vm_base;
+            extern u32 cellGcmResolveLocated(int local, u32 offset);
             const u8* uc = ucode;
-            fprintf(stderr, "[FP] UNHANDLED opcode in fp=0x%08X instrs=%d (draw skipped) raw:", fp_addr, n);
+            const char* race = "?";
+            u32 ea_now = vm_base ? cellGcmResolveLocated((fp_addr & 0x3u) == 1, fp_addr & ~0x3u) : 0xFFFFFFFFu;
+            if (ea_now != 0xFFFFFFFFu && j->ucode_bytes > 0 && (u64)ea_now + j->ucode_bytes <= 0x100000000ull)
+                race = memcmp(vm_base + ea_now, uc, j->ucode_bytes) ? "CHANGED" : "STATIC";
+            fprintf(stderr, "[FP] UNHANDLED opcode in fp=0x%08X instrs=%d bytes=%u race=%s (draw skipped) raw:",
+                    fp_addr, n, j->ucode_bytes, race);
             for (u32 _b = 0; _b < 128 && _b < j->ucode_bytes; _b++) fprintf(stderr, "%s%02X", (_b & 15) ? "" : " ", uc[_b]);
             fprintf(stderr, "%c", 10);
             const char* t = strstr(hlsl + k_pre, "/* TODO");
-            if (t) { const char* e = strchr(t, 10); fprintf(stderr, "[FP]   %.*s%c", e ? (int)(e - t) : 60, t, 10); }
+            if (t) { const char* e = strchr(t, 10); fprintf(stderr, "[FP]   %.*s%c", e ? (int)(e - t) : 120, t, 10); }
         }
         if (!getenv("FP_KEEP_UNHANDLED")) return FPB_SKIP;
     }
