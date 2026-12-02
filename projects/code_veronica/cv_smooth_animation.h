@@ -34,7 +34,10 @@ bool native_scene_ready() {
     // until the message closes, without repeating its input/timer logic.
     // Sniper Rifle / Linear Launcher scope view (control 0x00800000): allowed
     // at 60 FPS now that render_scene_between_ticks() calls the game's own
-    // native scope overlay draw routine (CV_SCENE_FN_SCOPE).
+    // native scope overlay draw routine (CV_SCENE_FN_SCOPE). Keep 6C 0x000800C0
+    // guarded when NOT in scope view so any non-scope room using those flags
+    // keeps its native frames untouched.
+    const bool non_scope_6c=!(control&0x00800000u)&&(vm_read32(system+0x6C)&0x000800C0u);
     // 6C bits 0x100/0x200 mark rooms with special render paths and stay
     // excluded, except in rooms where 0x200 stays set during normal gameplay
     // and would drop the entire room to 30 Hz:
@@ -50,7 +53,7 @@ bool native_scene_ready() {
         (stage_id==7&&room_id==3&&!(camera_mode&7));
     const uint32_t special_render=allow_6c_200?0x100u:0x300u;
     return (tasks&0x80)&&!(tasks&0x1803F)&&(!(camera_mode&7)||scripted_camera)&&
-        !(control&0x5C040308)&&!(vm_read32(system+0x6C)&special_render);
+        !(control&0x5C040308)&&!(vm_read32(system+0x6C)&special_render)&&!non_scope_6c;
 }
 // Room numbers and camera IDs can be reused after loading. Match the actual
 // scene resources as well, and never carry render endpoints across a transition.

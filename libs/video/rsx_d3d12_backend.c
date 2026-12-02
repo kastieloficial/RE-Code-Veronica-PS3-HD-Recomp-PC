@@ -4425,9 +4425,25 @@ static void fp_snapshot(D3D12DrawRecord* dr)
             }
         }
     }
+    static u32 s_fp_bad_addr[16];
+    static u32 s_fp_bad_epoch[16];
+    static u32 s_fp_bad_next = 0;
+    if (fp_epoch) {
+        for (u32 i = 0; i < 16; i++) {
+            if (s_fp_bad_addr[i] == dr->fp_addr && s_fp_bad_epoch[i] == g_gcm_drain_epoch)
+                return;
+        }
+    }
     u32 constants = 0;
     u32 len = fp_guest_program_size(src, &constants);
-    if (!len) return;
+    if (!len) {
+        if (fp_epoch) {
+            s_fp_bad_addr[s_fp_bad_next] = dr->fp_addr;
+            s_fp_bad_epoch[s_fp_bad_next] = g_gcm_drain_epoch;
+            s_fp_bad_next = (s_fp_bad_next + 1u) & 15u;
+        }
+        return;
+    }
     dr->fp_bytes = len;
     { static int off = -1; if (off < 0) off = getenv("FP_NOSNAP") ? 1 : 0; if (off) return; }
     for (u32 i = 0; i < s_fp_nsnap; i++) {

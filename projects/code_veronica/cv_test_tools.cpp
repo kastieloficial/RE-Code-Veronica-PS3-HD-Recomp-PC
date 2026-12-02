@@ -973,8 +973,9 @@ void option_menu_texture_guard() {
 bool has_door_opcode(uint32_t base,uint32_t len) {
     for(uint32_t o=0;o+8u<=len;++o) {
         if(vm_read8(base+o)==0x33&&vm_read8(base+o+1u)==0x00) {
-            const uint8_t area=vm_read8(base+o+4u),rm=vm_read8(base+o+5u),var=vm_read8(base+o+6u);
-            if(area<=0x0Au&&rm<=0x30u&&var<=0x0Fu)return true;
+            const uint8_t area=vm_read8(base+o+4u),rm=vm_read8(base+o+5u),var=vm_read8(base+o+6u),anim=vm_read8(base+o+7u);
+            // anim == 0xFF is used by close-up interactive screens/monitors (e.g. rm_3120 -> rm_3140 1126 computer), not real doors.
+            if(area<=0x0Au&&rm<=0x30u&&var<=0x0Fu&&anim!=0xFFu)return true;
         }
     }
     return false;
