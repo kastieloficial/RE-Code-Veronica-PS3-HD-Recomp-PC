@@ -45,6 +45,7 @@ static inline int mfc_ea_range_committed(uint64_t ea, uint32_t size)
      * touch per page pays the VirtualQuery syscall. */
     uint32_t e = (uint32_t)ea;
     if (size == 0) return 0;
+    if (e >= 0xF0000000u) return 0;                               /* unmapped high PS3 range */
     if ((uint64_t)e + (uint64_t)size > 0x100000000ull) return 0;   /* past 4 GB */
     if (!vm_base) return 0;
     /* Committed-page bitmap as a self-healing CACHE of VirtualQuery. The
@@ -232,6 +233,7 @@ static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
                        || (((lsa ^ (uint32_t)ea) & 15) != 0)
                        || (lsa >= SPU_LS_SIZE)
                        || ((uint64_t)lsa + (uint64_t)size > (uint64_t)SPU_LS_SIZE)
+                       || ((uint32_t)ea >= 0xF0000000u)
                        || (mfc_is_put(cmd) && (uint32_t)ea < 0x10000u);
           if (malformed) {
               static int _n = 0;

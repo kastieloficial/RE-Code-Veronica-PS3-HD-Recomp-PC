@@ -18,6 +18,7 @@
 #include <set>
 #include <cstdio>
 #include <cstring>
+#include <cmath>
 #include <string_view>
 #include <cwctype>
 #include "cv_launcher_controls.h"
@@ -57,7 +58,9 @@ extern "C" void cv_event_log_note(const char*);           // appends a note to e
 #define NATIVE_LOAD_SCREEN func_001BFCE0
 #define NATIVE_LOAD_VISUAL_RETURN func_001D6174
 #define NATIVE_STOP_BANK func_00259C4C
+#define NATIVE_START_EVENT func_0015FDE0
 #define SOUND_MANAGER 0x00AB5F64u
+#define SOUND_CASE_NO 0x00AC3BDCu      /* read by room sound loader (func_001E076C): area*1000 + room*10 + case_no */
 #define SCREEN_FADE_CONTROLLER 0x00AB06D8u
 #define LOAD_STORAGE 0x00CA7048u
 #define LOAD_UI 0x00CA7084u
@@ -80,7 +83,9 @@ extern "C" void cv_event_log_note(const char*);           // appends a note to e
 #define NATIVE_LOAD_SCREEN func_001BFA48
 #define NATIVE_LOAD_VISUAL_RETURN func_001D5FF4
 #define NATIVE_STOP_BANK func_0025935C
+#define NATIVE_START_EVENT func_0015FA90
 #define SOUND_MANAGER 0x00AB5EA8u
+#define SOUND_CASE_NO 0x00AC3B5Cu      /* read by room sound loader: area*1000 + room*10 + case_no */
 #define SCREEN_FADE_CONTROLLER 0x00AB061Cu
 #define LOAD_STORAGE 0x00CA6FC8u
 #define LOAD_UI 0x00CA7004u
@@ -103,7 +108,9 @@ extern "C" void cv_event_log_note(const char*);           // appends a note to e
 #define NATIVE_LOAD_SCREEN func_001C1668
 #define NATIVE_LOAD_VISUAL_RETURN func_001D7E14
 #define NATIVE_STOP_BANK func_0025B32C        /* (manager, bank): stops that bank's voices */
+#define NATIVE_START_EVENT func_001608F8
 #define SOUND_MANAGER 0x00AC61F4u
+#define SOUND_CASE_NO 0x00AD3E5Cu             /* read by room sound loader: area*1000 + room*10 + case_no */
 #define SCREEN_FADE_CONTROLLER 0x00AC0968u
 #define LOAD_STORAGE 0x00CB72C8u
 #define LOAD_UI 0x00CB7304u
@@ -579,6 +586,9 @@ void elevator_skip(ppu_context* ctx) {
     vm_write32(state_base+0x70,vm_read32(state_base+0x70)&~4u);
     vm_write32(state_base+0x74,vm_read32(state_base+0x74)&~4u);
     vm_write8(state_base+0x97,entry);
+    // Chris 1F has distinct enemy sound entries (7190 zombies vs 7191 Seeker/Drone); other floors (e.g. 2F rm_7031)
+    // only have a 0-case sound entry and hang the sound loader if SOUND_CASE_NO is set to 1.
+    if(chris&&floor==1)vm_write32(SOUND_CASE_NO,entry);
     call_door(ctx,2,area,a.room,a.variant,0x29);
     std::printf("[EVENT-SKIP] elevator: floor %u chosen, ride skipped\n",floor);std::fflush(stdout);
     char note[96];std::snprintf(note,sizeof note,"[EVENT-SKIP] elevator (%s): floor %u -> rm_%X%02X v%u entry=%u",chris?"Chris":"Claire",floor,area,a.room,a.variant,unsigned(entry));cv_event_log_note(note);
@@ -960,9 +970,174 @@ void option_menu_texture_guard() {
     }
 }
 }
+bool has_door_opcode(uint32_t base,uint32_t len) {
+    for(uint32_t o=0;o+8u<=len;++o) {
+        if(vm_read8(base+o)==0x33&&vm_read8(base+o+1u)==0x00) {
+            const uint8_t area=vm_read8(base+o+4u),rm=vm_read8(base+o+5u),var=vm_read8(base+o+6u);
+            if(area<=0x0Au&&rm<=0x30u&&var<=0x0Fu)return true;
+        }
+    }
+    return false;
+}
+// Checks whether a type-3 AOT is handled as a door in the room's main script (evt[0] at room+0x30):
+// looks for `04 0A 17 00 <aot_idx> 00` (CK_AOT == i) followed shortly by opcode `0x33 0x00` (DOOR).
+bool main_script_aot_is_door(uint32_t room,uint32_t aot_idx) {
+    if(aot_idx>255u||!mapped(room+0x30u,4))return false;
+    const uint32_t tbl=vm_read32(room+0x30u);
+    if(!tbl||!mapped(tbl+4u,8))return false;
+    const uint32_t off=vm_read32(tbl+4u),next_off=vm_read32(tbl+8u);
+    if(off==0||off>0x40000u)return false;
+    uint32_t len=(next_off>off&&next_off-off<=0x2000u)?(next_off-off):0x800u;
+    const uint32_t pc=tbl+off;
+    if(!mapped(pc,len))return false;
+    for(uint32_t o=0;o+6u<=len;++o) {
+        if(vm_read8(pc+o)==0x04&&vm_read8(pc+o+1u)==0x0A&&vm_read8(pc+o+2u)==0x17&&
+           vm_read8(pc+o+3u)==0x00&&vm_read8(pc+o+4u)==uint8_t(aot_idx)&&vm_read8(pc+o+5u)==0x00) {
+            uint32_t end=o+6u+96u;
+            if(end>len)end=len;
+            for(uint32_t k=o+6u;k+4u<=end;++k) {
+                if(vm_read8(pc+k)==0x04&&vm_read8(pc+k+1u)==0x0A&&vm_read8(pc+k+2u)==0x17&&vm_read8(pc+k+3u)==0x00) {
+                    end=k;
+                    break;
+                }
+            }
+            if(end>o+6u&&has_door_opcode(pc+o+6u,end-(o+6u)))return true;
+        }
+    }
+    return false;
+}
+// Checks whether a type-3 room event script (ev > 0) is a short script containing opcode 0x33 (DOOR).
+bool script_event_is_door(uint32_t room,uint8_t ev) {
+    if(ev==0||!mapped(room+0x38u,4))return false;
+    const uint32_t tbl=vm_read32(room+0x38u);
+    if(!tbl||!mapped(tbl+(uint32_t(ev)+1u)*4u,8))return false;
+    const uint32_t off=vm_read32(tbl+(uint32_t(ev)+1u)*4u);
+    if(off==0||off>0x40000u)return false;
+    const uint32_t next_off=vm_read32(tbl+(uint32_t(ev)+2u)*4u);
+    uint32_t len=160u;
+    if(next_off>off&&next_off-off<=256u)len=next_off-off;
+    else if(next_off>off&&next_off-off>320u)return false; // long cutscene script
+    const uint32_t pc=tbl+off;
+    if(!mapped(pc,len))return false;
+    return has_door_opcode(pc,len);
+}
+void call_start_event(ppu_context* caller,uint8_t ev) {
+    ppu_context work=*caller;
+    const auto old_active=g_active_ctx;const auto old_tail=g_trampoline_fn;
+    work.gpr[1]-=0x400;vm_write64(work.gpr[1],caller->gpr[1]);work.gpr[2]=CV_TOC;
+    work.gpr[3]=0;work.gpr[4]=ev;
+    g_active_ctx=&work;g_trampoline_fn=nullptr;
+    NATIVE_START_EVENT(&work);
+    while(g_trampoline_fn) {auto next=g_trampoline_fn;g_trampoline_fn=nullptr;next(&work);}
+    g_active_ctx=old_active;g_trampoline_fn=old_tail;
+}
+// CV_HOLD_DOOR=1 (opt-in, RE3 Classic-style QoL): holding the Action button while walking into a normal
+// unlocked door (AOT type 0) or a script-controlled door (AOT type 3 handled by evt[0] or a short event script
+// calling opcode 0x33 DOOR) opens it automatically without mashing.
+// Items (type 1), stairs (type 2), puzzles/messages/boxes/typewriters and long cutscenes are ignored, as is
+// holding Action while aiming. After entering a room or closing a menu/scene, waits until the player leaves
+// any door trigger (or releases Action) so the entry door is never re-triggered.
+float read_guest_float(uint32_t address) {uint32_t bits=vm_read32(address);float v;std::memcpy(&v,&bits,4);return v;}
+void hold_door_open_tick(ppu_context* ctx) {
+    static const bool on=cv_options::enabled("CV_HOLD_DOOR");
+    if(!on)return;
+    static bool wait_clear=true;
+    static uint32_t last_room=0xFFFFFFFFu;
+    if(!mapped(CV_SCENE_SYSTEM,4)||!mapped(CV_SCENE_ACTOR-4u,8))return;
+    const uint32_t state=vm_read32(CV_SCENE_SYSTEM);
+    const uint32_t room=vm_read32(CV_SCENE_ACTOR-4u);
+    const uint32_t actor=vm_read32(CV_SCENE_ACTOR);
+    if(!mapped(state,0x2A720)||!mapped(room,0xA4)||!mapped(actor,0x2F0)){wait_clear=true;return;}
+    const uint32_t f74=vm_read32(state+0x74),f70=vm_read32(state+0x70),f6c=vm_read32(state+0x6C);
+    const uint32_t room_key=(uint32_t(vm_read8(state+0x95))<<16)|(uint32_t(vm_read8(state+0x96))<<8)|vm_read8(state+0x97);
+    const bool busy=vm_read8(actor+0xC)!=1||vm_read8(actor+0xD)!=0||
+                    (vm_read32(actor+0x88)&0x00010080u)!=0||
+                    (vm_read32(actor+0x0)&0x04000004u)!=0||(f74&0x00004017u)!=0||
+                    (f70&0x00000200u)!=0||(f6c&0x00000009u)!=0;
+    const uint32_t pad_on=vm_read32(state+0x1B0C0),pad_trg=vm_read32(state+0x1B0C8);
+    if(room_key!=last_room||busy){last_room=room_key;wait_clear=true;if(busy)return;}
+    if((pad_on&0x0200u)==0){wait_clear=false;return;}
+    if((pad_trg&0x0200u)!=0){wait_clear=true;return;} // fresh press: let native bhCheckAot handle all AOT types
+    const uint32_t col=vm_read32(actor+0x2E8);
+    if(!mapped(col,0x30))return;
+    const uint32_t yaw=vm_read32(actor+0x20);
+    const float rad=float(yaw&0xFFFFu)*(6.28318530717958647692f/65536.0f);
+    const float s=std::sin(rad),c=std::cos(rad);
+    const float base_off=3.0f-read_guest_float(col+0x1C);
+    const float off0=base_off+1.5f,off3=base_off+3.0f;
+    // Native bhCheckAot uses fnmsubs/negated sin,cos: probe = col_pos - dir * offset.
+    const float cx=read_guest_float(col+0x24),cz=read_guest_float(col+0x2C);
+    const float px0=cx-s*off0,pz0=cz-c*off0;
+    const float px3=cx-s*off3,pz3=cz-c*off3;
+    const int8_t actor_floor=int8_t(vm_read8(actor+0x8));
+    const uint32_t dir=(yaw+0x2000u)&0xC000u;
+    const uint32_t n_room=vm_read32(room+0x9C),n_dyn=vm_read32(state+0x28AA8);
+    if(n_room>256u||n_dyn>256u)return;
+    const uint32_t room_aots=vm_read32(room+0x1C);
+    const uint32_t total=n_room+n_dyn;
+    bool in_door=false;
+    for(uint32_t i=0;i<total;++i) {
+        const uint32_t aot=(i<n_room)?(room_aots+i*36u):(state+0x293B0u+(i-n_room)*36u);
+        if(!mapped(aot,0x24))continue;
+        if((vm_read8(aot+0x0)&1u)==0)continue;
+        const uint8_t typ=vm_read8(aot+0x1);
+        if(typ!=0&&typ!=3)continue;                   // only type 0 (direct door) or type 3 (script door)
+        const float px=(typ==0)?px0:px3,pz=(typ==0)?pz0:pz3;
+        const float x0=read_guest_float(aot+0x8),w=read_guest_float(aot+0x14);
+        const float z0=read_guest_float(aot+0x10),d=read_guest_float(aot+0x1C);
+        if(!(x0<=px&&px<=x0+w&&z0<=pz&&pz<=z0+d))continue;
+        if(int8_t(vm_read8(aot+0x3))!=actor_floor)continue;
+        const uint32_t flags=vm_read32(aot+0x4);
+        if(dir==0x8000u&&(flags&0x0400u))continue;
+        if(dir==0x4000u&&(flags&0x0800u))continue;
+        if(dir==0x0000u&&(flags&0x1000u))continue;
+        if(dir==0xC000u&&(flags&0x2000u))continue;
+        if(typ==0) {
+            in_door=true;
+            if(wait_clear)return;
+            // Exact equivalent of native bhCheckAot type-0 door dispatch (loc_00150DD4).
+            vm_write32(state+0x74,f74|0x101u);
+            vm_write32(state+0x2A714,i);
+            vm_write32(actor+0x88,vm_read32(actor+0x88)|0x80000000u);
+            vm_write32(state+0x70,f70|0x4u);
+            vm_write32(state+0x2A6A0,0u);
+            vm_write32(state+0x2A6A4,flags&0xFFFFu);
+            vm_write8(state+0x2A6A8,vm_read8(aot+0x20));
+            vm_write8(state+0x2A6A9,vm_read8(aot+0x21));
+            vm_write8(state+0x2A6AA,vm_read8(aot+0x22));
+            vm_write8(state+0x2A6AB,vm_read8(aot+0x23));
+            wait_clear=true;
+            return;
+        }
+        // typ == 3: skip item/examine prompts (flags & 9) and only accept script-controlled doors
+        // (either handled in main script evt[0] via CK_AOT -> DOOR 0x33, or short event script calling DOOR 0x33).
+        if((f70&0x00000080u)!=0||(flags&0x00000009u)!=0)continue;
+        const bool starts_ev=(flags&0x00008000u)!=0;
+        const uint8_t ev=vm_read8(aot+0x21);
+        const bool is_door=starts_ev?(script_event_is_door(room,ev)||main_script_aot_is_door(room,i)):main_script_aot_is_door(room,i);
+        if(!is_door)continue;
+        in_door=true;
+        if(wait_clear)return;
+        vm_write32(state+0x74,f74|0x100u);
+        vm_write32(state+0x2A714,i);
+        if(starts_ev) {
+            call_start_event(ctx,ev);
+            vm_write32(state+0x1B0D4,pad_on);
+            vm_write32(state+0x1B0D8,pad_trg);
+            vm_write32(state+0x1B0DC,vm_read32(state+0x1B0D0));
+            vm_write32(state+0x1B0C8,0u);
+            vm_write32(state+0x74,vm_read32(state+0x74)|0x20u);
+            vm_write32(state+0x70,vm_read32(state+0x70)|0x2004u);
+        }
+        wait_clear=true;
+        return;
+    }
+    if(!in_door)wait_clear=false;
+}
 void TEST_FRAME(ppu_context* ctx) {
     cv_title_return_frame(ctx);   // the return to the title after the box's "Yes" (cv_title_return.cpp): before anything else of this frame
     option_menu_texture_guard();
+    hold_door_open_tick(ctx);
     const bool gameplay=enabled&&active_game()&&!tool_load&&!tool_save;
     const bool title=enabled&&!gameplay&&!tool_load&&cv_title_flow::title_menu_ready(title_snapshot());
     archives_context=cv_title_flow::context_of(gameplay,title);title_ready=title;
