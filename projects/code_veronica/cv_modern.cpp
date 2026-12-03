@@ -32,34 +32,38 @@ bool focused(){return !g_pad_block&&GetForegroundWindow()==static_cast<HWND>(rsx
 void reset(){held.reset();steer=false;}
 std::wstring ini(){wchar_t path[32768];GetModuleFileNameW(nullptr,path,32768);return (std::filesystem::path(path).parent_path()/L"cv_launcher.ini").wstring();}
 // Optional responsive inventory navigation (opt-in, off by default):
-// 5-frame initial hold (~167 ms), a steady 3-frame repeat (~100 ms; the old
-// 2.5-frame repeat alternated 2/3 and could step twice on a quick press), and
-// an instant reset when switching directions without releasing to neutral.
+// 0-frame tap latency (immediate cooldown clear on release or direction switch),
+// 9-frame initial hold (~300 ms) so quick/firm taps never double-step, and a
+// steady 3-frame repeat (~100 ms) when deliberately holding (e.g. item box).
 void fast_inventory_tick(uint32_t pad){
  static uint32_t prev_dir=0;
- static bool short_step=true;(void)short_step;
  if(!cv_options::enabled("CV_FAST_INVENTORY"))return;
  const uint32_t state=vm_read32(CV_SCENE_SYSTEM);
- if(!readable(state,0x78)||!readable(CV_SCENE_INVENTORY+0x98,2)){prev_dir=0;short_step=true;return;}
+ if(!readable(state,0x78)||!readable(CV_SCENE_INVENTORY+0x98,2)){prev_dir=0;return;}
  const uint32_t tasks=vm_read32(state+0x64)&~vm_read32(state+0x68);
- if(!(tasks&0x200)||!(vm_read32(state+0x70)&8)){prev_dir=0;short_step=true;return;}
+ if(!(tasks&0x200)||!(vm_read32(state+0x70)&8)){prev_dir=0;return;}
  const uint32_t dir=pad&0xFu;
- if(!dir){prev_dir=0;short_step=true;return;}
+ if(!dir){
+  if(prev_dir){
+   vm_write8(CV_SCENE_INVENTORY+0x98,0);
+   vm_write8(CV_SCENE_INVENTORY+0x99,0);
+  }
+  prev_dir=0;
+  return;
+ }
  if(prev_dir&&dir!=prev_dir){
   vm_write8(CV_SCENE_INVENTORY+0x98,0);
   vm_write8(CV_SCENE_INVENTORY+0x99,0);
   prev_dir=dir;
-  short_step=true;
   return;
  }
  const uint8_t init=vm_read8(CV_SCENE_INVENTORY+0x98);
  const uint8_t rep=vm_read8(CV_SCENE_INVENTORY+0x99);
- if(init>=5&&init<11){
+ if(init>=9&&init<11){
   vm_write8(CV_SCENE_INVENTORY+0x98,11);
   vm_write8(CV_SCENE_INVENTORY+0x99,3);
-  short_step=true;
  }else if(init>=11&&rep>=2&&rep<3){
-  vm_write8(CV_SCENE_INVENTORY+0x99,3);   // the 3-frame step every time (the 2-frame one stepped twice on quick presses)
+  vm_write8(CV_SCENE_INVENTORY+0x99,3);   // steady 3-frame repeat while deliberately holding
  }
  prev_dir=dir;
 }
