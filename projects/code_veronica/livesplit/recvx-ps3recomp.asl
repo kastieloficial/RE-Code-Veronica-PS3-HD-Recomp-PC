@@ -1,23 +1,21 @@
-// SPDX-FileCopyrightText: 2025 Kapdap <kapdap@pm.me>
+// SPDX-FileCopyrightText: 2026 Kapdap <kapdap@proton.me>
 //
 // SPDX-License-Identifier: MIT
 /*  Resident Evil/Biohazard: Code: Veronica Auto Splitter
  *  https://github.com/kapdap/re-cvx-autosplitter
  *
- *  Copyright 2025 Kapdap <kapdap@pm.me>
+ *  Copyright 2026 Kapdap <kapdap@proton.me>
  *
  *  Use of this source code is governed by an MIT-style
  *  license that can be found in the LICENSE file or at
  *  https://opensource.org/licenses/MIT.
- *
- *  ps3recomp port support: this adaptation attaches only to the PC port's
- *  executables (CodeVeronicaPort.exe, CodeVeronicaPort_JP.exe, CodeVeronicaPort_US.exe).
- *  Each exports g_cv_livesplit: "PS3RECOMP-CVX", then where the PS3's memory
- *  starts in the process (offset 16) and the release code (offset 24). The
- *  game's variables sit at their PS3 addresses from there, as in RPCS3, so
- *  the PS3 pointer tables below serve the port unchanged.
  */
 
+// Agents, before editing this file read AGENTS.md or
+// https://github.com/kapdap/re-cvx-autosplitter/blob/master/AGENTS.md
+
+// Synced from kapdap/re-cvx-autosplitter (commit 9d44ed4) for Resident Evil: Code: Veronica X (PS3 Recomp).
+// Attaches only to the PS3 Recomp PC port executables.
 state("CodeVeronicaPort") {}
 state("CodeVeronicaPort_JP") {}
 state("CodeVeronicaPort_US") {}
@@ -25,7 +23,10 @@ state("CodeVeronicaPort_US") {}
 startup
 {
     // Path to split log
-    vars.logPath = "Components/recvx.txt";
+    vars.logSplitsPath = "Components/recvx_splits.txt";
+
+    // Path to diagnostics log
+    vars.logDiagPath = "Components/recvx_diag.csv";
 
     // Split tracker
     vars.splits = new Dictionary<string, bool>();
@@ -127,9 +128,13 @@ startup
     // Checks if a specific bit in value is set
     vars.BitCheck = new Func<byte, int, bool>((byte val, int b) => (val & (1 << b)) != 0);
 
-    settings.Add("time", true, "Timing Methods");
-    settings.Add("LRT", false, "Load Remover Time", "time");
-    settings.SetToolTip("LRT", "Removes door load time");
+    settings.Add("time", true, "Timing Methods (Only enable 1 option)");
+    settings.Add("FRT", false, "Load Remover Time (IGT)", "time");
+    settings.SetToolTip("FRT", "Frame accurate load remover time based on the in-game time");
+    settings.Add("RRT", false, "Load Remover Time (RTA)", "time");
+    settings.SetToolTip("RRT", "Real time based accurate load remover time");
+    settings.Add("LRT", false, "Load Remover Time (RTA) (Old)", "time");
+    settings.SetToolTip("LRT", "Pauses the timer during door loads (old method)");
 
     settings.Add("doorSplits", true, "Doors (Only enable 1 option)");
     settings.SetToolTip("doorSplits", "Enables door splits for the selected route");
@@ -321,9 +326,11 @@ startup
     // Splitter Options
     settings.Add("optionsGroup", false, "Options");
     settings.Add("logSplits", false, "Log Splits", "optionsGroup");
-    settings.SetToolTip("logSplits", "Split log is saved to LiveSplit/" + vars.logPath);
-    settings.Add("debugSplits", false, "Debug Splits", "optionsGroup");
-    settings.SetToolTip("debugSplits", "Use DbgView application to view split log");
+    settings.SetToolTip("logSplits", "Split log is saved to LiveSplit/" + vars.logSplitsPath);
+    settings.Add("logDiag", false, "Log Diagnostics", "optionsGroup");
+    settings.SetToolTip("logDiag", "Diagnostics are saved to LiveSplit/" + vars.logDiagPath);
+    settings.Add("highRes", false, "High Resolution Timer (Experimental)", "optionsGroup");
+    settings.SetToolTip("highRes", "(Experimental) Poll background threads every 1 ms instead of ~15 ms");
 
     // Contributors list
     settings.Add("contributors", false, "Contributors");
@@ -331,14 +338,14 @@ startup
     settings.SetToolTip("contributors1", "Added support for load remover time");
     settings.Add("contributors2", false, "redshines (https://www.twitch.tv/redshines)", "contributors");
     settings.SetToolTip("contributors2", "Door split routes and testing");
+    settings.Add("contributors3", false, "Kastiel (https://github.com/kastieloficial)", "contributors");
+    settings.SetToolTip("contributors3", "PS3 static recomp and support");
 
     // Application information
     settings.Add("infogroup", false, "Info");
     settings.Add("infogroup1", false, "Resident Evil: Code: Veronica Auto Splitter by Kapdap", "infogroup");
     settings.Add("infogroup2", false, "Website: https://github.com/kapdap/re-cvx-autosplitter", "infogroup");
-    settings.Add("infogroup3", false, "Upstream version: 2025-08-27T19:35:00+1200", "infogroup");
-    settings.Add("infogroup4", false, "PS3 Recomp PC adaptation by Kastiel", "infogroup");
-    settings.Add("infogroup5", false, "Port: https://github.com/kastiellcontato-design/Code-Veronica-Recomp", "infogroup");
+    settings.Add("infogroup3", false, "Last Update: 2026-11-03T16:43:00+1300", "infogroup");
 }
 
 init
@@ -357,6 +364,19 @@ init
     IntPtr enemyPtr = IntPtr.Zero;
     IntPtr killedPtr = IntPtr.Zero;
     IntPtr eventsPtr = IntPtr.Zero;
+
+    object sync = new object(); // Thread state lock
+    var queue = new Queue<ExpandoObject>(); // Split queue, oldest first
+
+    dynamic last = new ExpandoObject(); // Last computed time and delta
+    last.delta = 0;
+    last.time = -1;
+    last.real = 0;
+    last.stamp = System.Diagnostics.Stopwatch.GetTimestamp();
+
+    vars.start = false; // Start this tick
+    vars.split = false; // Split this tick
+    vars.queue = null; // Last queued split
 
     vars.lastSplit = String.Empty; // Name of the most recent split
     vars.productCode = String.Empty; // Used to detect when the game release has changed
@@ -866,32 +886,109 @@ init
         2324, 2326, 2331, 2333, 2334, 2335, 2334
     };
 
-    // Read flags from indexed memory addresses
-    vars.ReadFlag = (Func<IntPtr, int, bool>)((pointer, id) => {
+    // Check flags from a block read
+    vars.CheckFlag = (Func<byte[], int, bool>)((buffer, id) => {
         int idx = (id / 32);
         int bit = (id % 32);
 
-        IntPtr address = IntPtr.Add(pointer, idx * 4);
+        uint word = BitConverter.ToUInt32(buffer, idx * 4);
 
-        uint buffer = 0;
-        memory.ReadValue<uint>(address, out buffer);
-
-        int value = vars.isBigEndian ? (int)vars.SwapBytesInt(buffer) : (int)buffer;
+        int value = vars.isBigEndian ? (int)vars.SwapBytesInt(word) : (int)word;
 
         return ((value >> (31 - bit)) & 1) != 0;
     });
 
+    // Locates an export by name in the PE export table
+    vars.ReadExport = (Func<IntPtr, string, IntPtr>)((module, name) => {
+        try
+        {
+            int pe = memory.ReadValue<int>(IntPtr.Add(module, 0x3C));
+            int exports = memory.ReadValue<int>(IntPtr.Add(module, pe + 0x88));
+            int count = memory.ReadValue<int>(IntPtr.Add(module, exports + 0x18));
+            int functions = memory.ReadValue<int>(IntPtr.Add(module, exports + 0x1C));
+            int names = memory.ReadValue<int>(IntPtr.Add(module, exports + 0x20));
+            int ordinals = memory.ReadValue<int>(IntPtr.Add(module, exports + 0x24));
+
+            for (int i = 0; i < count; i++)
+            {
+                int entry = memory.ReadValue<int>(IntPtr.Add(module, names + i * 4));
+                if (memory.ReadString(IntPtr.Add(module, entry), 32) != name)
+                    continue;
+
+                ushort ordinal = memory.ReadValue<ushort>(IntPtr.Add(module, ordinals + i * 2));
+                return IntPtr.Add(module, memory.ReadValue<int>(IntPtr.Add(module, functions + ordinal * 4)));
+            }
+        } catch (Exception e) {
+            print("ReadExport: " + e.Message);
+        }
+
+        return IntPtr.Zero;
+    });
+
+    // Logs diagnostics entry to csv.
+    vars.LogDiag = (Action<dynamic>)((entry) => {
+        try {
+            bool missing = true;
+            string header = "time,event,product,room,igt,mode,game_time,real_time";
+
+            if (File.Exists(vars.logDiagPath))
+            {
+                string[] existing = File.ReadAllLines(vars.logDiagPath);
+                missing = existing.Length == 0 || existing[0] != header;
+            }
+
+            if (missing)
+                File.AppendAllText(vars.logDiagPath, header + System.Environment.NewLine);
+
+            var fields = (IDictionary<string, object>)entry;
+            string[] columns = header.Split(',');
+            string[] values = new string[columns.Length];
+
+            for (int i = 0; i < columns.Length; ++i)
+            {
+                object field = null;
+                string value = null;
+
+                if (fields.TryGetValue(columns[i], out field) && field != null)
+                    value = field.ToString();
+
+                if (String.IsNullOrEmpty(value))
+                {
+                    if (columns[i] == "time")
+                        value = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff");
+                    else if (columns[i] == "product" && vars.productCode != null)
+                        value = vars.productCode.ToString();
+                    else if (columns[i] == "mode")
+                        value = settings["FRT"] ? "igt_lrt" : settings["LRT"] ? "rta_lrt" : "igt";
+                    else if (columns[i] == "game_time" && timer.CurrentTime.GameTime.HasValue)
+                        value = timer.CurrentTime.GameTime.Value.Ticks.ToString();
+                    else if (columns[i] == "real_time" && timer.CurrentTime.RealTime.HasValue)
+                        value = timer.CurrentTime.RealTime.Value.Ticks.ToString();
+                    else
+                        value = String.Empty;
+                }
+
+                values[i] = value;
+            }
+
+            File.AppendAllText(vars.logDiagPath, String.Join(",", values) + System.Environment.NewLine);
+        } catch (Exception e) {
+            print("LogDiag: " + e.Message);
+        }
+    });
+
     // Log splits
     vars.LogSplit = (Action<string>)((text) => {
-        vars.lastSplit = text;
+        try {
+            vars.lastSplit = text;
 
-        string log = timer.CurrentTime[timer.CurrentTimingMethod] + ": " + text;
+            string log = timer.CurrentTime[timer.CurrentTimingMethod] + ": " + text;
 
-        if (settings["logSplits"])
-            File.AppendAllText(vars.logPath, log + System.Environment.NewLine);
-
-        if (settings["debugSplits"])
-            print("recvx split: " + log);
+            if (settings["logSplits"])
+                File.AppendAllText(vars.logSplitsPath, log + System.Environment.NewLine);
+        } catch (Exception e) {
+            print("LogSplit: " + e.Message);
+        }
     });
 
     // Update split status
@@ -921,16 +1018,16 @@ init
     // Update door split status
     vars.UpdateDoorSplit = (Func<int, int, bool>)((id, prevId) => {
         if (
-             settings["basicSplits"] || 
-            (settings["anySplits"]       && vars.anySplits[vars.doorsIndex] == id)      ||
-            (settings["anySplitsDS"]     && vars.anySplitsDS[vars.doorsIndex] == id)    ||
-            (settings["rocketSplits"]    && vars.rocketSplits[vars.doorsIndex] == id)   ||
-            (settings["rocketSplitsDS"]  && vars.rocketSplitsDS[vars.doorsIndex] == id) ||
-            (settings["knifeSplits"]     && vars.knifeSplits[vars.doorsIndex] == id)    ||
-            (settings["knifeSplitsDS"]   && vars.knifeSplitsDS[vars.doorsIndex] == id)  ||
-            (settings["srankSplits"]     && vars.srankSplits[vars.doorsIndex] == id)    ||
-            (settings["srankSplitsDS"]   && vars.srankSplitsDS[vars.doorsIndex] == id)  ||
-            (settings["srankSplitsDSGL"] && vars.srankSplitsDSGL[vars.doorsIndex] == id)
+             settings["basicSplits"] ||
+            (settings["anySplits"]       && vars.doorsIndex < vars.anySplits.Count       && vars.anySplits[vars.doorsIndex] == id)      ||
+            (settings["anySplitsDS"]     && vars.doorsIndex < vars.anySplitsDS.Count     && vars.anySplitsDS[vars.doorsIndex] == id)    ||
+            (settings["rocketSplits"]    && vars.doorsIndex < vars.rocketSplits.Count    && vars.rocketSplits[vars.doorsIndex] == id)   ||
+            (settings["rocketSplitsDS"]  && vars.doorsIndex < vars.rocketSplitsDS.Count  && vars.rocketSplitsDS[vars.doorsIndex] == id) ||
+            (settings["knifeSplits"]     && vars.doorsIndex < vars.knifeSplits.Count     && vars.knifeSplits[vars.doorsIndex] == id)    ||
+            (settings["knifeSplitsDS"]   && vars.doorsIndex < vars.knifeSplitsDS.Count   && vars.knifeSplitsDS[vars.doorsIndex] == id)  ||
+            (settings["srankSplits"]     && vars.doorsIndex < vars.srankSplits.Count     && vars.srankSplits[vars.doorsIndex] == id)    ||
+            (settings["srankSplitsDS"]   && vars.doorsIndex < vars.srankSplitsDS.Count   && vars.srankSplitsDS[vars.doorsIndex] == id)  ||
+            (settings["srankSplitsDSGL"] && vars.doorsIndex < vars.srankSplitsDSGL.Count && vars.srankSplitsDSGL[vars.doorsIndex] == id)
         )
         {
             vars.LogSplit("Door " + prevId + " to " + id);
@@ -1032,66 +1129,19 @@ init
 
                 vars.isBigEndian = false;
                 vars.console = "PS2";
-                
+
                 print("pcsx2 basePointer: " + basePointer.ToString("X8"));
                 print("pcsx2 productPointer: " + productPointer.ToString("X8"));
                 break;
 
             case "pcsx2-qtx64": // PCSX2 1.7+
             case "pcsx2-qt": // PCSX2 2.4.0+
-                IntPtr baseAddress = game.MainModule.BaseAddress;
-
-                // Get pointer to EEmem function from PE header
-                int directory = memory.ReadValue<int>(IntPtr.Add(baseAddress, 0x100));
-                int functions = memory.ReadValue<int>(IntPtr.Add(baseAddress, directory + 0x1C));
-
-                // TODO: Locate function by name instead of index
-                int eemem = memory.ReadValue<int>(IntPtr.Add(baseAddress, functions + 0x04));
-
-                basePointer = (IntPtr)(memory.ReadValue<long>(IntPtr.Add(baseAddress, eemem)));
-                productPointer = basePointer;
-
-                vars.isBigEndian = false;
-                vars.console = "PS2";
-                 
-                print("pcsx2-qtx64 basePointer: " + basePointer.ToString("X16"));
-                print("pcsx2-qtx64 productPointer: " + productPointer.ToString("X16"));
-                break;
-
-            case "codeveronicaport":
-            case "codeveronicaport_jp":
-            case "codeveronicaport_us":
-                // The PC port: its exported g_cv_livesplit, found by name in the
-                // executable's export table (no memory scan).
-                basePointer = IntPtr.Zero;
-                productPointer = IntPtr.Zero;
-                vars.isBigEndian = true;
-                vars.console = "PS3";
                 try
                 {
-                    IntPtr rcModule = game.MainModule.BaseAddress;
-                    int rcPe = memory.ReadValue<int>(IntPtr.Add(rcModule, 0x3C));
-                    int rcExports = memory.ReadValue<int>(IntPtr.Add(rcModule, rcPe + 0x88));
-                    int rcCount = memory.ReadValue<int>(IntPtr.Add(rcModule, rcExports + 0x18));
-                    int rcFunctions = memory.ReadValue<int>(IntPtr.Add(rcModule, rcExports + 0x1C));
-                    int rcNames = memory.ReadValue<int>(IntPtr.Add(rcModule, rcExports + 0x20));
-                    int rcOrdinals = memory.ReadValue<int>(IntPtr.Add(rcModule, rcExports + 0x24));
-                    for (int rcI = 0; rcI < rcCount; rcI++)
-                    {
-                        int rcName = memory.ReadValue<int>(IntPtr.Add(rcModule, rcNames + rcI * 4));
-                        if (memory.ReadString(IntPtr.Add(rcModule, rcName), 32) != "g_cv_livesplit")
-                            continue;
-                        ushort rcOrdinal = memory.ReadValue<ushort>(IntPtr.Add(rcModule, rcOrdinals + rcI * 2));
-                        IntPtr rcMarker = IntPtr.Add(rcModule, memory.ReadValue<int>(IntPtr.Add(rcModule, rcFunctions + rcOrdinal * 4)));
-                        long rcGuest = memory.ReadValue<long>(IntPtr.Add(rcMarker, 16));
-                        // Zero until the game has reserved its memory: try again next update.
-                        if (memory.ReadString(rcMarker, 13) == "PS3RECOMP-CVX" && rcGuest != 0)
-                        {
-                            basePointer = new IntPtr(rcGuest);
-                            productPointer = IntPtr.Add(rcMarker, 24);
-                        }
-                        break;
-                    }
+                    IntPtr eemem = vars.ReadExport(game.ModulesWow64Safe()[0].BaseAddress, "EEmem");
+
+                    basePointer = eemem != IntPtr.Zero ? (IntPtr)memory.ReadValue<long>(eemem) : IntPtr.Zero;
+                    productPointer = basePointer;
                 }
                 catch
                 {
@@ -1099,8 +1149,11 @@ init
                     productPointer = IntPtr.Zero;
                 }
 
-                print("ps3recomp basePointer: " + basePointer.ToString("X16"));
-                print("ps3recomp productPointer: " + productPointer.ToString("X16"));
+                vars.isBigEndian = false;
+                vars.console = "PS2";
+
+                print("pcsx2-qtx64 basePointer: " + basePointer.ToString("X16"));
+                print("pcsx2-qtx64 productPointer: " + productPointer.ToString("X16"));
                 break;
 
             case "rpcs3":
@@ -1109,9 +1162,49 @@ init
 
                 vars.isBigEndian = true;
                 vars.console = "PS3";
-                
+
                 print("rpcs3 basePointer: " + basePointer.ToString("X16"));
                 print("rpcs3 productPointer: " + productPointer.ToString("X16"));
+                break;
+
+            case "codeveronicaport":
+            case "codeveronicaport_jp":
+            case "codeveronicaport_us":
+                IntPtr marker = IntPtr.Zero;
+                IntPtr basept = IntPtr.Zero;
+
+                try
+                {
+                    marker = vars.ReadExport(game.ModulesWow64Safe()[0].BaseAddress, "g_cv_livesplit");
+                    basept = marker != IntPtr.Zero ? (IntPtr)memory.ReadValue<long>(IntPtr.Add(marker, 0x10)) : IntPtr.Zero;
+                }
+                catch
+                {
+                    marker = IntPtr.Zero;
+                    basept = IntPtr.Zero;
+                }
+
+                // Base is zero until the game has reserved its memory, retry on next update
+                if (memory.ReadString(marker, 13) == "PS3RECOMP-CVX" && basept != IntPtr.Zero)
+                {
+                    basePointer = basept;
+                    productPointer = IntPtr.Add(marker, 0x18);
+                }
+                else
+                {
+                    basePointer = IntPtr.Zero;
+                    productPointer = IntPtr.Zero;
+                }
+
+                vars.isBigEndian = true;
+                vars.console = "PS3";
+
+                // Prevent debugger spam
+                if (basePointer != IntPtr.Zero)
+                {
+                    print("ps3recomp basePointer: " + basePointer.ToString("X16"));
+                    print("ps3recomp productPointer: " + productPointer.ToString("X16"));
+                }
                 break;
 
             default:
@@ -1120,7 +1213,7 @@ init
 
                 vars.isBigEndian = false;
                 vars.console = String.Empty;
-                
+
                 print("default basePointer: " + basePointer.ToString("X8"));
                 print("default productPointer: " + productPointer.ToString("X8"));
                 break;
@@ -1186,8 +1279,31 @@ init
         return String.Empty;
     });
 
-    // Updates game values
-    vars.UpdateValues = (Action) (() => {
+    // Default game state values
+    vars.DefaultState = (Func<ExpandoObject>)(() => {
+        dynamic state = new ExpandoObject();
+        state.slot = 0; // Inventory slot number of the equipped item
+        state.ammo = 0; // Ammo count for the equipped weapon
+        state.room = 0;
+        state.screen = 0;
+        state.health = 0;
+        state.status = "Normal";
+        state.character = 0;
+        state.inventory = new byte[11]; // Current characters inventory
+        state.door = 0;
+        state.loading = false;
+        state.enemy = 0;
+        state.killed = new bool[vars.killedSplits.Count]; // Killed enemy flags
+        state.events = new bool[vars.eventsSplits.Count]; // Events flags
+        state.igt = 0;
+        state.delta = 0;
+        state.time = 0;
+        state.real = 0;
+        return (ExpandoObject)state;
+    });
+
+    // Read current game state from memory
+    vars.ReadState = (Func<ExpandoObject>)(() => {
         uint time = 0; // In Game Timer
         ushort room = 0; // Room the character is in
         byte screen = 0; // Current game screen
@@ -1196,52 +1312,105 @@ init
         byte character = 0; // Character ID (0 Claire, 1 Chris, 2 Steve, 3 Wesker)
         byte door = 0; // Current status of door for load remover time
         ushort enemy = 0; // Enemy type
+        byte[] inventory = null; // Character inventory table, 12 entries x 4 bytes
+        byte[] killed = null; // Killed enemy flags, 512 bits
+        byte[] events = null; // Events flags, 512 bits
 
-        // Read values from memory
-        memory.ReadValue<uint>(timePtr, out time);
-        memory.ReadValue<ushort>(roomPtr, out room);
-        memory.ReadValue<byte>(screenPtr, out screen);
-        memory.ReadValue<uint>(healthPtr, out health);
-        memory.ReadValue<byte>(statusPtr, out status);
-        memory.ReadValue<byte>(characterPtr, out character);
-        memory.ReadValue<byte>(doorFlagPtr, out door);
-        memory.ReadValue<ushort>(IntPtr.Add(enemyPtr, 0x4), out enemy);
+        if (timePtr == IntPtr.Zero)
+            return vars.DefaultState();
 
-        current.slot = 0; // Inventory slot number of the equipped item
-        current.ammo = 0; // Ammo count for the equipped weapon
-        current.time = vars.isBigEndian ? (int)vars.SwapBytesInt(time) : (int)time;
-        current.room = vars.SwapBytes(room); // Room bytes always need to be swapped
-        current.screen = screen;
-        current.health = vars.isBigEndian ? (int)vars.SwapBytesInt(health) : (int)health;
-        current.status = "Normal";
-        current.character = character;
-        current.inventory = new byte[11]; // Current characters inventory
-        current.door = door;
-        current.enemy = vars.isBigEndian ? (short)vars.SwapBytes(enemy) : (short)enemy;
-        current.killed = new bool[vars.killedSplits.Count]; // Killed enemy flags
-        current.events = new bool[vars.eventsSplits.Count]; // Events flags
+        try
+        {
+            memory.ReadValue<uint>(timePtr, out time);
+            memory.ReadValue<ushort>(roomPtr, out room);
+            memory.ReadValue<byte>(screenPtr, out screen);
+            memory.ReadValue<uint>(healthPtr, out health);
+            memory.ReadValue<byte>(statusPtr, out status);
+            memory.ReadValue<byte>(characterPtr, out character);
+            memory.ReadValue<byte>(doorFlagPtr, out door);
+            memory.ReadValue<ushort>(IntPtr.Add(enemyPtr, 0x4), out enemy);
+            memory.ReadBytes(IntPtr.Add(inventoryPtr, (character * 0x40)), 48, out inventory);
+            memory.ReadBytes(killedPtr, 64, out killed);
+            memory.ReadBytes(eventsPtr, 64, out events);
+        }
+        catch
+        {
+            return vars.DefaultState();
+        }
+
+        if (inventory == null) inventory = new byte[48];
+        if (killed == null) killed = new byte[64];
+        if (events == null) events = new byte[64];
+
+        dynamic state = new ExpandoObject();
+        state.slot = 0; // Inventory slot number of the equipped item
+        state.ammo = 0; // Ammo count for the equipped weapon
+        state.room = vars.SwapBytes(room); // Room bytes always need to be swapped
+        state.screen = screen;
+        state.health = vars.isBigEndian ? (int)vars.SwapBytesInt(health) : (int)health;
+        state.status = "Normal";
+        state.character = character;
+        state.inventory = new byte[11]; // Current characters inventory
+        state.door = door;
+        state.loading = vars.BitCheck(door, 0);
+        state.enemy = vars.isBigEndian ? (short)vars.SwapBytes(enemy) : (short)enemy;
+        state.killed = new bool[vars.killedSplits.Count]; // Killed enemy flags
+        state.events = new bool[vars.eventsSplits.Count]; // Events flags
+        state.igt = vars.isBigEndian ? (int)vars.SwapBytesInt(time) : (int)time;
+
+        lock (sync)
+        {
+            if (state.igt == 0)
+                last.delta = 0;
+
+            if (last.time >= 0 && state.loading)
+            {
+                int add = state.igt - last.time - last.delta;
+                if (add > 0)
+                    last.delta += add;
+            }
+
+            if (state.igt - last.delta < last.time)
+                last.delta = 0;
+
+            state.delta = last.delta;
+            state.time = state.igt - state.delta;
+            last.time = state.time;
+        }
+
+        lock (sync)
+        {
+            long stamp = System.Diagnostics.Stopwatch.GetTimestamp();
+            double elapsed = (double)(stamp - last.stamp) * 1000.0 / (double)System.Diagnostics.Stopwatch.Frequency;
+            last.stamp = stamp;
+
+            if (elapsed < 0)
+                elapsed = 0;
+
+            if (state.igt == 0)
+                last.real = 0;
+
+            if (last.time >= 0 && !state.loading)
+                last.real += elapsed;
+
+            if (state.igt < last.time)
+                last.real = 0;
+
+            state.real = last.real;
+        }
 
         // Check status for gassed or poison flags
         if ((status & 0x20) != 0)
-            current.status = "Gassed";
+            state.status = "Gassed";
         else if ((status & 0x08) != 0)
-            current.status = "Poison";
+            state.status = "Poison";
 
         int index = -1; // Inventory array index
 
-        // Pointer to the current characters inventory table
-        IntPtr pointer = IntPtr.Add(inventoryPtr, (character * 0x40));
-
-        // Read inventory of the current character
+        // Decode inventory of the current character
         for (int i = 0; i < 12; ++i)
         {
-            uint item = 0; // Inventory entry
-
-            // Read inventory entry from memory
-            memory.ReadValue<uint>(pointer, out item);
-
-            // Move pointer to the next entry
-            pointer = IntPtr.Add(pointer, 0x4);
+            uint item = BitConverter.ToUInt32(inventory, i * 4); // Inventory entry
 
             // Convert to little endian if the console uses big endian
             item = vars.isBigEndian ? vars.SwapBytesInt(item) : item;
@@ -1249,7 +1418,7 @@ init
             // First entry is the slot number of the equipped item
             if (i == 0)
             {
-                current.slot = item;
+                state.slot = item;
                 continue;
             }
 
@@ -1257,38 +1426,427 @@ init
             byte[] bytes = BitConverter.GetBytes(item);
 
             // Set inventory index to the item ID
-            current.inventory[++index] = bytes[2];
+            state.inventory[++index] = bytes[2];
 
             // Read quantity if this item is equipped
-            if (current.slot == (index + 1))
-                current.ammo = BitConverter.ToInt16(bytes, 0);
+            if (state.slot == (index + 1))
+                state.ammo = BitConverter.ToInt16(bytes, 0);
         }
 
-        foreach(int i in vars.killedMap.Keys) {
-            current.killed[i] = vars.ReadFlag(killedPtr, vars.killedMap[i]);
-        }
+        foreach(int i in vars.killedMap.Keys)
+            state.killed[i] = vars.CheckFlag(killed, vars.killedMap[i]);
 
         foreach(int i in vars.eventsMap.Keys)
-            current.events[i] = vars.ReadFlag(eventsPtr, vars.eventsMap[i]);
+            state.events[i] = vars.CheckFlag(events, vars.eventsMap[i]);
+
+        return (ExpandoObject)state;
     });
+
+    // Updates current object from state
+    vars.UpdateCurrent = (Action) (() => {
+        dynamic state = vars.ReadState();
+        current.slot = state.slot;
+        current.ammo = state.ammo;
+        current.room = state.room;
+        current.screen = state.screen;
+        current.health = state.health;
+        current.status = state.status;
+        current.character = state.character;
+        current.inventory = state.inventory;
+        current.door = state.door;
+        current.enemy = state.enemy;
+        current.killed = state.killed;
+        current.events = state.events;
+        current.loading = state.loading;
+        current.igt = state.igt;
+        current.delta = state.delta;
+        current.time = state.time;
+        current.real = state.real;
+    });
+
+    // Start when IGT is 0, in the Prison Cell room and the 1st item slot contains the Lighter
+    vars.CheckStart = (Func<dynamic, dynamic, bool>)((cur, prev) =>
+        prev.time == 0 && cur.time > 0 && cur.room == 0 && cur.inventory[0] == 0x37
+    );
+
+    // Split conditions for one state change
+    vars.CheckSplit = (Func<dynamic, dynamic, bool>)((cur, prev) => {
+        bool split = false;
+
+        // End Game Rank Screen
+        if (cur.screen == 0x04)
+            return vars.UpdateSplit("endGame");
+
+        // Split when an inventory entry changes
+        for (int i = 0; i < cur.inventory.Length; i++)
+        {
+            byte item = cur.inventory[i];
+
+            // Continue if the entry has not changed
+            if (item == prev.inventory[i]) continue;
+
+            switch (item)
+            {
+                // Items picked up more than once are tracked by the room they are found in
+                case 0x08: // Combat Knife
+                    if (cur.room == 0x0000) // Prison B1 Cells
+                        // Prevents splitting when changing to Chris if the knife is skipped in the prison cells
+                        return vars.UpdateSplit("combatKnife");
+                    break;
+
+                case 0x22: // Sub Machine Gun
+                    if (cur.room == 0x030A) // Military Training Facility Warehouse
+                        return vars.UpdateSplit("subMachineGun");
+
+                    if (cur.room == 0x0716) // Military Training Facility B3 Cave
+                        return vars.UpdateSplit("subMachineGunChris");
+                    break;
+
+                case 0x47: // Air Force Proof
+                    if (cur.room == 0x0207) // Private Residence 4F Private Study
+                        return vars.UpdateSplit("airForceProof");
+
+                    if (cur.room == 0x0801) // Airport Bridge
+                        return vars.UpdateSplit("airForceProofChris");
+                    break;
+
+                case 0x4E: // Music Box Plate
+                    if (cur.room == 0x0205) // Private Residence 2F Alexias Bedroom
+                        return vars.UpdateSplit("musicBoxPlate");
+
+                    if (cur.room == 0x0918) // Antartic Transport Terminal B4 Alexias Bedroom
+                        return vars.UpdateSplit("musicBoxPlateChris");
+                    break;
+
+                case 0x58: // Octo Valve Handle
+                    if (cur.room == 0x0602) // Antartic Transport Terminal B1 Tool Storeroom
+                        return vars.UpdateSplit("octaValveHandle");
+
+                    if (cur.room == 0x0906) // Antartic Transport Terminal B1 Mining Room
+                        return vars.UpdateSplit("octaValveHandleChris");
+                    break;
+
+                case 0x38: // Eagle Plate
+                    if (cur.room == 0x0304) // Military Training Facility 1F Diorama Room
+                        return vars.UpdateSplit("eaglePlateDiorama");
+
+                    if (cur.room == 0x0106) // Palace 1F Umbrella Meeting Room
+                        return vars.UpdateSplit("eaglePlateUmbrella");
+
+                    if (cur.room == 0x070A) // Military Training Facility B2 Water Pool
+                        return vars.UpdateSplit("eaglePlateWaterPool");
+                    break;
+
+                default: // Split the first time an item is added to the inventory
+                    if (vars.itemSplits.ContainsKey(item))
+                        split = split || vars.UpdateItemSplit(item);
+                    break;
+            }
+        }
+
+        // Change to the next room
+        if (cur.room != prev.room)
+        {
+            if (vars.doorsEnabled)
+                split = split || vars.UpdateDoorSplit(cur.room, prev.room);
+            else
+            {
+                if (cur.room == 0x0501) // Transport Plane Cargo Hold
+                    split = split || vars.UpdateSplit("tyrantPlane");
+
+                if (cur.room == 0x0600) // Antartic Transport Terminal B1 Silo
+                    split = split || vars.UpdateSplit("antarcticaBase");
+
+                if (cur.room == 0x060A) // Antartic Transport Terminal 1F Helipad
+                    split = split || vars.UpdateSplit("nosferatuFight");
+
+                if (cur.room == 0x0716) // Military Training Facility B3 Cave
+                    split = split || vars.UpdateSplit("startChris");
+            }
+        }
+
+        if (cur.enemy != prev.enemy && cur.enemy == 13)
+            split = split || vars.UpdateSplit("alexia2Spawned");
+
+        foreach(int i in vars.killedMap.Keys)
+            if (cur.killed[i] != prev.killed[i] && cur.killed[i])
+                split = split || vars.UpdateKilledSplit(vars.killedMap[i]);
+
+        foreach(int i in vars.eventsMap.Keys)
+            if (cur.events[i] != prev.events[i] && cur.events[i])
+                split = split || vars.UpdateEventsSplit(vars.eventsMap[i]);
+
+        return split;
+    });
+
+    // Return oldest queued change or null
+    vars.NextChange = (Func<ExpandoObject>)(() => {
+        lock (sync) return queue.Count > 0 ? queue.Dequeue() : null;
+    });
+
+    // (Experimental) Creates a 1 ms high-resolution timer for background threads.
+    vars.CreateWaitTimer = (Func<dynamic>)(() => {
+        const uint timerHighResolution = 0x2;   // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+        const uint timerAllAccess = 0x1F0003;   // TIMER_ALL_ACCESS
+
+        dynamic ticker = new ExpandoObject();
+        ticker.waitFor = null;
+        ticker.closeHandle = null;
+        ticker.handle = IntPtr.Zero;
+
+        if (!settings["highRes"])
+            return ticker;
+
+        try
+        {
+            var nativeType = (Type)AppDomain.CurrentDomain.GetData("recvx_native");
+            if (nativeType == null)
+            {
+                var typeBuilder = AppDomain.CurrentDomain
+                    .DefineDynamicAssembly(new AssemblyName("recvx_native"), System.Reflection.Emit.AssemblyBuilderAccess.Run)
+                    .DefineDynamicModule("recvx_native")
+                    .DefineType("Native", TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed);
+
+                Action<string, Type, Type[]> import = (name, ret, args) => {
+                    var method = typeBuilder.DefinePInvokeMethod(name, "kernel32.dll",
+                        MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.PinvokeImpl,
+                        CallingConventions.Standard, ret, args,
+                        System.Runtime.InteropServices.CallingConvention.Winapi, System.Runtime.InteropServices.CharSet.Unicode);
+                    method.SetImplementationFlags(method.GetMethodImplementationFlags() | MethodImplAttributes.PreserveSig);
+                };
+                import("CreateWaitableTimerExW", typeof(IntPtr), new[] { typeof(IntPtr), typeof(IntPtr), typeof(uint), typeof(uint) });
+                import("SetWaitableTimer", typeof(bool), new[] { typeof(IntPtr), typeof(IntPtr), typeof(int), typeof(IntPtr), typeof(IntPtr), typeof(bool) });
+                import("WaitForSingleObject", typeof(uint), new[] { typeof(IntPtr), typeof(uint) });
+                import("CloseHandle", typeof(bool), new[] { typeof(IntPtr) });
+
+                nativeType = typeBuilder.CreateType();
+                AppDomain.CurrentDomain.SetData("recvx_native", nativeType);
+            }
+
+            var createTimer = (Func<IntPtr, IntPtr, uint, uint, IntPtr>)Delegate.CreateDelegate(
+                typeof(Func<IntPtr, IntPtr, uint, uint, IntPtr>), nativeType.GetMethod("CreateWaitableTimerExW"));
+            var setTimer = (Func<IntPtr, IntPtr, int, IntPtr, IntPtr, bool, bool>)Delegate.CreateDelegate(
+                typeof(Func<IntPtr, IntPtr, int, IntPtr, IntPtr, bool, bool>), nativeType.GetMethod("SetWaitableTimer"));
+            ticker.waitFor = (Func<IntPtr, uint, uint>)Delegate.CreateDelegate(
+                typeof(Func<IntPtr, uint, uint>), nativeType.GetMethod("WaitForSingleObject"));
+            ticker.closeHandle = (Func<IntPtr, bool>)Delegate.CreateDelegate(
+                typeof(Func<IntPtr, bool>), nativeType.GetMethod("CloseHandle"));
+
+            ticker.handle = createTimer(IntPtr.Zero, IntPtr.Zero, timerHighResolution, timerAllAccess);
+
+            IntPtr dueTime = System.Runtime.InteropServices.Marshal.AllocHGlobal(8);
+
+            // 1 ms, relative, in 100 ns units
+            System.Runtime.InteropServices.Marshal.WriteInt64(dueTime, -10000L);
+
+            // refire every 1 ms (0 = one-shot)
+            if (ticker.handle != IntPtr.Zero && !setTimer(ticker.handle, dueTime, 1, IntPtr.Zero, IntPtr.Zero, false))
+            {
+                ticker.closeHandle(ticker.handle);
+                ticker.handle = IntPtr.Zero;
+            }
+
+            System.Runtime.InteropServices.Marshal.FreeHGlobal(dueTime);
+        } catch (Exception e) {
+            print("CreateWaitTimer: " + e.Message);
+            ticker.handle = IntPtr.Zero;
+        }
+
+        return ticker;
+    });
+
+    // Stops the background thread
+    bool stopThread = false;
+    vars.StopThread = (Action)(() => {
+        lock (sync) stopThread = true;
+    });
+
+    // Stalls on the LiveSplit UI thread can cause timing issues, such as delayed splits
+    // and missed door transitions. Poll game memory on a separate thread so state changes
+    // are never missed. Splits are queued and replayed in order in `update` with exact timing.
+    dynamic readTimer = vars.CreateWaitTimer();
+    var thread = new System.Threading.Thread(() => {
+        dynamic prev = null;
+        while (true)
+        {
+            lock (sync)
+            {
+                if (stopThread)
+                    break;
+            }
+
+            if (game.HasExited)
+                break;
+
+            dynamic state = vars.ReadState();
+
+            bool changed = prev == null ||
+                state.room != prev.room ||
+                state.enemy != prev.enemy ||
+                state.screen != prev.screen ||
+                (state.igt == 0) != (prev.igt == 0);
+
+            for (int i = 0; i < 11 && !changed; ++i)
+                changed = state.inventory[i] != prev.inventory[i];
+
+            for (int i = 0; i < state.killed.Length && !changed; ++i)
+                changed = state.killed[i] != prev.killed[i];
+
+            for (int i = 0; i < state.events.Length && !changed; ++i)
+                changed = state.events[i] != prev.events[i];
+
+            if (changed)
+            {
+                lock (sync)
+                {
+                    if (queue.Count < 1024)
+                        queue.Enqueue((ExpandoObject)state);
+                }
+                prev = state;
+            }
+
+            if (readTimer.handle != IntPtr.Zero)
+                readTimer.waitFor(readTimer.handle, 100);
+            else
+                System.Threading.Thread.Sleep(1);
+        }
+
+        if (readTimer.handle != IntPtr.Zero)
+            readTimer.closeHandle(readTimer.handle);
+    });
+    thread.IsBackground = true;
+    thread.Start();
+
+    // Diagnostics thread (measurement only, never splits or retimes).
+    dynamic diagTimer = vars.CreateWaitTimer();
+    var logger = new System.Threading.Thread(() => {
+        bool opened = false;
+        TimerPhase prevPhase = timer.CurrentPhase;
+        while (true)
+        {
+            lock (sync)
+            {
+                if (stopThread)
+                    break;
+            }
+
+            if (game.HasExited)
+                break;
+
+            if (!settings["logDiag"])
+            {
+                System.Threading.Thread.Sleep(100);
+                continue;
+            }
+
+            if (timePtr == IntPtr.Zero)
+            {
+                System.Threading.Thread.Sleep(100);
+                continue;
+            }
+
+            uint time = 0;
+            ushort room = 0;
+            byte door = 0;
+
+            try
+            {
+                memory.ReadValue<uint>(timePtr, out time);
+                memory.ReadValue<ushort>(roomPtr, out room);
+                memory.ReadValue<byte>(doorFlagPtr, out door);
+            }
+            catch
+            {
+                System.Threading.Thread.Sleep(10);
+                continue;
+            }
+
+            int igt = vars.isBigEndian ? (int)vars.SwapBytesInt(time) : (int)time;
+            bool loading = vars.BitCheck(door, 0);
+
+            TimerPhase phase = timer.CurrentPhase;
+            if (phase != prevPhase)
+            {
+                if (prevPhase == TimerPhase.NotRunning && phase == TimerPhase.Running)
+                {
+                    // Run started
+                    dynamic entry = new ExpandoObject();
+                    entry.@event = "started";
+                    vars.LogDiag(entry);
+                }
+
+                if (phase == TimerPhase.Ended)
+                {
+                    // Run finished
+                    dynamic entry = new ExpandoObject();
+                    entry.@event = "finished";
+                    vars.LogDiag(entry);
+                }
+
+                if (phase == TimerPhase.NotRunning && prevPhase != TimerPhase.Ended)
+                {
+                    // Run reset
+                    dynamic entry = new ExpandoObject();
+                    entry.@event = "reset";
+                    vars.LogDiag(entry);
+                }
+
+                if (phase == TimerPhase.NotRunning)
+                    opened = false;
+
+                prevPhase = phase;
+            }
+
+            if (loading && !opened)
+            {
+                // Door load started
+                opened = true;
+
+                dynamic entry = new ExpandoObject();
+                entry.@event = "door_opened";
+                entry.room = vars.SwapBytes(room);
+                entry.igt = igt;
+                vars.LogDiag(entry);
+            }
+            else if (!loading && opened)
+            {
+                // Door load finished
+                opened = false;
+
+                dynamic entry = new ExpandoObject();
+                entry.@event = "door_closed";
+                entry.room = vars.SwapBytes(room);
+                entry.igt = igt;
+                vars.LogDiag(entry);
+            }
+
+            if (diagTimer.handle != IntPtr.Zero)
+                diagTimer.waitFor(diagTimer.handle, 100);
+            else
+                System.Threading.Thread.Sleep(1);
+        }
+
+        if (diagTimer.handle != IntPtr.Zero)
+            diagTimer.closeHandle(diagTimer.handle);
+    });
+    logger.IsBackground = true;
+    logger.Start();
 
     // Initialise values
     vars.UpdateProduct();
-    vars.UpdateValues();
-}
-
-start
-{
-    // Start when IGT is 0, in the Prison Cell room and the 1st item slot contains the Lighter
-    return (current.time == 0 && current.room == 0 && current.inventory[0] == 0x37);
+    vars.UpdateCurrent();
 }
 
 update
 {
-    vars.UpdateProduct();
-    vars.UpdateValues();
+    vars.start = false;
+    vars.split = false;
 
-    if (timer.CurrentPhase == TimerPhase.NotRunning)
+    vars.UpdateProduct();
+    vars.UpdateCurrent();
+
+    TimerPhase phase = timer.CurrentPhase;
+    if (phase == TimerPhase.NotRunning)
     {
         vars.ResetSplits();
         vars.ResetDoorSplits();
@@ -1296,126 +1854,72 @@ update
         vars.ResetKilledSplits();
         vars.ResetEventsSplits();
     }
+
+    // Replay the state changes since the last tick, in order
+    for (dynamic state = vars.NextChange(); state != null; state = vars.NextChange())
+    {
+        dynamic prev = vars.queue;
+        vars.queue = state;
+
+        if (prev == null || phase == TimerPhase.Ended)
+            continue;
+
+        bool start = phase == TimerPhase.NotRunning;
+        bool match = start
+            ? vars.CheckStart(state, prev)
+            : vars.CheckSplit(state, prev);
+
+        if (!match)
+            continue;
+
+        vars.start = start;
+        vars.split = !start;
+
+        current.igt = state.igt;
+        current.time = state.time;
+        current.real = state.real;
+
+        break;
+    }
+}
+
+start
+{
+    return vars.start;
 }
 
 split
 {
-    bool split = false;
-
-    // End Game Rank Screen
-    if (current.screen == 0x04)
-        return vars.UpdateSplit("endGame");
-
-    // Split when an inventory entry changes
-    for (int i = 0; i < current.inventory.Length; i++)
-    {
-        byte item = current.inventory[i];
-
-        // Continue if the entry has not changed
-        if (item == old.inventory[i]) continue;
-
-        switch (item)
-        {
-            // Items picked up more than once are tracked by the room they are found in
-            case 0x08: // Combat Knife
-                if (current.room == 0x0000) // Prison B1 Cells
-                    // Prevents splitting when changing to Chris if the knife is skipped in the prison cells
-                    return vars.UpdateSplit("combatKnife");
-                break;
-
-            case 0x22: // Sub Machine Gun
-                if (current.room == 0x030A) // Military Training Facility Warehouse
-                    return vars.UpdateSplit("subMachineGun");
-
-                if (current.room == 0x0716) // Military Training Facility B3 Cave
-                    return vars.UpdateSplit("subMachineGunChris");
-                break;
-
-            case 0x47: // Air Force Proof
-                if (current.room == 0x0207) // Private Residence 4F Private Study
-                    return vars.UpdateSplit("airForceProof");
-
-                if (current.room == 0x0801) // Airport Bridge
-                    return vars.UpdateSplit("airForceProofChris");
-                break;
-
-            case 0x4E: // Music Box Plate
-                if (current.room == 0x0205) // Private Residence 2F Alexias Bedroom
-                    return vars.UpdateSplit("musicBoxPlate");
-
-                if (current.room == 0x0918) // Antartic Transport Terminal B4 Alexias Bedroom
-                    return vars.UpdateSplit("musicBoxPlateChris");
-                break;
-
-            case 0x58: // Octo Valve Handle
-                if (current.room == 0x0602) // Antartic Transport Terminal B1 Tool Storeroom
-                    return vars.UpdateSplit("octaValveHandle");
-
-                if (current.room == 0x0906) // Antartic Transport Terminal B1 Mining Room
-                    return vars.UpdateSplit("octaValveHandleChris");
-                break;
-
-            case 0x38: // Eagle Plate
-                if (current.room == 0x0304) // Military Training Facility 1F Diorama Room
-                    return vars.UpdateSplit("eaglePlateDiorama");
-
-                if (current.room == 0x0106) // Palace 1F Umbrella Meeting Room
-                    return vars.UpdateSplit("eaglePlateUmbrella");
-
-                if (current.room == 0x070A) // Military Training Facility B2 Water Pool
-                    return vars.UpdateSplit("eaglePlateWaterPool");
-                break;
-
-            default: // Split the first time an item is added to the inventory
-                if (vars.itemSplits.ContainsKey(item))
-                    split = split || vars.UpdateItemSplit(item);
-                break;
-        }
-    }
-
-    // Change to the next room
-    if (current.room != old.room)
-    {
-        if (vars.doorsEnabled)
-            split = split || vars.UpdateDoorSplit(current.room, old.room);
-        else
-        {
-            if (current.room == 0x0501) // Transport Plane Cargo Hold
-                split = split || vars.UpdateSplit("tyrantPlane");
-
-            if (current.room == 0x0600) // Antartic Transport Terminal B1 Silo
-                split = split || vars.UpdateSplit("antarcticaBase");
-
-            if (current.room == 0x060A) // Antartic Transport Terminal 1F Helipad
-                split = split || vars.UpdateSplit("nosferatuFight");
-
-            if (current.room == 0x0716) // Military Training Facility B3 Cave
-                split = split || vars.UpdateSplit("startChris");
-        }
-    }
-
-    if (current.enemy != old.enemy && current.enemy == 13)
-        split = split || vars.UpdateSplit("alexia2Spawned");
-
-    foreach(int i in vars.killedMap.Keys)
-        if (current.killed[i] != old.killed[i] && current.killed[i])
-            split = split || vars.UpdateKilledSplit(vars.killedMap[i]);
-
-    foreach(int i in vars.eventsMap.Keys)
-        if (current.events[i] != old.events[i] && current.events[i])
-            split = split || vars.UpdateEventsSplit(vars.eventsMap[i]);
-
-    return split;
+    return vars.split;
 }
 
 gameTime
 {
-    if (!settings["LRT"])
-        // Seconds = IGT / 60
+    if (settings["FRT"])
         return TimeSpan.FromSeconds(current.time / 60.0);
+
+    if (settings["RRT"])
+        return TimeSpan.FromMilliseconds((double)current.real);
+
+    if (settings["LRT"])
+        return;
+
+    return TimeSpan.FromSeconds(current.igt / 60.0);
 }
 
 isLoading
 {
-    return settings["LRT"] ? vars.BitCheck(current.door, 0) : true;
+    bool enabled = settings["LRT"] && !settings["FRT"] && !settings["RRT"];
+    return enabled ? current.loading : true;
+}
+
+exit
+{
+    vars.StopThread();
+}
+
+shutdown
+{
+    if (((IDictionary<string, object>)vars).ContainsKey("StopThread"))
+        vars.StopThread();
 }
