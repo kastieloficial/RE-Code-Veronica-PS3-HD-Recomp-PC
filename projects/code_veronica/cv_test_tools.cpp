@@ -1031,26 +1031,27 @@ void hold_door_open_tick() {
     static const bool on=cv_options::enabled("CV_HOLD_DOOR");
     if(!on)return;
     static bool wait_clear=true;
-    static int pulse_guard=0;
+    static int pulse_guard=0,retry_wait=0;
     static uint32_t last_room=0xFFFFFFFFu;
     if(pulse_guard>0){--pulse_guard;return;}
     if(!mapped(CV_SCENE_SYSTEM,4)||!mapped(CV_SCENE_ACTOR-4u,8))return;
     const uint32_t state=vm_read32(CV_SCENE_SYSTEM);
     const uint32_t room=vm_read32(CV_SCENE_ACTOR-4u);
     const uint32_t actor=vm_read32(CV_SCENE_ACTOR);
-    if(!mapped(state,0x2A720)||!mapped(room,0xA4)||!mapped(actor,0x2F0)){wait_clear=true;return;}
+    if(!mapped(state,0x2A720)||!mapped(room,0xA4)||!mapped(actor,0x2F0)){wait_clear=true;retry_wait=0;return;}
     const uint32_t f74=vm_read32(state+0x74),f70=vm_read32(state+0x70),f6c=vm_read32(state+0x6C);
     const uint32_t room_key=(uint32_t(vm_read8(state+0x95))<<24)|(uint32_t(vm_read8(state+0x96))<<16)|
                             (uint32_t(vm_read8(state+0x97))<<8)|vm_read8(state+0x98);
-    const bool busy=vm_read8(state+0x1B108)==4||
-                    vm_read8(actor+0xC)!=1||vm_read8(actor+0xD)!=0||
-                    (vm_read32(actor+0x88)&0x80010080u)!=0||
-                    (vm_read32(actor+0x0)&0x04000004u)!=0||(f74&0x00004137u)!=0||
-                    (f70&0x00002204u)!=0||(f6c&0x00000009u)!=0;
+    const bool scene_busy=vm_read8(state+0x1B108)==4||
+                          (f74&0x00004037u)!=0||(f70&0x00002204u)!=0||(f6c&0x00000009u)!=0;
+    const bool anim_busy=vm_read8(actor+0xC)!=1||vm_read8(actor+0xD)!=0||
+                         (vm_read32(actor+0x88)&0x80010080u)!=0||
+                         (vm_read32(actor+0x0)&0x04000004u)!=0;
     const uint32_t pad_on=vm_read32(state+0x1B0C0),pad_trg=vm_read32(state+0x1B0C8);
-    if(room_key!=last_room||busy){last_room=room_key;wait_clear=true;if(busy)return;}
-    if((pad_on&0x0200u)==0){wait_clear=false;return;}
-    if((pad_trg&0x0200u)!=0){wait_clear=true;return;} // fresh press: let native bhCheckAot handle all AOT types
+    if(room_key!=last_room){last_room=room_key;wait_clear=true;retry_wait=0;}
+    if(scene_busy||anim_busy){retry_wait=0;return;} // stairs/door/event busy: wait without latching wait_clear
+    if((pad_on&0x0200u)==0){wait_clear=false;retry_wait=0;return;}
+    if((pad_trg&0x0200u)!=0){pulse_guard=2;retry_wait=0;return;} // fresh press: let native bhCheckAot handle it without blocking stairs->door
     const uint32_t col=vm_read32(actor+0x2E8);
     if(!mapped(col,0x30))return;
     const uint32_t yaw=vm_read32(actor+0x20);
@@ -1067,11 +1068,25 @@ void hold_door_open_tick() {
     const uint32_t n_room=vm_read32(room+0x9C),n_dyn=vm_read32(state+0x28AA8);
     if(n_room>256u||n_dyn>256u)return;
     const uint32_t room_aots=vm_read32(room+0x1C);
+    static uint32_t cached_aots_ptr=0,cached_aots_n=0;
+    static bool cached_aots_ok=false;
+    if(room_aots!=cached_aots_ptr||n_room!=cached_aots_n) {
+        cached_aots_ptr=room_aots;
+        cached_aots_n=n_room;
+        cached_aots_ok=(n_room>0&&room_aots!=0&&mapped(room_aots,size_t(n_room)*36u));
+    }
     const uint32_t total=n_room+n_dyn;
     bool in_door=false;
     for(uint32_t i=0;i<total;++i) {
-        const uint32_t aot=(i<n_room)?(room_aots+i*36u):(state+0x293B0u+(i-n_room)*36u);
-        if(!mapped(aot,0x24))continue;
+        uint32_t aot;
+        if(i<n_room) {
+            if(!cached_aots_ok)continue;
+            aot=room_aots+i*36u;
+        } else {
+            const uint32_t dyn_off=0x293B0u+(i-n_room)*36u;
+            if(dyn_off+0x24u>0x2A720u)continue;
+            aot=state+dyn_off;
+        }
         if((vm_read8(aot+0x0)&1u)==0)continue;
         const uint8_t typ=vm_read8(aot+0x1);
         if(typ!=0&&typ!=3)continue;                   // only type 0 (direct door) or type 3 (script door)
@@ -1093,14 +1108,23 @@ void hold_door_open_tick() {
             if(!is_door)continue;
         }
         in_door=true;
-        if(wait_clear)return;
+        if(wait_clear) {
+            if(retry_wait>0) {
+                if(--retry_wait>0)return;
+            } else {
+                return;
+            }
+        }
         // Pulse Action off for 1 frame so the next frame's native edge triggers bhCheckAot cleanly.
+        // If the character was at the very edge of the trigger and the door did not open (busy stays false),
+        // retry_wait allows a clean retry after ~200 ms without ever re-triggering entry doors or double-loading.
         g_hold_door_release_frames.store(1,std::memory_order_relaxed);
         wait_clear=true;
         pulse_guard=2;
+        retry_wait=6;
         return;
     }
-    if(!in_door)wait_clear=false;
+    if(!in_door){wait_clear=false;retry_wait=0;}
 }
 void TEST_FRAME(ppu_context* ctx) {
     cv_title_return_frame(ctx);   // the return to the title after the box's "Yes" (cv_title_return.cpp): before anything else of this frame

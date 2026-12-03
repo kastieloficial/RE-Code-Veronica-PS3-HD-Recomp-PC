@@ -5838,6 +5838,16 @@ static int fp_build_pso(FpJob* j)
             fprintf(stderr, "%c", 10);
             const char* t = strstr(hlsl + k_pre, "/* TODO");
             if (t) { const char* e = strchr(t, 10); fprintf(stderr, "[FP]   %.*s%c", e ? (int)(e - t) : 120, t, 10); }
+            if (_w <= 4 && getenv("CV_DEEP_DIAG")) {
+                char pn[64];
+                snprintf(pn, sizeof pn, "fpunhandled_%d_%08X.hlsl", _w - 1, uhash);
+                FILE* f = fopen(pn, "w");
+                if (f) { fprintf(f, "/* fp=0x%08X bytes=%u instrs=%d race=%s */\n%s",
+                                 fp_addr, j->ucode_bytes, n, race, hlsl + k_pre); fclose(f); }
+                snprintf(pn, sizeof pn, "fpunhandled_%d_%08X.bin", _w - 1, uhash);
+                FILE* bf = fopen(pn, "wb");
+                if (bf) { fwrite(uc, 1, j->ucode_bytes, bf); fclose(bf); }
+            }
         }
         if (!getenv("FP_KEEP_UNHANDLED")) return FPB_SKIP;
     }

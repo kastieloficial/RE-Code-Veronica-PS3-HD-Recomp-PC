@@ -243,6 +243,26 @@ static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
                           spu->image_id, (uint32_t)spu->pc & SPU_LS_MASK, cmd,
                           lsa, (uint32_t)ea, size);
               if (_n <= 2) { extern void spu_job_describe(const void* ctx); spu_job_describe(spu); }
+              if (_n <= 4 && getenv("CV_DEEP_DIAG")) {
+                  /* Walk SPU ABI backchain (next_sp at [sp+0], saved LR at [next_sp+16]) and save LS snapshot. */
+                  uint32_t sp = spu->gpr[1]._u32[0] & 0x3FFF0u;
+                  fprintf(stderr, "[mfc-diag] SPU stack chain (sp=0x%05X):", sp);
+                  for (int d = 0; d < 8 && sp && sp + 32 <= SPU_LS_SIZE; d++) {
+                      const uint8_t* p = spu->ls + sp;
+                      uint32_t next_sp = ((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|p[3];
+                      if (!next_sp || (next_sp & 0xFu) || next_sp <= sp || next_sp + 20 > SPU_LS_SIZE) break;
+                      const uint8_t* np = spu->ls + next_sp + 16;
+                      uint32_t lr = ((uint32_t)np[0]<<24)|((uint32_t)np[1]<<16)|((uint32_t)np[2]<<8)|np[3];
+                      fprintf(stderr, " -> sp=0x%05X lr=0x%05X", next_sp, lr & SPU_LS_MASK);
+                      sp = next_sp;
+                  }
+                  fprintf(stderr, "\n");
+                  char fn[64];
+                  snprintf(fn, sizeof fn, "spu_mfc_bad_%d_img%d.ls", _n - 1, spu->image_id);
+                  FILE* df = fopen(fn, "wb");
+                  if (df) { fwrite(spu->ls, 1, SPU_LS_SIZE, df); fclose(df);
+                            fprintf(stderr, "[mfc-diag] saved 256 KB Local Store to %s\n", fn); }
+              }
               return 0;
           } } }
     /* SPU_DMACHK=1: report transfers that break the MFC rules the guest's own
