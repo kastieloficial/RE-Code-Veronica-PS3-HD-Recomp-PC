@@ -33,8 +33,8 @@ void reset(){held.reset();steer=false;}
 std::wstring ini(){wchar_t path[32768];GetModuleFileNameW(nullptr,path,32768);return (std::filesystem::path(path).parent_path()/L"cv_launcher.ini").wstring();}
 // Optional responsive inventory navigation (opt-in, off by default):
 // 0-frame tap latency (immediate cooldown clear on release or direction switch),
-// 9-frame initial hold (~300 ms) so quick/firm taps never double-step, and a
-// steady 3-frame repeat (~100 ms) when deliberately holding (e.g. item box).
+// native 11-frame initial hold (~367 ms) so firm taps never double-step, and a
+// fast repeat while deliberately holding (e.g. scrolling the item box).
 void fast_inventory_tick(uint32_t pad){
  static uint32_t prev_dir=0;
  if(!cv_options::enabled("CV_FAST_INVENTORY"))return;
@@ -59,11 +59,8 @@ void fast_inventory_tick(uint32_t pad){
  }
  const uint8_t init=vm_read8(CV_SCENE_INVENTORY+0x98);
  const uint8_t rep=vm_read8(CV_SCENE_INVENTORY+0x99);
- if(init>=9&&init<11){
-  vm_write8(CV_SCENE_INVENTORY+0x98,11);
-  vm_write8(CV_SCENE_INVENTORY+0x99,3);
- }else if(init>=11&&rep>=2&&rep<3){
-  vm_write8(CV_SCENE_INVENTORY+0x99,3);   // steady 3-frame repeat while deliberately holding
+ if(init>=11&&rep>=2&&rep<3){
+  vm_write8(CV_SCENE_INVENTORY+0x99,3);   // fast repeat while deliberately holding
  }
  prev_dir=dir;
 }

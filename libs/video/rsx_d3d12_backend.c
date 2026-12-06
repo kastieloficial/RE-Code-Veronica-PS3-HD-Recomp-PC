@@ -2007,7 +2007,22 @@ static void frame_pace_wait(UINT interval)
     double p = 1.0 / target;
     if (vs && refresh > 1.0) {
         const double n = floor(refresh / target + 0.5);
-        if (n >= 1.0 && fabs(refresh / (n * target) - 1.0) < 0.02) p = n / refresh;
+        if (n >= 1.0 && fabs(refresh / (n * target) - 1.0) < 0.02) {
+            /* When VSync is already 1:1 with the target (e.g. 60 FPS on a 60 Hz
+             * display), Present(1) paces every vblank on its own. Sleeping here
+             * right before Present(1) risks missing the vblank by <1 ms and
+             * stalling an extra 16.7 ms, which backs up the FIFO drain and lets
+             * the PPU overwrite VRAM fragment-shader slots mid-frame. */
+            if (n < 1.5) {
+                if (last_on != 2) {
+                    fprintf(stderr, "[PACE] VSync 1:1 with %.2f Hz display (target %.0f Hz); deferring pacing to VSync%c",
+                            refresh, target, 10);
+                    last_on = 2; last_target = target; last_period = 1.0 / refresh; next = 0.0;
+                }
+                return;
+            }
+            p = n / refresh;
+        }
     }
     if (last_on != 1 || target != last_target || fabs(p - last_period) > 0.00005) {
         if (!timer) {
@@ -4432,6 +4447,45 @@ static void fp_snapshot(D3D12DrawRecord* dr)
         for (u32 i = 0; i < 16; i++) {
             if (s_fp_bad_addr[i] == dr->fp_addr && s_fp_bad_epoch[i] == g_gcm_drain_epoch)
                 return;
+        }
+    }
+    /* Detect VRAM race overwrite (e.g. ARGB black clear 0xFF000000 repeated at
+     * the start of a recycled fragment-program slot): 0xFF000000 decodes as NOP
+     * until a stray float sets the END bit, causing repeated decompile+skip
+     * stalls (17 FPS) and missing geometry. Reuse the last valid snapshot for
+     * this address if we have one, otherwise cache-reject for this drain epoch. */
+    {
+        static const u8 k_ff00_16[16] = {
+            0xFF,0x00,0x00,0x00, 0xFF,0x00,0x00,0x00,
+            0xFF,0x00,0x00,0x00, 0xFF,0x00,0x00,0x00
+        };
+        if (!memcmp(src, k_ff00_16, 16)) {
+            static int s_race_log = 0;
+            if (!fp_nosnap && s_fp_nsnap) {
+                for (u32 i = 0; i < s_fp_nsnap; i++) {
+                    if (s_fp_snaps[i].addr == dr->fp_addr) {
+                        if (s_race_log < 8) {
+                            s_race_log++;
+                            fprintf(stderr, "[FP] VRAM race 0xFF000000 on fp=0x%08X (reused valid snapshot)%c",
+                                    dr->fp_addr, 10);
+                        }
+                        dr->fp_bytes = s_fp_snaps[i].len;
+                        dr->fp_snap  = s_fp_snaps[i].snap;
+                        return;
+                    }
+                }
+            }
+            if (s_race_log < 8) {
+                s_race_log++;
+                fprintf(stderr, "[FP] VRAM race 0xFF000000 on fp=0x%08X (rejected for epoch)%c",
+                        dr->fp_addr, 10);
+            }
+            if (fp_epoch) {
+                s_fp_bad_addr[s_fp_bad_next] = dr->fp_addr;
+                s_fp_bad_epoch[s_fp_bad_next] = g_gcm_drain_epoch;
+                s_fp_bad_next = (s_fp_bad_next + 1u) & 15u;
+            }
+            return;
         }
     }
     u32 constants = 0;
