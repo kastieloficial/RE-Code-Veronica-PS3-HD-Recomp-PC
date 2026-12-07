@@ -39,6 +39,8 @@ inline constexpr uint32_t CV_SCENE_HD_UPDATE=0x0022AA28;
 #define CV_SCENE_OG_PSN_DIALOG cv_original_0020F264
 #define CV_SCENE_FN_PANE_READY func_001EE7EC
 #define CV_SCENE_FN_PSN_CLEANUP func_00269A90
+inline constexpr uint32_t CV_TERMINAL_MAIN_ADDR=0x0019BD08;
+#define CV_TERMINAL_MAIN_FN func_0019BD08
 #elif defined(CV_REGION_US)
 inline constexpr uint32_t CV_SCENE_SYSTEM=0x00A79BD0;
 inline constexpr uint32_t CV_SCENE_CONFIG=0x00A79BD4;
@@ -76,6 +78,8 @@ inline constexpr uint32_t CV_SCENE_HD_UPDATE=0x0022A138;
 #define CV_SCENE_OG_PSN_DIALOG cv_original_0020E974
 #define CV_SCENE_FN_PANE_READY func_001EE4DC
 #define CV_SCENE_FN_PSN_CLEANUP func_002691A0
+inline constexpr uint32_t CV_TERMINAL_MAIN_ADDR=0x0019BC60;
+#define CV_TERMINAL_MAIN_FN func_0019BC60
 #else
 inline constexpr uint32_t CV_SCENE_SYSTEM=0x00A89BD0;
 inline constexpr uint32_t CV_SCENE_CONFIG=0x00A89BD4;
@@ -113,4 +117,6 @@ inline constexpr uint32_t CV_SCENE_HD_UPDATE=0x0022C108;
 #define CV_SCENE_OG_PSN_DIALOG cv_original_00210914
 #define CV_SCENE_FN_PANE_READY func_001F047C
 #define CV_SCENE_FN_PSN_CLEANUP func_0026B170
+inline constexpr uint32_t CV_TERMINAL_MAIN_ADDR=0x0019D6B8;
+#define CV_TERMINAL_MAIN_FN func_0019D6B8
 #endif

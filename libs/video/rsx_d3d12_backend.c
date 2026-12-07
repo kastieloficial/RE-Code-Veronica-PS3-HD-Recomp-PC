@@ -1995,6 +1995,11 @@ static void frame_pace_wait(UINT interval)
     }
     const int vs = interval ? 1 : 0;
     if (vs != last_vs) { fprintf(stderr, "[VSYNC] %s%c", vs ? "on" : "off", 10); last_vs = vs; next = 0.0; }
+    /* Precise frame pacing is retired: its CPU wait before Present(1) could miss
+     * a vblank and show frames for 1 or 2 refreshes unevenly ("60 that feels
+     * like 40"). VSync alone paces the presents; the code below is kept unused. */
+    (void)env_hz; (void)env_on;
+    if (vs >= 0) return;
     const LONG live = s_pace_hz_live;
     double target = (live >= 0) ? (double)live : (env_on ? env_hz : 0.0);
     if (s_fg_chain) target = 0.0;
@@ -2055,6 +2060,83 @@ static UINT present_interval(void)
     const LONG live = s_vsync_live;
     return (live >= 0 ? live : s_vsync) ? 1u : 0u;
 }
+
+/* Display-locked guest vblank. With VSync on, the frame clock (main.cpp)
+ * ticks the guest's vblank off the monitor's real vblank instead of its own
+ * 60 Hz timer. Two free-running clocks at the same rate but a random phase let
+ * a frame finish right at the monitor's refresh, so 1-2 ms of jitter showed it
+ * one refresh late (a repeat, then a skip). Locked, each guest frame starts
+ * just after a real refresh and has the whole period. A thread waits on the
+ * window's output (IDXGIOutput::WaitForVBlank), counts refreshes and measures
+ * their rate; the lock applies only when that rate is within 2% of 60, 120,
+ * 180 or 240 Hz, otherwise the timer stays. CV_VBLANK_LOCK=0 disables it. */
+static volatile LONG s_vbl_count = 0;      /* real refreshes seen */
+static volatile LONG s_vbl_div = 0;        /* refreshes per guest vblank, 0 = no lock */
+static volatile LONG s_vbl_hz_x100 = 0;    /* measured refresh rate * 100 */
+static DWORD WINAPI vblank_watch_thread(LPVOID unused)
+{
+    (void)unused;
+    IDXGIOutput* out = NULL;
+    double last = 0.0, sum = 0.0, out_t = -100.0;
+    int n = 0, fails = 0;
+    for (;;) {
+        const double now0 = perf_now();
+        if (!out || now0 - out_t > 2.0) {   /* the window may move to another monitor */
+            if (out) { out->lpVtbl->Release(out); out = NULL; }
+            if (s_d3d.swap_chain) s_d3d.swap_chain->lpVtbl->GetContainingOutput(s_d3d.swap_chain, &out);
+            out_t = now0;
+            if (!out) { InterlockedExchange(&s_vbl_div, 0); Sleep(250); continue; }
+        }
+        if (FAILED(out->lpVtbl->WaitForVBlank(out))) {
+            out->lpVtbl->Release(out); out = NULL; last = 0.0; n = 0; sum = 0.0;
+            InterlockedExchange(&s_vbl_div, 0);
+            Sleep(++fails > 10 ? 500 : 50);
+            continue;
+        }
+        fails = 0;
+        const double t = perf_now();
+        if (last > 0.0) {
+            const double d = t - last;
+            if (d > 0.002 && d < 0.05) { sum += d; n++; }
+            else { sum = 0.0; n = 0; }   /* a missed or doubled wait: measure again */
+        }
+        last = t;
+        InterlockedIncrement(&s_vbl_count);
+        if (n >= 60) {
+            const double hz = n / sum;
+            const int k = (int)(hz / 60.0 + 0.5);
+            const int ok = k >= 1 && k <= 4 && fabs(hz - 60.0 * k) <= 0.02 * 60.0 * k;
+            InterlockedExchange(&s_vbl_hz_x100, (LONG)(hz * 100.0 + 0.5));
+            InterlockedExchange(&s_vbl_div, ok ? k : 0);
+            sum = 0.0; n = 0;
+        }
+    }
+}
+/* Called by the frame clock every loop. Returns 0 when the guest vblank
+ * should run on its own timer; otherwise how many real refreshes make one
+ * guest vblank, with *count the refreshes seen so far. */
+int rsx_d3d12_vblank_lock(unsigned* count)
+{
+    static int env = -1, started = 0, last_div = -1;
+    if (env < 0) { const char* e = getenv("CV_VBLANK_LOCK"); env = !(e && e[0] == '0'); }
+    if (!env || !s_d3d.swap_chain) return 0;
+    const int want = present_interval() ? 1 : 0;   /* VSync on, no frame generation */
+    if (want && !started) {
+        started = 1;
+        HANDLE h = CreateThread(NULL, 0, vblank_watch_thread, NULL, 0, NULL);
+        if (h) { SetThreadPriority(h, THREAD_PRIORITY_HIGHEST); CloseHandle(h); }
+    }
+    const int div = want ? (int)s_vbl_div : 0;
+    if (div != last_div) {
+        if (div) fprintf(stderr, "[VBLANK-LOCK] on: guest vblank every %d display refresh(es) (%.2f Hz)%c",
+                         div, s_vbl_hz_x100 / 100.0, 10);
+        else if (last_div > 0) fprintf(stderr, "[VBLANK-LOCK] off: guest vblank on its own timer%c", 10);
+        last_div = div;
+    }
+    if (count) *count = (unsigned)s_vbl_count;
+    return div;
+}
+int rsx_d3d12_vblank_hz_x100(void) { return (int)s_vbl_hz_x100; }
 
 void rsx_d3d12_set_window_mode(int mode)
 {
@@ -14166,8 +14248,19 @@ skip_dump_consider: ;
         { extern void ps3_ft(char); ps3_ft('R');
           const UINT _iv = present_interval();
           frame_pace_wait(_iv);
-          HRESULT _ph = _iv
+          /* VSync ON presents with SyncInterval 0 and no tearing flag: on the
+           * flip-discard chain the frame still waits for the next vblank (no
+           * tearing), a newer frame replaces a queued one, and Present does not
+           * block. Present(1) blocked this thread up to a refresh, and this is
+           * also the thread that drains the FIFO the guest fences on, so the
+           * guest stalled and a 60 Hz monitor locked at 30 fps (uneven on
+           * 120 Hz). VSYNC_INTERVAL=n still forces the blocking Present(n). */
+          static int _vs_force = -1;
+          if (_vs_force < 0) { const char* e = getenv("VSYNC_INTERVAL"); _vs_force = (e && atoi(e) > 0) ? 1 : 0; }
+          HRESULT _ph = (_iv && _vs_force)
               ? s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, _iv, 0)
+              : _iv
+              ? s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, 0, 0)
               : s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, 0,
                                                  s_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
           if (_ph == DXGI_ERROR_DEVICE_REMOVED || _ph == DXGI_ERROR_DEVICE_RESET) dred_report("Present");
@@ -14212,6 +14305,50 @@ skip_dump_consider: ;
       if (on < 0) { const char* e = getenv("CV_STATS"); on = e && e[0] == '1'; }
       if (on && s_rb.present) {
           const double now = perf_now(), dt = last > 0.0 ? now - last : 0.0; last = now;
+          /* Fluidity log (CV_STATS=1): a new file per game start in logs-fluidez\,
+           * named by date and time, with the monitor's refresh, VSync and the
+           * frame mode in its header, then every 5 s how long the frames took
+           * (a histogram of present intervals: steady 60 FPS is all 14-19 ms).
+           * Also notes every VSync switch made while playing. */
+          { static FILE* fl = NULL; static int fl_tried = 0; static unsigned h[7]; static double fl_t0 = 0.0, fl_worst = 0.0;
+            static unsigned fl_n = 0, alt = 0; static double prev_dt = 0.0; static UINT fl_iv = 99;
+            if (!fl_tried) {
+                fl_tried = 1; CreateDirectoryA("logs-fluidez", NULL);
+                SYSTEMTIME st; GetLocalTime(&st); char name[96];
+                snprintf(name, sizeof name, "logs-fluidez/fluidez-%04d-%02d-%02d_%02d-%02d-%02d.txt",
+                         st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+                fl = fopen(name, "w");
+                if (fl) {
+                    char exe[MAX_PATH] = ""; GetModuleFileNameA(NULL, exe, MAX_PATH);
+                    const char* base = strrchr(exe, 92);   /* the last backslash */
+                    fprintf(fl, "=== %04d-%02d-%02d %02d:%02d:%02d | %s\n", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, base ? base + 1 : exe);
+                    fprintf(fl, "monitor %.2f Hz | VSync %s | FPS mode %s | smooth animation %s | frame generation %s\n",
+                            pace_refresh_hz(), present_interval() ? "ON" : "OFF",
+                            getenv("CV_FPS_TEST_60") && getenv("CV_FPS_TEST_60")[0] == '1' ? "60" : "30",
+                            getenv("CV_SMOOTH_ANIMATION") && getenv("CV_SMOOTH_ANIMATION")[0] == '1' ? "on" : "off",
+                            s_fg_chain ? "ON" : "off");
+                    fprintf(fl, "every 5 s: fps | worst ms | frames by interval: <10 | 10-14 | 14-19 | 19-24 | 24-35 | 35-100 | >100 ms | long-short swaps\n");
+                    fflush(fl);
+                }
+            }
+            if (fl && dt > 0.0) {
+                const UINT iv = present_interval();
+                if (iv != fl_iv) { if (fl_iv != 99) fprintf(fl, "--- VSync switched %s\n", iv ? "ON" : "OFF"); fl_iv = iv; }
+                const double ms = dt * 1000.0;
+                h[ms < 10 ? 0 : ms < 14 ? 1 : ms < 19 ? 2 : ms < 24 ? 3 : ms < 35 ? 4 : ms < 100 ? 5 : 6]++;
+                /* a long frame right after a short one (or the reverse): the uneven cadence that reads as ~40 FPS */
+                if (prev_dt > 0.0 && ((ms >= 22.0 && prev_dt * 1000.0 <= 12.0) || (ms <= 12.0 && prev_dt * 1000.0 >= 22.0))) alt++;
+                prev_dt = dt;
+                if (fl_t0 == 0.0) fl_t0 = now;
+                fl_n++; if (ms > fl_worst) fl_worst = ms;
+                if (now - fl_t0 >= 5.0) {
+                    fprintf(fl, "fps %5.1f | worst %7.1f | %4u %4u %4u %4u %4u %4u %4u | swaps %u | lock %s %.2f Hz\n",
+                            fl_n / (now - fl_t0), fl_worst, h[0], h[1], h[2], h[3], h[4], h[5], h[6], alt,
+                            s_vbl_div && present_interval() ? "ON" : "off", s_vbl_hz_x100 / 100.0);
+                    fflush(fl);
+                    memset(h, 0, sizeof h); fl_n = 0; alt = 0; fl_worst = 0.0; fl_t0 = now;
+                }
+            } }
           if (t0 == 0.0) t0 = now;
           n++; if (dt > worst) worst = dt; if (dt >= 0.020) slow++;
           if (now - t0 >= 5.0) {

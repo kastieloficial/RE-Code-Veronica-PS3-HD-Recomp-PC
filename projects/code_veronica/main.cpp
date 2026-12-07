@@ -37,8 +37,9 @@
 #include "cv_combat_hud.h"
 #include "cv_manual_reload.h"
 #include "cv_quick_select.h"
+#include "cv_terminal_keyboard.h"
 #include "../../libs/input/pad_gameplay_filters.h"
-static int cv_gameplay_filter_key(int key){return cv_manual_reload_key_consumed(key)||cv_quick::key_consumed(key);}
+static int cv_gameplay_filter_key(int key){return cv_manual_reload_key_consumed(key)||cv_quick::key_consumed(key)||cv_terminal_keyboard::key_consumed(key);}
 static unsigned cv_gameplay_filter_buttons(unsigned buttons){return cv_quick::filter_buttons(cv_manual_reload_filter_buttons(buttons));}
 static int cv_gameplay_filter_stick(){return cv_quick::consumes_stick();}
 
@@ -164,6 +165,7 @@ unsigned cellGcm_flip_request_count(void);
 extern "C" int  rsx_d3d12_backend_init(uint32_t w, uint32_t h, const char* title);
 extern "C" void rsx_d3d12_backend_present(void);
 extern "C" int  rsx_d3d12_backend_pump_messages(void);
+extern "C" int  rsx_d3d12_vblank_lock(unsigned* count);
 #  define rsx_backend_init    rsx_d3d12_backend_init
 #  define rsx_backend_present rsx_d3d12_backend_present
 #  define rsx_backend_pump    rsx_d3d12_backend_pump_messages
@@ -282,6 +284,9 @@ static DWORD WINAPI frame_clock(LPVOID)
     double vblank_us = 1000000.0 / 60.0;
     { const char* e = getenv("VBLANK_HZ"); if (e && atof(e) > 1.0) vblank_us = 1000000.0 / atof(e); }
     double next_tick = (double)now_us();
+#ifdef _WIN32
+    unsigned vbl_last = 0; bool vbl_locked = false;   /* display-locked vblank, see the loop */
+#endif
     const bool wake_fifo=rsx_fifo_idle_enabled(getenv("CV_FPS_TEST_60"),cv_options::enabled("CV_SMOOTH_ANIMATION")?"1":getenv("CV_RENDER_INTERPOLATION"),getenv("CV_FIFO_WAKE"))!=0;
     const char* idle_probe=getenv("CV_PRODUCER_PROFILE");
     const bool profile_idle=idle_probe&&!strcmp(idle_probe,"1");
@@ -373,7 +378,28 @@ static DWORD WINAPI frame_clock(LPVOID)
         if (paused) next_tick = now;
 
         int fired = 0;
-        while (!paused && now >= next_tick && fired < 240) {
+        /* VSync on: the guest vblank follows the monitor's real refresh
+         * (rsx_d3d12_vblank_lock), one guest vblank per `vdiv` refreshes, so
+         * each frame starts right after a refresh instead of at a random phase
+         * of an independent 60 Hz timer. Otherwise the timer below. */
+#ifdef _WIN32
+        unsigned vbl_now = 0;
+        const int vdiv = rsx_ok ? rsx_d3d12_vblank_lock(&vbl_now) : 0;
+        if (vdiv && !vbl_locked) vbl_last = vbl_now;
+        vbl_locked = vdiv != 0;
+        int due = 0;
+        if (vdiv) {
+            if (paused) vbl_last = vbl_now;
+            const unsigned seen = vbl_now - vbl_last;
+            due = (int)(seen / (unsigned)vdiv);
+            vbl_last += (unsigned)due * (unsigned)vdiv;
+            if (due > 8) due = 8;            /* fell behind: resync */
+            next_tick = now;                 /* the timer resumes from now if the lock ends */
+        }
+#else
+        const int vdiv = 0, due = 0;
+#endif
+        while (!paused && (vdiv ? fired < due : (now >= next_tick && fired < 240))) {
             ps3_tl_begin(11);
             cellGcmTickVBlank();
             cellGcmTickFlip();
@@ -394,7 +420,7 @@ static DWORD WINAPI frame_clock(LPVOID)
             next_tick += vblank_us;      /* 60 Hz */
             fired++;
         }
-        if (fired >= 240) next_tick = now;   /* fell too far behind -- resync */
+        if (!vdiv && fired >= 240) next_tick = now;   /* fell too far behind -- resync */
 
         /* Drain at the outer cadence too, not only on the 16 ms tick: titles
          * fence every render pass on a label the drain writes, and one wave of
@@ -735,6 +761,7 @@ int main(int argc, char** argv)
     ppu_recomp_register();   /* lifted function table -> address map */
 #ifdef _WIN32
     cv_fps_register_game_update();
+    cv_terminal_keyboard::register_hook();
 #endif
     ps3_load_prx_modules();  /* this game's lifted system PRX, if it has any */
     ppu_hle_init();          /* firmware import NID -> HLE handlers */

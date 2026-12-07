@@ -3451,7 +3451,7 @@ static const wchar_t* const k_original_language_text[LANG_COUNT][4] = {
 
 // Order matches Lang and Enhancement.
 inline const wchar_t* enhancement_text(int language,int option,bool description) {
-    static const wchar_t* const texts[LANG_COUNT][10][2]={
+    static const wchar_t* const texts[LANG_COUNT][11][2]={
         {
             {L"Animações suaves a 60 FPS",L"Câmeras, personagens, objetos e cenas. Selecione também 60 FPS."},
             {L"Confirmação aprimorada",L"Preserva toques curtos e permite confirmar textos enquanto corre e na tela inicial. Reinicie o jogo."},
@@ -3463,6 +3463,7 @@ inline const wchar_t* enhancement_text(int language,int option,bool description)
             {L"Inventário mais rápido",L"Reduz o atraso do direcional no inventário, baú de itens, mapa e arquivos, deixando a troca de slots mais rápida e responsiva. Reinicie o jogo."},
             {L"Abrir portas segurando o botão de Ação (RE3 Clássico)",L"Mantenha o botão de Ação pressionado para abrir portas normais ao encostar nelas, como no RE3 Clássico. Não afeta itens nem cutscenes. Reinicie o jogo."},
             {L"Travar bordas laterais do inventário",L"Impede o cursor de pular para a fileira de cima ou de baixo ao apertar Esquerda/Direita nas bordas da grade (estilo mais próximo do RE3 Clássico). Reinicie o jogo."},
+            {L"Digitar senhas pelo teclado do PC",L"Permite digitar diretamente no teclado (A–Z, 0–9, Backspace, Enter) nos computadores do jogo (NTC0394, 1971, VERONICA). Controle permanece igual. Reinicie o jogo."},
         },
         {
             {L"Smooth 60 FPS animation",L"Cameras, actors, objects and cutscenes. Also select 60 FPS."},
@@ -3475,6 +3476,7 @@ inline const wchar_t* enhancement_text(int language,int option,bool description)
             {L"Faster inventory",L"Reduces directional input delay in the inventory, item box, map, and files for faster, more responsive slot navigation. Restart the game."},
             {L"Hold the Action button to open doors (RE3 Classic)",L"Hold the Action button to open normal doors on contact, like in RE3 Classic. Does not affect items or cutscenes. Restart the game."},
             {L"Stop cursor at inventory side edges",L"Prevents Left/Right from wrapping to the row above or below at the edges of the item grid (closer to classic RE3). Restart the game."},
+            {L"Type computer passwords with PC keyboard",L"Type directly on your PC keyboard (A–Z, 0–9, Backspace, Enter) on in-game computer terminals (NTC0394, 1971, VERONICA). Gamepad stays unchanged. Restart the game."},
         },
         {
             {L"Animaciones fluidas a 60 FPS",L"Cámaras, personajes, objetos y escenas. Selecciona también 60 FPS."},
@@ -3487,6 +3489,7 @@ inline const wchar_t* enhancement_text(int language,int option,bool description)
             {L"Inventario más rápido",L"Reduce el retraso direccional en el inventario, baúl de objetos, mapa y archivos, haciendo más ágil el cambio de espacios. Reinicia el juego."},
             {L"Abrir puertas manteniendo el botón de Acción (RE3 Clásico)",L"Mantén pulsado el botón de Acción para abrir puertas normales al acercarte, como en RE3 Clásico. No afecta objetos ni escenas. Reinicia el juego."},
             {L"Detener el cursor en los bordes laterales del inventario",L"Impide que Izquierda/Derecha salten a la fila superior o inferior en los bordes de la cuadrícula (más parecido al RE3 Clásico). Reinicia el juego."},
+            {L"Escribir contraseñas con el teclado del PC",L"Permite escribir directamente con el teclado (A–Z, 0–9, Retroceso, Enter) en los ordenadores del juego (NTC0394, 1971, VERONICA). El mando no cambia. Reinicia el juego."},
         },
         {
             {L"滑らかな60 FPSアニメーション",L"カメラ、キャラクター、オブジェクト、イベントシーン。フレーム上限も60 FPSに設定してください。"},
@@ -3499,6 +3502,7 @@ inline const wchar_t* enhancement_text(int language,int option,bool description)
             {L"インベントリ操作の高速化",L"インベントリ、アイテムボックス、マップ、ファイルでの方向入力の遅延を抑え、スロット移動をより素早く快適にします。ゲームの再起動が必要です。"},
             {L"アクションボタン長押しでドアを開ける（初代RE3風）",L"アクションボタンを押し続けるだけで通常のドアを自動で開けます（初代RE3風）。アイテムやイベントには影響しません。ゲームの再起動が必要です。"},
             {L"インベントリの左右端でカーソルを止める",L"アイテム欄の左右端で左右を押しても上下の行へ折り返さないようにします（初代RE3に近い操作）。ゲームの再起動が必要です。"},
+            {L"PCキーボードでパスワードを直接入力",L"ゲーム内端末（NTC0394、1971、VERONICA）でPCキーボードから直接入力できます（A–Z、0–9、Backspace、Enter）。コントローラーはそのまま。ゲームの再起動が必要です。"},
         },
         {
             {L"Animations fluides à 60 FPS",L"Caméras, personnages, objets et cinématiques. Sélectionnez aussi 60 FPS."},
@@ -3511,6 +3515,7 @@ inline const wchar_t* enhancement_text(int language,int option,bool description)
             {L"Inventaire plus rapide",L"Réduit le délai directionnel dans l’inventaire, le coffre, la carte et les documents pour une navigation plus réactive. Redémarrez le jeu."},
             {L"Ouvrir les portes en maintenant le bouton Action (RE3 Classique)",L"Maintenez le bouton Action pour ouvrir automatiquement les portes normales au contact, comme dans RE3 Classique. N’affecte pas les objets ni les cinématiques. Redémarrez le jeu."},
             {L"Bloquer le curseur sur les bords latéraux de l’inventaire",L"Empêche Gauche/Droite de passer à la ligne au-dessus ou en dessous aux bords de la grille (plus proche de RE3 Classique). Redémarrez le jeu."},
+            {L"Saisir les mots de passe au clavier PC",L"Tapez directement au clavier (A–Z, 0–9, Retour, Entrée) sur les ordinateurs du jeu (NTC0394, 1971, VERONICA). La manette ne change pas. Redémarrez le jeu."},
         },
         {
             {L"Flüssige 60-FPS-Animationen",L"Kamera, Figuren, Objekte und Zwischensequenzen. Zusätzlich 60 FPS auswählen."},
@@ -3523,6 +3528,7 @@ inline const wchar_t* enhancement_text(int language,int option,bool description)
             {L"Schnelleres Inventar",L"Verringert die Eingabeverzögerung in Inventar, Objektbox, Karte und Akten für schnellere, direktere Slot-Navigation. Spielneustart nötig."},
             {L"Türen durch Halten der Aktionstaste öffnen (RE3 Classic)",L"Halte die Aktionstaste gedrückt, um normale Türen bei Kontakt automatisch zu öffnen, wie in RE3 Classic. Betrifft keine Gegenstände oder Szenen. Spielneustart nötig."},
             {L"Cursor an seitlichen Inventarrändern stoppen",L"Verhindert, dass Links/Rechts an den Rändern des Inventars in die obere oder untere Zeile springen (näher an RE3 Classic). Spielneustart nötig."},
+            {L"Computer-Passwörter per PC-Tastatur eingeben",L"Tippe direkt auf der PC-Tastatur (A–Z, 0–9, Rücktaste, Enter) an Spiel-Terminals (NTC0394, 1971, VERONICA). Gamepad bleibt unverändert. Spielneustart nötig."},
         },
         {
             {L"Animazioni fluide a 60 FPS",L"Telecamere, personaggi, oggetti e filmati di gioco. Seleziona anche 60 FPS."},
@@ -3535,6 +3541,7 @@ inline const wchar_t* enhancement_text(int language,int option,bool description)
             {L"Inventario più veloce",L"Riduce il ritardo direzionale in inventario, baule, mappa e file, rendendo il cambio di slot più rapido e reattivo. Riavvia il gioco."},
             {L"Apri le porte tenendo premuto il tasto Azione (RE3 Classico)",L"Tieni premuto il tasto Azione per aprire automaticamente le porte normali al contatto, come in RE3 Classico. Non influisce su oggetti o filmati. Riavvia il gioco."},
             {L"Ferma il cursore ai bordi laterali dell’inventario",L"Impedisce a Sinistra/Destra di passare alla riga sopra o sotto ai bordi della griglia (più vicino a RE3 Classico). Riavvia il gioco."},
+            {L"Digita le password con la tastiera del PC",L"Scrivi direttamente dalla tastiera (A–Z, 0–9, Backspace, Invio) sui computer del gioco (NTC0394, 1971, VERONICA). Il controller resta invariato. Riavvia il gioco."},
         },
         {
             {L"Płynne animacje 60 FPS",L"Kamery, postacie, obiekty i przerywniki. Wybierz również 60 FPS."},
@@ -3547,6 +3554,7 @@ inline const wchar_t* enhancement_text(int language,int option,bool description)
             {L"Szybszy ekwipunek",L"Zmniejsza opóźnienie kierunkowe w ekwipunku, skrzyni, mapie i aktach, przyspieszając i usprawniając nawigację. Uruchom grę ponownie."},
             {L"Otwieraj drzwi przytrzymując przycisk Akcji (RE3 Classic)",L"Przytrzymaj przycisk Akcji, aby automatycznie otwierać zwykłe drzwi po podejściu, jak w RE3 Classic. Nie dotyczy przedmiotów ani przerywników. Uruchom grę ponownie."},
             {L"Zatrzymuj kursor na bocznych krawędziach ekwipunku",L"Zapobiega przechodzeniu Lewo/Prawo do sąsiedniego wiersza na krawędziach siatki (bliżej klasycznego RE3). Uruchom grę ponownie."},
+            {L"Wpisywanie haseł z klawiatury PC",L"Pozwala wpisywać hasła bezpośrednio z klawiatury (A–Z, 0–9, Backspace, Enter) w komputerach gry (NTC0394, 1971, VERONICA). Pad działa bez zmian. Uruchom grę ponownie."},
         },
         {
             {L"Akıcı 60 FPS animasyonlar",L"Kameralar, karakterler, nesneler ve ara sahneler. Ayrıca 60 FPS seçin."},
@@ -3559,6 +3567,7 @@ inline const wchar_t* enhancement_text(int language,int option,bool description)
             {L"Daha hızlı envanter",L"Envanter, eşya sandığı, harita ve dosyalardaki yön gecikmesini azaltarak slot geçişlerini daha hızlı ve akıcı yapar. Oyunu yeniden başlatın."},
             {L"Eylem tuşunu basılı tutarak kapı aç (Klasik RE3)",L"Klasik RE3’teki gibi normal kapıları dokununca otomatik açmak için Eylem tuşunu basılı tutun. Eşyaları ve ara sahneleri etkilemez. Oyunu yeniden başlatın."},
             {L"İmleci envanterin yan kenarlarında durdur",L"Izgaranın sol/sağ kenarlarında Sol/Sağ basıldığında üst veya alt satıra atlamayı engeller (Klasik RE3’e daha yakın). Oyunu yeniden başlatın."},
+            {L"Bilgisayar şifrelerini PC klavyesiyle yaz",L"Oyun içi bilgisayarlarda (NTC0394, 1971, VERONICA) doğrudan klavyeyle (A–Z, 0–9, Backspace, Enter) yazın. Oyun kolu aynı kalır. Oyunu yeniden başlatın."},
         },
         {
             {L"حركة سلسة بمعدل 60 FPS",L"الكاميرات والشخصيات والعناصر والمشاهد. اختر أيضًا حد 60 FPS."},
@@ -3571,6 +3580,7 @@ inline const wchar_t* enhancement_text(int language,int option,bool description)
             {L"مخزون أسرع",L"يقلّل تأخير الاتجاهات في المخزون وصندوق العناصر والخريطة والملفات لتنقل أسرع وأكثر استجابة. أعد تشغيل اللعبة."},
             {L"فتح الأبواب بالضغط المطوّل على زر الإجراء (RE3 الكلاسيكية)",L"اضغط مع الاستمرار على زر الإجراء لفتح الأبواب العادية تلقائيًا عند الاقتراب، مثل RE3 الكلاسيكية. لا يؤثر على العناصر أو المشاهد. أعد تشغيل اللعبة."},
             {L"إيقاف المؤشر عند الحواف الجانبية للمخزون",L"يمنع اليمين/اليسار من الانتقال إلى الصف الأعلى أو الأسفل عند حواف شبكة المخزون (أقرب إلى RE3 الكلاسيكية). أعد تشغيل اللعبة."},
+            {L"كتابة كلمات المرور بلوحة مفاتيح الكمبيوتر",L"اكتب مباشرة بلوحة المفاتيح (A–Z، 0–9، Backspace، Enter) في حواسيب اللعبة (NTC0394، 1971، VERONICA). تبقى يد التحكم كما هي. أعد تشغيل اللعبة."},
         },
         {
             {L"流畅的60 FPS动画",L"摄像机、角色、物件和即时演算过场。请同时将帧率上限设为60 FPS。"},
@@ -3583,6 +3593,7 @@ inline const wchar_t* enhancement_text(int language,int option,bool description)
             {L"更快的物品栏",L"减少物品栏、储物箱、地图和文件中的方向键延迟，让格子切换更加迅速灵敏。需要重启游戏。"},
             {L"按住动作键自动开门（经典版 RE3）",L"像经典版 RE3 一样，按住动作键靠近普通门即可自动开门。不影响拾取物品或过场剧情。需要重启游戏。"},
             {L"在物品栏左右边缘停止光标",L"在物品栏网格的左右边缘按左右键时不再跳到上一行或下一行（更接近经典版 RE3）。需要重启游戏。"},
+            {L"使用电脑键盘直接输入终端密码",L"在游戏内电脑终端（NTC0394、1971、VERONICA）直接使用键盘输入（A–Z、0–9、退格、回车）。手柄操作不变。需要重启游戏。"},
         },
         {
             {L"부드러운 60 FPS 애니메이션",L"카메라, 캐릭터, 사물 및 실시간 컷신. 프레임 제한도 60 FPS로 설정하세요."},
@@ -3595,6 +3606,7 @@ inline const wchar_t* enhancement_text(int language,int option,bool description)
             {L"더 빠른 인벤토리",L"인벤토리, 아이템 박스, 지도, 파일에서 방향 입력 지연을 줄여 슬롯 이동을 더 빠르고 쾌적하게 만듭니다. 게임을 재시작하세요."},
             {L"액션 버튼을 길게 눌러 문 열기 (클래식 RE3)",L"클래식 RE3처럼 액션 버튼을 누른 채 일반 문에 다가가면 자동으로 엽니다. 아이템이나 컷신에는 영향을 주지 않습니다. 게임을 재시작하세요."},
             {L"인벤토리 좌우 끝에서 커서 멈추기",L"인벤토리 격자의 좌우 끝에서 좌우를 눌러도 위아래 줄로 넘어가지 않게 합니다(클래식 RE3 스타일). 게임을 재시작하세요."},
+            {L"PC 키보드로 컴퓨터 비밀번호 직접 입력",L"게임 내 컴퓨터(NTC0394, 1971, VERONICA)에서 PC 키보드(A–Z, 0–9, Backspace, Enter)로 직접 입력합니다. 게임패드는 그대로 유지됩니다. 게임을 재시작하세요."},
         },
         {
             {L"Плавные анимации 60 FPS",L"Камеры, персонажи, объекты и игровые сцены. Также выберите 60 FPS."},
@@ -3607,6 +3619,7 @@ inline const wchar_t* enhancement_text(int language,int option,bool description)
             {L"Более быстрый инвентарь",L"Уменьшает задержку крестовины в инвентаре, сундуке, карте и файлах, делая навигацию быстрее и отзывчивее. Перезапустите игру."},
             {L"Открывать двери удержанием кнопки Действия (классическая RE3)",L"Удерживайте кнопку Действия, чтобы автоматически открывать обычные двери при касании, как в классической RE3. Не влияет на предметы и катсцены. Перезапустите игру."},
             {L"Останавливать курсор у боковых краёв инвентаря",L"Не даёт нажатиям Влево/Вправо перескакивать на соседнюю строку у краёв сетки (ближе к классической RE3). Перезапустите игру."},
+            {L"Ввод паролей терминалов с клавиатуры ПК",L"Позволяет вводить пароли на игровых компьютерах (NTC0394, 1971, VERONICA) прямо с клавиатуры (A–Z, 0–9, Backspace, Enter). Геймпад не меняется. Перезапустите игру."},
         },
     };
     if(language<0||language>=LANG_COUNT)language=LANG_EN;

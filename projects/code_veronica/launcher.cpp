@@ -339,7 +339,7 @@ struct Settings {
     int contrast = 100;   /* 50..180 percent */
     int saturation = 100; /* 0..200 percent */
     int sharpness = 0;    /* FSR 1 RCAS, 0..100 percent in steps of 10; 0 off */
-    bool enhancements[10] = {}; // opt-in; applied at the next game start
+    bool enhancements[11] = {}; // opt-in; applied at the next game start
     bool patch[8] = {};    /* k_patches on/off */
     int door_skip_mode = 0;/* 0 off, 1 classic, 2 fast, 3 supreme (mutually exclusive) */
     int layout = 2;        /* button icons: 0 PlayStation, 1 Xbox, 2 automatic, 3 keyboard, 4 Nintendo Switch */
@@ -400,7 +400,7 @@ std::wstring aa_name(int i) { return T(S_AA_OFF + i); }
 std::wstring pose_device_name(int i){return T(i?S_POSE_GPU:S_POSE_CPU);}
 bool frame_generation_allowed(){const char* d=getenv("CV_FPS_DIAGNOSTIC"),*p=getenv("CV_FSR_DIAGNOSTIC");return !(d&&!strcmp(d,"1"))||(p&&!strcmp(p,"1"));}
 /* Present-slot rate for the precise frame pacing option: 0 = off (option off, FPS comparison, or frame generation running). */
-static int frame_pace_target(const Settings& s){if(!s.frame_pace||opt30_comparison())return 0;if(s.fps==1&&s.frame_generation&&frame_generation_allowed())return 0;return s.fps==1?60:30;}
+static int frame_pace_target(const Settings&){return 0;}   /* precise frame pacing removed: VSync alone paces the presents */
 int pose_device_override(){const char* d=std::getenv("CV_FPS_DIAGNOSTIC"),*p=std::getenv("CV_POSE_COMPUTE");return d&&std::strcmp(d,"1")==0&&p?(std::strcmp(p,"1")==0?1:0):-1;}
 std::wstring fps_name(int i) { return T(i ? S_FPS_60_DIAG : S_FPS_ORIG); }
 std::wstring sharp_name(int i) { return i ? std::to_wstring(i * 10) + L"%" : T(S_AA_OFF); }
@@ -416,13 +416,13 @@ const PatchOpt k_patches[] = {
     { "cv_one_hit_kill", S_CHEAT_OHK_T, S_CHEAT_OHK_D, S_PATCH_LOGO_C },
 };
 const int NPATCHES = sizeof k_patches / sizeof k_patches[0];
-enum Enhancement { E_SMOOTH, E_INPUT, E_NOTICES, E_DOF, E_AMMO, E_HIDE, E_SKIP_TRANSITIONS, E_FAST_INVENTORY, E_HOLD_DOOR, E_INVENTORY_EDGES, E_COUNT };
+enum Enhancement { E_SMOOTH, E_INPUT, E_NOTICES, E_DOF, E_AMMO, E_HIDE, E_SKIP_TRANSITIONS, E_FAST_INVENTORY, E_HOLD_DOOR, E_INVENTORY_EDGES, E_TERMINAL_KEYBOARD, E_COUNT };
 static_assert(E_COUNT==sizeof(Settings::enhancements)/sizeof(bool),"one stored switch per enhancement");
 /* E_SKIP_TRANSITIONS: cv_test_tools.cpp elevator_skip (the area 7 elevator goes straight to the chosen floor) and
  * submarine_skip (the area 1 / area 4 voyage is not played; the character is inside, at the panel) and lift_skip
  * (the area 8 lift, up and down) and cave_lift_skip (the area 7 cave lift: its call and its ride). */
-const char* const enhancement_env[E_COUNT]={"CV_SMOOTH_ANIMATION","CV_INPUT_COMFORT","CV_SKIP_START_NOTICES","CV_DISABLE_DOF","CV_AMMO_READOUT","CV_HIDE_LAUNCHER","CV_SKIP_EVENTS","CV_FAST_INVENTORY","CV_HOLD_DOOR","CV_INVENTORY_EDGES"};
-const wchar_t* const enhancement_keys[E_COUNT]={L"smooth_animation",L"input_comfort",L"skip_start_notices",L"disable_dof",L"ammo_readout",L"hide_launcher",L"skip_transitions",L"fast_inventory",L"hold_door",L"inventory_edges"};
+const char* const enhancement_env[E_COUNT]={"CV_SMOOTH_ANIMATION","CV_INPUT_COMFORT","CV_SKIP_START_NOTICES","CV_DISABLE_DOF","CV_AMMO_READOUT","CV_HIDE_LAUNCHER","CV_SKIP_EVENTS","CV_FAST_INVENTORY","CV_HOLD_DOOR","CV_INVENTORY_EDGES","CV_TERMINAL_KEYBOARD"};
+const wchar_t* const enhancement_keys[E_COUNT]={L"smooth_animation",L"input_comfort",L"skip_start_notices",L"disable_dof",L"ammo_readout",L"hide_launcher",L"skip_transitions",L"fast_inventory",L"hold_door",L"inventory_edges",L"terminal_keyboard"};
 
 /* Infinite health and ammunition: shown on the Inventario page, beside the
  * item menu, rather than with the game patches. */
@@ -647,7 +647,7 @@ Settings load_settings()
     s.vsync=_wtoi(ini_get(L"tela",L"vsync",L"0").c_str())==1;
     if(s.vsync)s.frame_generation=0;   // the two never run together
     s.frame_pace=_wtoi(ini_get(L"tela",L"ritmo_quadros",L"0").c_str())==1;
-    if(s.frame_pace)s.frame_generation=0;   // pacing and frame generation never run together
+    s.frame_pace=0;   // the option was removed; an old ini value no longer turns frame generation off
     if(pose_device_override()>=0)s.pose_device=pose_device_override();
     if(opt30_comparison())s.fps=0;   // this process only; saved FPS choice is preserved
     // Forced anisotropy temporarily retired: never restore legacy 2x-16x preferences.
@@ -1434,7 +1434,7 @@ void section(Graphics& gr, const std::wstring& t, float x, float y, float w, con
 
 
 /* Release shown under the sidebar, beside the credit. Bump it per release. */
-const wchar_t* const k_launcher_version = L"v2.4.13";
+const wchar_t* const k_launcher_version = L"v2.4.14";
 extern "C" const wchar_t* cv_launcher_version(void) { return k_launcher_version; }   /* cv_discord.cpp */
 
 /* ---------------------------------------------------------------- updates
@@ -1925,10 +1925,10 @@ void draw_inicio(Graphics& gr,const Font& head,const Font& body,const Font&,cons
  if(!opt30_comparison()){const bool show_fg=(g.s.fps==1||pose_device_override()>=0);
   const bool fg_running=g.running&&g.s.fps==1&&g.s.frame_generation&&frame_generation_allowed();
   toggle(2,show_fg?2:1,T(S_VSYNC),!fg_running&&g.s.vsync,ID_GRAPHICS_VSYNC,!fg_running);
-  toggle(2,show_fg?3:2,T(S_FRAME_PACE),!fg_running&&g.s.frame_pace,ID_GRAPHICS_FRAME_PACE,!fg_running);}
+  /* "Ritmo de quadros preciso" was removed: its CPU wait before Present(1) could miss a vblank and judder (VSync alone paces). */}
  text(gr,cv_enhanced_text::get(g_lang,cv_enhanced_text::RestartApply),x,688,hint_font,C_DIM,StringAlignmentNear,w,24);
  text(gr,cv_dof_help(g_lang),x,718,hint_font,C_DIM,StringAlignmentNear,w,32);
- std::wstring note=T(g.s.fps?S_FPS_NOTE_60:S_FPS_NOTE_30);if(g.s.fps&&g.s.frame_generation&&frame_generation_allowed())note+=L"\n"+std::wstring(T(S_FPS_NOTE_FG));if(g.s.vsync&&!(g.s.fps&&g.s.frame_generation&&frame_generation_allowed()))note+=L"\n"+std::wstring(T(S_FPS_NOTE_VSYNC));if(g.s.frame_pace&&!opt30_comparison()&&!(g.s.fps&&g.s.frame_generation&&frame_generation_allowed()))note+=L"\n"+std::wstring(T(S_FPS_NOTE_PACE));
+ std::wstring note=T(g.s.fps?S_FPS_NOTE_60:S_FPS_NOTE_30);if(g.s.fps&&g.s.frame_generation&&frame_generation_allowed())note+=L"\n"+std::wstring(T(S_FPS_NOTE_FG));if(g.s.vsync&&!(g.s.fps&&g.s.frame_generation&&frame_generation_allowed()))note+=L"\n"+std::wstring(T(S_FPS_NOTE_VSYNC));
  StringFormat sf;sf.SetLineAlignment(StringAlignmentNear);if(g_lang==LANG_AR)sf.SetFormatFlags(StringFormatFlagsDirectionRightToLeft);SolidBrush ink(C_DIM);
  /* The note grows with VSync and frame pacing on: size it to its text so no paragraph is clipped and the page scrolls to it. */
  RectF note_size;gr.MeasureString(note.c_str(),-1,&hint_font,RectF(0,0,w,100000.f),&sf,&note_size);const float note_h=std::max(60.f,note_size.Height+4);
@@ -2495,6 +2495,10 @@ void draw_patches(Graphics& gr, const Font& head, const Font& body, const Font& 
     y += 70;
     patch_card(gr, x, y, w, 64, g.s.enhancements[E_INVENTORY_EDGES], !g.running, ID_ENHANCEMENT + E_INVENTORY_EDGES,
                enhancement_text(g_lang, E_INVENTORY_EDGES, false), enhancement_text(g_lang, E_INVENTORY_EDGES, true),
+               T(S_PATCH_LOGO_C), false, body, fsm);
+    y += 70;
+    patch_card(gr, x, y, w, 64, g.s.enhancements[E_TERMINAL_KEYBOARD], !g.running, ID_ENHANCEMENT + E_TERMINAL_KEYBOARD,
+               enhancement_text(g_lang, E_TERMINAL_KEYBOARD, false), enhancement_text(g_lang, E_TERMINAL_KEYBOARD, true),
                T(S_PATCH_LOGO_C), false, body, fsm);
     y += 74;
 
