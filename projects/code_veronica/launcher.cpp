@@ -1313,15 +1313,19 @@ void corner_ticks(Graphics& gr, float x0, float y0, float x1, float y1)
 void panel(Graphics& gr, RectF r, bool on = false, bool hot = false, Color accent = C_RED, int alpha = 230, bool ticks = true)
 {
     const float x0 = floorf(r.X + .5f), y0 = floorf(r.Y + .5f), x1 = floorf(r.X + r.Width + .5f), y1 = floorf(r.Y + r.Height + .5f);
-    /* wine -> graphite: rgba(90,20,30,.55) at the left edge, rgba(40,34,35,.62) from 45% of the width on */
-    const float k = std::min(1.2f, alpha / 230.f); const int up = hot ? 20 : 0;
-    const int a0 = std::min(255, int(140 * k) + up), a1 = std::min(255, int(158 * k) + up);
-    LinearGradientBrush fill(PointF(x0, y0), PointF(std::max(x1, x0 + 1), y0), Color(a0, 90, 20, 30), Color(a1, 40, 34, 35));
-    const Color cols[3] = { Color(a0, 90, 20, 30), Color(a1, 40, 34, 35), Color(a1, 40, 34, 35) };
+    /* deeper wine -> dark graphite with stronger opacity & subtle perimeter hairline for crisp contrast over the background */
+    const float k = std::min(1.2f, alpha / 230.f); const int up = hot ? 18 : 0;
+    const int a0 = std::min(255, int(214 * k) + up), a1 = std::min(255, int(226 * k) + up);
+    const Color left_c(a0, hot ? 94 : 76, hot ? 22 : 15, hot ? 34 : 25);
+    const Color right_c(a1, hot ? 34 : 23, hot ? 28 : 19, hot ? 30 : 21);
+    LinearGradientBrush fill(PointF(x0, y0), PointF(std::max(x1, x0 + 1), y0), left_c, right_c);
+    const Color cols[3] = { left_c, right_c, right_c };
     const REAL pos[3] = { 0.f, .45f, 1.f };
     fill.SetInterpolationColors(cols, pos, 3);
     gr.FillRectangle(&fill, x0, y0, x1 - x0, y1 - y0);
-    if (on) { SolidBrush bar(accent); gr.FillRectangle(&bar, x0, y0, 2.f, y1 - y0); }
+    Pen edge(on ? Color(120, accent.GetR(), accent.GetG(), accent.GetB()) : Color(64, 215, 202, 188), 1.f);
+    gr.DrawRectangle(&edge, x0, y0, std::max(0.f, x1 - x0 - 1.f), std::max(0.f, y1 - y0 - 1.f));
+    if (on) { SolidBrush bar(accent); gr.FillRectangle(&bar, x0, y0, 3.f, y1 - y0); }
     if (ticks) corner_ticks(gr, x0, y0, x1, y1);
 }
 
@@ -1430,7 +1434,7 @@ void section(Graphics& gr, const std::wstring& t, float x, float y, float w, con
 
 
 /* Release shown under the sidebar, beside the credit. Bump it per release. */
-const wchar_t* const k_launcher_version = L"v2.4.11";
+const wchar_t* const k_launcher_version = L"v2.4.12";
 extern "C" const wchar_t* cv_launcher_version(void) { return k_launcher_version; }   /* cv_discord.cpp */
 
 /* ---------------------------------------------------------------- updates
@@ -2032,10 +2036,7 @@ void draw_jogo(Graphics& gr, const Font& head, const Font& body, const Font& fsm
         if(at!=std::wstring::npos)pad.replace(at,2,g.pad_kind==PAD_KIND_XINPUT?std::wstring(T(S_PAD_XBOX)):g.pad_status);
         text(gr,L"●  "+pad,x,96,fsm,C_OK,StringAlignmentNear,w-440,20);
     }
-    if(ready_count()>1)
-        text(gr,lx(design::PICK_VERSION),x,116,body,g_version_picked?C_DIM:gold,StringAlignmentNear,w,22);
-
-    const float sy=140,yy=sy+draw_stats(gr,x,sy,w,fsm)+12,hh=328;   /* compact: the whole page fits without scrolling */
+    const float sy=g.pad_status.empty()?104.f:124.f,yy=sy+draw_stats(gr,x,sy,w,fsm)+12,hh=328;   /* compact: the whole page fits without scrolling */
     /* Only added versions get a card; the next slot offers to add another. */
     int shown[3],n=0;for(int r:region_order)if(!g.s.region_game[r].empty())shown[n++]=r;
     /* Several-line hint, centered in a box (text() is one line). */
@@ -2114,18 +2115,10 @@ void draw_jogo(Graphics& gr, const Font& head, const Font& body, const Font& fsm
         wrap(lx(design::ADD_HINT),RectF(xx+20,cy+84,card_w-40,40));
         if(!g.running)hit(xx,yy,card_w,hh,2710);
     }
-    /* Always visible: which versions need a license. */
-    /* The info mark is drawn, not typed: the UI face has no U+24D8 and the fallback glyph came out blocky. */
-    auto info=[&](const wchar_t* t,float ty){
-        const float cx=x+7.5f,cy=ty+9.f;Pen ring(C_DIM,1.2f);gr.DrawEllipse(&ring,cx-6.5f,cy-6.5f,13.f,13.f);
-        SolidBrush ib(C_DIM);gr.FillEllipse(&ib,cx-1.f,cy-4.2f,2.f,2.f);gr.FillRectangle(&ib,cx-.8f,cy-1.2f,1.6f,5.5f);
-        text(gr,t,x+22,ty,fsm,C_DIM,StringAlignmentNear,w-22,18);};
-    info(lx(design::RAP_HINT),yy+hh+8);
-    if(n)info(lx(design::REMOVE_NOTE),yy+hh+26);
-    option_card(gr,x,yy+hh+50,w,70,g.s.focus_pause,ID_FOCUS_PAUSE,
+    option_card(gr,x,yy+hh+14,w,70,g.s.focus_pause,ID_FOCUS_PAUSE,
                 T(S_FOCUS_PAUSE_T),T(S_FOCUS_PAUSE_D),body,fsm);
     using namespace cv_enhanced_text;
-    const float ty=yy+hh+130;
+    const float ty=yy+hh+96;
     text(gr,ptbr_ui(0),x,ty,body,C_TEXT,StringAlignmentNear,240,32);
     const auto text_choices=g.s.region_selected==2?std::vector<std::wstring>{k_lang_name[LANG_JA]}:game_text_choices(true);
     const int text_choice=g.s.region_selected==2?0:cv_original_language::text_entry(g.s.original_language,g.s.game_text_ptbr,true);
@@ -2351,12 +2344,19 @@ void patch_card(Graphics& gr, float x, float y, float w, float h, bool on, bool 
     SolidBrush knob(usable ? C_TEXT : Color(255, 90, 84, 84));
     gr.FillEllipse(&knob, on ? sw.X + sw.Width - 19 : sw.X + 3, sw.Y + 3, 16.0f, 16.0f);
     const Color foot_c = foot_warn ? C_RED_HI : Color(255, 120, 110, 104);
-    text(gr, title, x + 14, y + 5, body, usable ? C_TEXT : C_DIM, StringAlignmentNear, w - 90, 22);
-    text(gr, desc, x + 14, y + 26, fsm, C_DIM, StringAlignmentNear, w - 90, 20);
+    text(gr, title, x + 14, y + 6, body, usable ? C_TEXT : C_DIM, StringAlignmentNear, w - 190, 22);
+    {
+        const std::wstring dt = g_lang == LANG_AR ? L"\u202B" + desc + L"\u202C" : desc;
+        StringFormat sf; sf.SetAlignment(StringAlignmentNear); sf.SetLineAlignment(StringAlignmentNear);
+        sf.SetTrimming(StringTrimmingEllipsisWord);
+        SolidBrush db(C_DIM);
+        const float desc_h = (h < 70) ? std::max(20.f, h - 32.f) : 20.f;
+        gr.DrawString(dt.c_str(), -1, &fsm, RectF(x + 14, y + 28, w - 90, desc_h), &sf, &db);
+    }
     if (h < 70)   /* compact: the foot on the title's line, at the right */
         text(gr, foot, x + 14, y + 7, fsm, foot_c, StringAlignmentFar, w - 80, 20);
     else
-        text(gr, foot, x + 14, y + 46, fsm, foot_c, StringAlignmentNear, w - 90, 20);
+        text(gr, foot, x + 14, y + 48, fsm, foot_c, StringAlignmentNear, w - 90, 20);
     if (usable) hit(x, y, w, h, id);
 }
 
@@ -2378,7 +2378,7 @@ void draw_enhancement(Graphics& gr,float x,float& y,float w,int option,const Fon
  * toggles in the same Transitions & Doors card. */
 void door_skip_card(Graphics& gr, float x, float y, float w, const Font& body, const Font& fsm)
 {
-    const float h = 206.0f;
+    const float h = 232.0f;
     const int mode = std::clamp(g.s.door_skip_mode, 0, 3);
     const bool skip_on = g.s.enhancements[E_SKIP_TRANSITIONS] != 0;
     const bool hold_on = g.s.enhancements[E_HOLD_DOOR] != 0;
@@ -2417,7 +2417,7 @@ void door_skip_card(Graphics& gr, float x, float y, float w, const Font& body, c
          StringAlignmentNear, w - 28 - credit_w - 12, 20);
 
     auto inner_toggle = [&](float ty, int opt_id, bool on, int enh, bool show_credit) {
-        const float th = 50.0f;
+        const float th = 64.0f;
         const bool hot = usable && g.hover == opt_id;
         if (hot) {
             RectF hr(x + 4.0f, ty, w - 8.0f, th);
@@ -2429,20 +2429,26 @@ void door_skip_card(Graphics& gr, float x, float y, float w, const Font& body, c
         SolidBrush knob(usable ? C_TEXT : Color(255, 90, 84, 84));
         gr.FillEllipse(&knob, on ? sw.X + sw.Width - 19 : sw.X + 3, sw.Y + 3, 16.0f, 16.0f);
         if (show_credit) {
-            text(gr, T(S_PATCH_LOGO_C), x + w - 220, ty + 6, fsm, foot_c, StringAlignmentFar, 154, 18);
+            text(gr, T(S_PATCH_LOGO_C), x + w - 220, ty + 7, fsm, foot_c, StringAlignmentFar, 154, 18);
         }
-        text(gr, enhancement_text(g_lang, enh, false), x + 14, ty + 5, body,
+        text(gr, enhancement_text(g_lang, enh, false), x + 14, ty + 6, body,
              usable ? C_TEXT : C_DIM, StringAlignmentNear, w - (show_credit ? 240 : 90), 22);
-        text(gr, enhancement_text(g_lang, enh, true), x + 14, ty + 26, fsm, C_DIM,
-             StringAlignmentNear, w - 90, 20);
+        {
+            const std::wstring d = enhancement_text(g_lang, enh, true);
+            const std::wstring dt = g_lang == LANG_AR ? L"\u202B" + d + L"\u202C" : d;
+            StringFormat sf; sf.SetAlignment(StringAlignmentNear); sf.SetLineAlignment(StringAlignmentNear);
+            sf.SetTrimming(StringTrimmingEllipsisWord);
+            SolidBrush db(C_DIM);
+            gr.DrawString(dt.c_str(), -1, &fsm, RectF(x + 14, ty + 28, w - 90, 32), &sf, &db);
+        }
         if (usable) hit(x + 4.0f, ty, w - 8.0f, th, opt_id);
     };
 
     Pen sep(Color(255, 56, 46, 38), 1);
     gr.DrawLine(&sep, x + 14.0f, y + 94.0f, x + w - 14.0f, y + 94.0f);
     inner_toggle(y + 96.0f, skip_id, skip_on, E_SKIP_TRANSITIONS, false);
-    gr.DrawLine(&sep, x + 14.0f, y + 148.0f, x + w - 14.0f, y + 148.0f);
-    inner_toggle(y + 150.0f, hold_id, hold_on, E_HOLD_DOOR, true);
+    gr.DrawLine(&sep, x + 14.0f, y + 162.0f, x + w - 14.0f, y + 162.0f);
+    inner_toggle(y + 164.0f, hold_id, hold_on, E_HOLD_DOOR, true);
 }
 
 void draw_patches(Graphics& gr, const Font& head, const Font& body, const Font& fsm)
@@ -2470,18 +2476,18 @@ void draw_patches(Graphics& gr, const Font& head, const Font& body, const Font& 
     /* 1. Transitions & Doors */
     patch_cat(0);
     door_skip_card(gr, x, y, w, body, fsm);
-    y += 216;
+    y += 242;
 
     /* 2. Inventory */
     patch_cat(1);
-    patch_card(gr, x, y, w, 56, g.s.enhancements[E_FAST_INVENTORY], !g.running, ID_ENHANCEMENT + E_FAST_INVENTORY,
+    patch_card(gr, x, y, w, 64, g.s.enhancements[E_FAST_INVENTORY], !g.running, ID_ENHANCEMENT + E_FAST_INVENTORY,
                enhancement_text(g_lang, E_FAST_INVENTORY, false), enhancement_text(g_lang, E_FAST_INVENTORY, true),
                T(S_PATCH_LOGO_C), false, body, fsm);
-    y += 62;
-    patch_card(gr, x, y, w, 56, g.s.enhancements[E_INVENTORY_EDGES], !g.running, ID_ENHANCEMENT + E_INVENTORY_EDGES,
+    y += 70;
+    patch_card(gr, x, y, w, 64, g.s.enhancements[E_INVENTORY_EDGES], !g.running, ID_ENHANCEMENT + E_INVENTORY_EDGES,
                enhancement_text(g_lang, E_INVENTORY_EDGES, false), enhancement_text(g_lang, E_INVENTORY_EDGES, true),
                T(S_PATCH_LOGO_C), false, body, fsm);
-    y += 68;
+    y += 74;
 
     /* 3. Startup */
     patch_cat(2);
@@ -3121,7 +3127,7 @@ void move_srt_preview(int mouse_x,int mouse_y){
 std::vector<int> quick_item_choices(){return {0,-1,55,8,9,131,10,5,33,4,32,6,7,3,2,34,142,1,11};}
 std::wstring quick_item_label(int id){if(id==0)return quick_text::get(g_lang,quick_text::Auto);if(id<0)return quick_text::get(g_lang,quick_text::Empty);return cv_srt_i18n::item(id,cv_srt_i18n::Language(g_lang));}
 void draw_hud_page(Graphics& gr,const Font& head,const Font& body,const Font& fsm){
- using namespace cv_enhanced_text;const float x=SIDE+32.f,w=W-SIDE-64.f,gap=20,cw=(w-gap)/2;
+ using namespace cv_enhanced_text;const float x=SIDE+32.f,w=W-SIDE-64.f,gap=20;
  section(gr,L"HUD",x,24,w,head);text(gr,get(g_lang,HUDPageHint),x,58,fsm,C_DIM,StringAlignmentNear,w,24);
  const float lw=430,rx=x+lw+gap,rw=w-lw-gap;
  static int s_hud_prev=0;   /* 0 combat HUD, 1 manual reload, 2 quick: the last option hovered */
@@ -3170,29 +3176,64 @@ void draw_hud_page(Graphics& gr,const Font& head,const Font& body,const Font& fs
   const auto label=active?T(pad?S_PRESS_BTN:S_PRESS_KEY):has?(pad?pb_name(icon_layout(),shown_button(value)):key_name(value)):std::wstring(L"—");
   text(gr,label,r.X+(has&&!active?39:9),r.Y,body,active?C_RED_HI:C_TEXT,StringAlignmentNear,r.Width-47,r.Height);hit(r.X,r.Y,r.Width,r.Height,id);button(gr,RectF(bx+width-30,by,30,32),L"×",clear,body);
  };
+ const float px=x+16.f,pw=w-32.f,pcw=(pw-gap)/2.f;
+ const Color gold(255,196,168,118),line_c(255,68,54,42);
+ auto hud_head=[&](const std::wstring& title,float yy,int reset_id=-1){
+  std::wstring s=title;CharUpperBuffW(s.data(),(DWORD)s.size());
+  RectF tb;gr.MeasureString(s.c_str(),-1,&fsm,PointF(0,0),&tb);
+  const float ty=reset_id>=0?yy+3.f:yy;
+  text(gr,s,px,ty,fsm,gold,StringAlignmentNear,pw-(reset_id>=0?176.f:0.f),20);
+  Pen lp(line_c,1);
+  const float lx=px+tb.Width+10.f,rx2=px+pw-(reset_id>=0?168.f:0.f);
+  if(lx<rx2-8.f)gr.DrawLine(&lp,lx,ty+10.f,rx2,ty+10.f);
+  if(reset_id>=0)button(gr,RectF(px+pw-158.f,yy,158.f,26.f),T(S_RESTORE),reset_id,fsm);
+ };
  if(g.s.manual_reload){
-  section(gr,get(g_lang,ReloadBindings),x,y,w,body);y+=30;text(gr,get(g_lang,ReloadBindingsHint),x,y,fsm,C_DIM,StringAlignmentNear,w,34);y+=38;
-  draw_label(gr,T(S_COL_KB),x,y,cw,20,*g_uf.idx,fsm,C_DIM,StringAlignmentNear,1.5f);draw_label(gr,T(S_COL_PAD),x+cw+gap,y,cw,20,*g_uf.idx,fsm,C_DIM,StringAlignmentNear,1.5f);y+=22;
-  capture(x,y,cw,ID_HUD_RELOAD_KEY,ID_HUD_RELOAD_KEY_CLEAR,g.cap==CAP_RELOAD_KEY,g.s.reload_key,false);capture(x+cw+gap,y,cw,ID_HUD_RELOAD_BUTTON,ID_HUD_RELOAD_BUTTON_CLEAR,g.cap==CAP_RELOAD_BTN,g.s.reload_button,true);y+=40;
-  button(gr,RectF(x,y,160,28),T(S_RESTORE),ID_HUD_RELOAD_RESET,body);y+=44;
+  panel(gr,RectF(x,y,w,138.f),true);
+  float iy=y+12.f;
+  hud_head(get(g_lang,ReloadBindings),iy,ID_HUD_RELOAD_RESET);iy+=30.f;
+  text(gr,get(g_lang,ReloadBindingsHint),px,iy,fsm,C_DIM,StringAlignmentNear,pw,22);iy+=26.f;
+  draw_label(gr,T(S_COL_KB),px,iy,pcw,18,*g_uf.idx,fsm,C_DIM,StringAlignmentNear,1.5f);draw_label(gr,T(S_COL_PAD),px+pcw+gap,iy,pcw,18,*g_uf.idx,fsm,C_DIM,StringAlignmentNear,1.5f);iy+=20.f;
+  capture(px,iy,pcw,ID_HUD_RELOAD_KEY,ID_HUD_RELOAD_KEY_CLEAR,g.cap==CAP_RELOAD_KEY,g.s.reload_key,false);
+  capture(px+pcw+gap,iy,pcw,ID_HUD_RELOAD_BUTTON,ID_HUD_RELOAD_BUTTON_CLEAR,g.cap==CAP_RELOAD_BTN,g.s.reload_button,true);
+  y+=150.f;
  }
  if(g.s.quick.on){
-  section(gr,quick_text::get(g_lang,quick_text::Open),x,y,w,body);y+=30;
-  draw_label(gr,T(S_COL_KB),x,y,cw,20,*g_uf.idx,fsm,C_DIM,StringAlignmentNear,1.5f);draw_label(gr,T(S_COL_PAD),x+cw+gap,y,cw,20,*g_uf.idx,fsm,C_DIM,StringAlignmentNear,1.5f);y+=22;
-  capture(x,y,cw,ID_QUICK_KEY,ID_QUICK_KEY_CLEAR,g.cap==CAP_QUICK_KEY,g.s.quick.key,false);capture(x+cw+gap,y,cw,ID_QUICK_BUTTON,ID_QUICK_BUTTON_CLEAR,g.cap==CAP_QUICK_BTN,g.s.quick.button,true);y+=42;
-  section(gr,quick_edit_text::get(g_lang,quick_edit_text::Edit),x,y,w,body);y+=30;
-  text(gr,quick_edit_text::get(g_lang,quick_edit_text::ChooseHelp),x,y,fsm,C_DIM,StringAlignmentNear,w,24);y+=26;
-  capture(x,y,cw,ID_QUICK_EDIT_KEY,ID_QUICK_EDIT_KEY_CLEAR,g.cap==CAP_QUICK_EDIT_KEY,g.s.quick.edit_key,false);capture(x+cw+gap,y,cw,ID_QUICK_EDIT_BUTTON,ID_QUICK_EDIT_BUTTON_CLEAR,g.cap==CAP_QUICK_EDIT_BTN,g.s.quick.edit_button,true);y+=42;
-  section(gr,quick_edit_text::get(g_lang,quick_edit_text::Confirm),x,y,w,body);y+=30;
-  capture(x,y,cw,ID_QUICK_CONFIRM_KEY,ID_QUICK_CONFIRM_KEY_CLEAR,g.cap==CAP_QUICK_CONFIRM_KEY,g.s.quick.confirm_key,false);capture(x+cw+gap,y,cw,ID_QUICK_CONFIRM_BUTTON,ID_QUICK_CONFIRM_BUTTON_CLEAR,g.cap==CAP_QUICK_CONFIRM_BTN,g.s.quick.confirm_button,true);y+=42;
-  text(gr,quick_edit_text::get(g_lang,quick_edit_text::SwapHelp),x,y,fsm,C_DIM,StringAlignmentNear,w,34);y+=40;
-  section(gr,quick_text::get(g_lang,quick_text::Select),x,y,w,body);y+=30;
-  text(gr,quick_text::get(g_lang,quick_text::SelectHelp),x,y,fsm,C_DIM,StringAlignmentNear,w,34);y+=38;
-  const float qw=(w-3*16)/4;
-  for(int d=0;d<4;d++){float bx=x+d*(qw+16);text(gr,quick_text::get(g_lang,quick_text::Up+d),bx,y,fsm,C_DIM,StringAlignmentNear,qw,20);capture(bx,y+22,qw,ID_QUICK_DIR+d,ID_QUICK_DIR_CLEAR+d,g.cap==CAP_QUICK_DIR&&g.cap_slot==d,g.s.quick.keys[d],false);}y+=68;
-  section(gr,quick_text::get(g_lang,quick_text::Slots),x,y,w,body);y+=30;text(gr,quick_text::get(g_lang,quick_text::SlotHelp),x,y,fsm,C_DIM,StringAlignmentNear,w,34);y+=38;
-  for(int d=0;d<4;d++){text(gr,quick_text::get(g_lang,quick_text::Up+d),x,y,body,C_TEXT,StringAlignmentNear,100,30);dropdown(gr,RectF(x+115,y,w-115,30),quick_item_label(g.s.quick.items[d]),ID_QUICK_SLOT+d,body);y+=38;}
-  button(gr,RectF(x,y+4,160,28),T(S_RESTORE),ID_QUICK_RESET,body);y+=46;
+  /* Card 1: Quick Menu Controls (compact Action | Keyboard | Gamepad table + 4 keyboard direction keys) */
+  panel(gr,RectF(x,y,w,310.f),true);
+  float iy=y+12.f;
+  hud_head(quick_text::get(g_lang,quick_text::Title),iy,ID_QUICK_RESET);iy+=30.f;
+  const float act_w=200.f,col_w=(pw-act_w-24.f)/2.f,kx=px+act_w+10.f,gx=kx+col_w+14.f;
+  draw_label(gr,T(S_COL_KB),kx,iy,col_w,18,*g_uf.idx,fsm,C_DIM,StringAlignmentNear,1.5f);
+  draw_label(gr,T(S_COL_PAD),gx,iy,col_w,18,*g_uf.idx,fsm,C_DIM,StringAlignmentNear,1.5f);iy+=22.f;
+  auto bind_row=[&](const std::wstring& lbl,int kid,int kcl,bool kact,int kval,int gid,int gcl,bool gact,int gval){
+   text(gr,lbl,px,iy,body,C_TEXT,StringAlignmentNear,act_w,32);
+   capture(kx,iy,col_w,kid,kcl,kact,kval,false);
+   capture(gx,iy,col_w,gid,gcl,gact,gval,true);
+   iy+=38.f;
+  };
+  bind_row(quick_text::get(g_lang,quick_text::Open),ID_QUICK_KEY,ID_QUICK_KEY_CLEAR,g.cap==CAP_QUICK_KEY,g.s.quick.key,ID_QUICK_BUTTON,ID_QUICK_BUTTON_CLEAR,g.cap==CAP_QUICK_BTN,g.s.quick.button);
+  bind_row(quick_edit_text::get(g_lang,quick_edit_text::Edit),ID_QUICK_EDIT_KEY,ID_QUICK_EDIT_KEY_CLEAR,g.cap==CAP_QUICK_EDIT_KEY,g.s.quick.edit_key,ID_QUICK_EDIT_BUTTON,ID_QUICK_EDIT_BUTTON_CLEAR,g.cap==CAP_QUICK_EDIT_BTN,g.s.quick.edit_button);
+  bind_row(quick_edit_text::get(g_lang,quick_edit_text::Confirm),ID_QUICK_CONFIRM_KEY,ID_QUICK_CONFIRM_KEY_CLEAR,g.cap==CAP_QUICK_CONFIRM_KEY,g.s.quick.confirm_key,ID_QUICK_CONFIRM_BUTTON,ID_QUICK_CONFIRM_BUTTON_CLEAR,g.cap==CAP_QUICK_CONFIRM_BTN,g.s.quick.confirm_button);
+  text(gr,std::wstring(quick_edit_text::get(g_lang,quick_edit_text::ChooseHelp))+L"  "+quick_edit_text::get(g_lang,quick_edit_text::SwapHelp),px,iy,fsm,C_DIM,StringAlignmentNear,pw,20);iy+=26.f;
+  {Pen sep(line_c,1);gr.DrawLine(&sep,px,iy,px+pw,iy);}iy+=10.f;
+  text(gr,quick_text::get(g_lang,quick_text::Select),px,iy,fsm,gold,StringAlignmentNear,210,18);
+  text(gr,quick_text::get(g_lang,quick_text::SelectHelp),px+214,iy,fsm,C_DIM,StringAlignmentNear,pw-214,18);iy+=24.f;
+  const float qw=(pw-3*12.f)/4.f;
+  for(int d=0;d<4;d++){float bx=px+d*(qw+12.f);text(gr,quick_text::get(g_lang,quick_text::Up+d),bx,iy,fsm,C_DIM,StringAlignmentNear,qw,18);capture(bx,iy+20,qw,ID_QUICK_DIR+d,ID_QUICK_DIR_CLEAR+d,g.cap==CAP_QUICK_DIR&&g.cap_slot==d,g.s.quick.keys[d],false);}
+  y+=322.f;
+
+  /* Card 2: Equipment by direction (compact 2x2 grid) */
+  panel(gr,RectF(x,y,w,156.f),true);
+  iy=y+12.f;
+  hud_head(quick_text::get(g_lang,quick_text::Slots),iy);iy+=24.f;
+  text(gr,quick_text::get(g_lang,quick_text::SlotHelp),px,iy,fsm,C_DIM,StringAlignmentNear,pw,22);iy+=26.f;
+  for(int d=0;d<4;d++){
+   const float sx=px+(d%2)*(pcw+gap),sy=iy+(d/2)*42.f;
+   text(gr,quick_text::get(g_lang,quick_text::Up+d),sx,sy,body,C_TEXT,StringAlignmentNear,86,32);
+   dropdown(gr,RectF(sx+92,sy,pcw-92,32),quick_item_label(g.s.quick.items[d]),ID_QUICK_SLOT+d,body);
+  }
+  y+=168.f;
  }
  g_page_end=y+24;
 }

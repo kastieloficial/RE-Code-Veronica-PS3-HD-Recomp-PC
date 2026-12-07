@@ -7395,6 +7395,42 @@ static ID3D12Resource* texrep_for_slot(int ts, u32* opaque)
 static int s_tex_why;   /* 0 = not cached (new or evicted), 1 = changed bytes */
 #define TEX_HINT_N 4096
 static short s_tex_hint[TEX_HINT_N];   /* slot + 1; 0 = none */
+/* Lightweight, deduplicated anomaly logger for run-log.txt ([GFX-ANOM]).
+ * Runs ONLY on cold/error/mismatch paths (0% FPS impact on normal cached draws)
+ * and caps output at 64 unique signatures per session so logs stay compact. */
+enum {
+    GFX_ANOM_UNSUPPORTED_FMT = 1,
+    GFX_ANOM_UPLOAD_FAIL     = 2,
+    GFX_ANOM_CUBE_MISMATCH   = 3,
+    GFX_ANOM_ADDR_ALIAS      = 4,
+    GFX_ANOM_ZERO_SRC        = 5,
+    GFX_ANOM_SENTINEL_SRC    = 6,
+};
+static int gfx_anom_once(u32 kind, u32 off, u32 fmt, u32 extra)
+{
+    static u64 seen[64];
+    static int nseen = 0;
+    const u64 key = ((u64)(kind & 0xFFu) << 56) ^ ((u64)off << 24) ^ ((u64)(fmt & 0xFFu) << 16) ^ (u64)(extra & 0xFFFFu);
+    for (int i = 0; i < nseen; i++) if (seen[i] == key) return 0;
+    if (nseen >= 64) return 0;
+    seen[nseen++] = key;
+    return 1;
+}
+static void gfx_anom_draw_log(u32 kind, const char* name, const D3D12DrawRecord* dr, u32 unit, const char* note)
+{
+    const u32 off = dr->tex[unit].off;
+    const u32 fmt = dr->tex[unit].fmt;
+    if (!gfx_anom_once(kind, off, fmt, dr->fp_addr)) return;
+    fprintf(stderr, "[GFX-ANOM] kind=%s frame=%llu unit=%u off=0x%08X raw=0x%08X %ux%u fmt=0x%02X(bf=0x%02X) "
+           "pitch=%u mips=%u cube=%d ctrl1=0x%08X fp=0x%08X vs=%d vtx=%u topo=%u rt=0x%08X%s%s\n",
+           name, (unsigned long long)s_d3d.frame_count, unit, off, dr->tex[unit].raw,
+           dr->tex[unit].w, dr->tex[unit].h, fmt, fmt & 0x9Fu,
+           dr->tex[unit].pitch, dr->tex[unit].mips, dr->tex[unit].cube, dr->tex[unit].ctrl1,
+           dr->fp_addr, dr->vs_idx, dr->vertex_count, dr->topology, dr->rt_off,
+           (note && *note) ? " " : "", (note && *note) ? note : "");
+    fflush(stderr);
+}
+
 static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips, u32 source_pitch);
 static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips, u32 source_pitch)
 {
@@ -7476,7 +7512,7 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
     /* (portable helper tex_csum() -- see above; a statement-expression macro
      * here was a GCC/Clang extension MSVC rejects.) */
     #define TEX_CSUM(base, nbytes) tex_csum((base), (nbytes))
-    int slot = -1, freeslot = -1, emptyslot = -1;
+    int slot = -1, freeslot = -1, emptyslot = -1, alias_slot = -1;
     /* Where this texture sat last time: checked first, so a lookup is one
      * compare instead of a walk over every slot (13k lookups a frame). */
     const u32 hk = ((key_off >> 7) ^ (key_off >> 17) ^ (w << 3) ^ h ^ fmt) & (TEX_HINT_N - 1);
@@ -7504,6 +7540,7 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
             s_tex_why = 1;
             slot = i; break;                      /* stale: fall through and redo */
         }
+        if (c->res && c->key == key_off && alias_slot < 0) alias_slot = i;
         /* Evict an empty slot first, then the one unused the longest -- not
          * merely the first not yet used THIS frame, which threw out textures
          * the frame was about to bind again while empty slots sat unused. */
@@ -7514,6 +7551,41 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
     }
     if (emptyslot >= 0) freeslot = emptyslot;
     const int restale = slot >= 0;   /* the same texture, its bytes changed */
+    if (!restale && alias_slot >= 0) {
+        const VPTexSlot* a = &s_d3d.vp_tex[alias_slot];
+        if (a->stamp + 2 >= s_tex_frame && gfx_anom_once(GFX_ANOM_ADDR_ALIAS, key_off, fmt, a->fmt)) {
+            fprintf(stderr, "[GFX-ANOM] kind=TEX_ADDR_ALIAS frame=%llu off=0x%08X new=%ux%u(fmt=0x%02X,cube=%d,pitch=%u) "
+                   "prev=%ux%u(fmt=0x%02X,cube=%d,pitch=%u)\n",
+                   (unsigned long long)s_d3d.frame_count, key_off, w, h, fmt, cube, source_pitch,
+                   a->w, a->h, a->fmt, a->cube, a->source_pitch);
+            fflush(stderr);
+        }
+    }
+    /* Cold-path source probe: catch empty (all-zero) or 0xFF000000-filled VRAM race textures on upload. */
+    if (!cube) {
+        const u32 nb_probe = dxt ? (blkrow * blkrows) : (w * h * bpp);
+        if (nb_probe >= 256u) {
+            const u32 step = (nb_probe / 32u) & ~3u;
+            u32 nz = 0, sent = 0;
+            for (u32 pi = 0; pi < 32u && pi * step + 4u <= nb_probe; pi++) {
+                u32 v; memcpy(&v, vm_base + off + pi * step, 4);
+                if (v != 0u) nz++;
+                if (v == 0xFF000000u || v == 0x000000FFu) sent++;
+            }
+            if (nz == 0u && gfx_anom_once(GFX_ANOM_ZERO_SRC, off, fmt, (w ^ h))) {
+                fprintf(stderr, "[GFX-ANOM] kind=TEX_ZERO_SRC frame=%llu off=0x%08X %ux%u fmt=0x%02X(bf=0x%02X) mips=%u pitch=%u bytes=%u stale=%d\n",
+                       (unsigned long long)s_d3d.frame_count, off, w, h, fmt, basef, mips, source_pitch, nb_probe, restale);
+                fflush(stderr);
+            } else if (sent >= 16u && gfx_anom_once(GFX_ANOM_SENTINEL_SRC, off, fmt, (w ^ h))) {
+                const u8* p = vm_base + off;
+                fprintf(stderr, "[GFX-ANOM] kind=TEX_SENTINEL_SRC frame=%llu off=0x%08X %ux%u fmt=0x%02X(bf=0x%02X) sent=%u/32 "
+                       "first=%02X%02X%02X%02X %02X%02X%02X%02X\n",
+                       (unsigned long long)s_d3d.frame_count, off, w, h, fmt, basef, sent,
+                       p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]);
+                fflush(stderr);
+            }
+        }
+    }
     /* TEX_OFF_BIAS=1: sample the image one whole level-0 BELOW the bound offset.
      * Measured on the Rubber Ducky demo: at the bind offset every texture reads
      * as all-zero, while [off - w*h*bpp, off) holds the image (3800-4160 of 4298
@@ -11615,12 +11687,20 @@ static void prepass_tex_units(D3D12DrawRecord* dr, SrvReq* _rq, int* pfb_risk, i
                     (_bf == 0x81 || _bf == 0x85 || _bf == 0x8B || _bf == 0x95 || _bf == 0x9C ||
                      (_bf >= 0x86 && _bf <= 0x88))) {
                     double _tt = perf_on() ? perf_now() : 0.0;
-                    int _cube = dr->tex[_u].cube && (dr_cube_mask(dr) & (1u << _u));
+                    const int _want_cube = (dr_cube_mask(dr) >> _u) & 1;
+                    int _cube = dr->tex[_u].cube && _want_cube;
+                    if (dr->tex[_u].cube != _want_cube) {
+                        gfx_anom_draw_log(GFX_ANOM_CUBE_MISMATCH, "TEX_CUBE_MISMATCH", dr, _u,
+                                          _want_cube ? "shader=CUBE guest=2D" : "shader=2D guest=CUBE");
+                    }
                     int ts = vp_upload_tex_slot(dr->tex[_u].off, dr->tex[_u].w,
                                                 dr->tex[_u].h, dr->tex[_u].fmt,
                                                 _cube, dr->tex[_u].mips, dr->tex[_u].pitch);
                     if (perf_on()) { s_perf_tex += perf_now() - _tt; s_perf_ntex++; }
-                    if (ts < 0) *pvol = 1;   /* no slot (budget / all in use): the next ask may answer otherwise */
+                    if (ts < 0) {
+                        *pvol = 1;   /* no slot (budget / all in use): the next ask may answer otherwise */
+                        gfx_anom_draw_log(GFX_ANOM_UPLOAD_FAIL, "TEX_UPLOAD_FAIL", dr, _u, NULL);
+                    }
                     /* Both forms of the offset are in hand here; the filters
                      * compare the BOUND one. */
                     if (s_duck_off && dr->tex[_u].off == s_duck_off)
@@ -11658,6 +11738,8 @@ static void prepass_tex_units(D3D12DrawRecord* dr, SrvReq* _rq, int* pfb_risk, i
                         srv_req_ex(&_rq[_u], _tr, sf, _mapping, _cube);
                         continue;
                     }
+                } else if (dr->tex[_u].off && dr->tex[_u].w && dr->tex[_u].h) {
+                    gfx_anom_draw_log(GFX_ANOM_UNSUPPORTED_FMT, "UNSUPPORTED_TEX_FMT", dr, _u, NULL);
                 }
             }
             /* TEX_BINDDBG=<N>: a unit that ends up with a NULL SRV. The draw is
