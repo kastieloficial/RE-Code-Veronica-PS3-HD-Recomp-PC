@@ -275,7 +275,7 @@ const wchar_t* const terms[][11]={
     {L"Murciélago",L"コウモリ",L"Chauve-souris",L"Fledermaus",L"Pipistrello",L"Nietoperz",L"Yarasa",L"خفاش",L"蝙蝠",L"박쥐",L"Летучая мышь"}, // Bat
     {L"Steve mutado",L"変異スティーブ",L"Steve muté",L"Mutierter Steve",L"Steve mutato",L"Zmutowany Steve",L"Mutasyona uğramış Steve",L"ستيف المتحول",L"变异史蒂夫",L"변이 스티브",L"Мутировавший Стив"}, // MutatedSteve
     {L"Araña gigante",L"巨大グモ",L"Araignée géante",L"Riesenspinne",L"Ragno gigante",L"Olbrzymi pająk",L"Dev örümcek",L"عنكبوت عملاق",L"巨型蜘蛛",L"거대 거미",L"Гигантский паук"}, // GiantSpider
-    {L"Zombi anatomista",L"解剖学者ゾンビ",L"Zombie anatomiste",L"Anatomie-Zombie",L"Zombi anatomista",L"Zombie anatom",L"Anatomist zombi",L"زومبي عالم التشريح",L"解剖学家丧尸",L"해부학자 좀비",L"Зомби-анатом"}, // Anatomist
+    {L"Doctor Zombi",L"ドクターゾンビ",L"Docteur Zombie",L"Doktor-Zombie",L"Dottor Zombi",L"Doktor Zombie",L"Doktor Zombi",L"الطبيب الزومبي",L"医生丧尸",L"닥터 좀비",L"Доктор Зомби"}, // Anatomist
     {L"Tentáculo",L"触手",L"Tentacule",L"Tentakel",L"Tentacolo",L"Macka",L"Dokunaç",L"مجس",L"触手",L"촉수",L"Щупальце"}, // Tentacle
     {L"Enemigo",L"敵",L"Ennemi",L"Gegner",L"Nemico",L"Wróg",L"Düşman",L"عدو",L"敌人",L"적",L"Враг"}, // Enemy
     {L"Munición",L"弾薬",L"Munitions",L"Munition",L"Munizioni",L"Amunicja",L"Mühimmat",L"ذخيرة",L"弹药",L"탄약",L"Боеприпасы"}, // Ammo
@@ -480,7 +480,7 @@ std::wstring enemy(int id,Language lang) {
         {17,{L"Steve mutante",L"Mutated Steve",L"Steve mutado",L"変異したSteve",L"Steve muté",L"Mutierter Steve",L"Steve mutato",L"Zmutowany Steve",L"Mutasyona uğramış Steve",L"Steve المتحول",L"变异的Steve",L"변이한 Steve",L"Мутировавший Steve"}},
         {19,{L"Tirano",L"Tyrant",L"Tirano",L"暴君",L"Tyran",L"Tyrann",L"Tiranno",L"Tyran",L"Tiran",L"الطاغية",L"暴君",L"폭군",L"Тиран"}},
         {23,{L"Viúva-negra gigante",L"Giant Black Widow",L"Viuda negra gigante",L"巨大クロゴケグモ",L"Veuve noire géante",L"Riesige Schwarze Witwe",L"Vedova nera gigante",L"Olbrzymia czarna wdowa",L"Dev karadul",L"الأرملة السوداء العملاقة",L"巨型黑寡妇蜘蛛",L"거대 검은과부거미",L"Гигантская чёрная вдова"}},
-        {26,{L"Zumbi anatomista",L"Anatomist Zombie",L"Zombi anatomista",L"解剖学者ゾンビ",L"Zombie anatomiste",L"Anatomie-Zombie",L"Zombi anatomista",L"Zombie anatom",L"Anatomist zombi",L"زومبي عالم التشريح",L"解剖学家丧尸",L"해부학자 좀비",L"Зомби-анатом"}},
+        {26,{L"Doutor Zumbi",L"Doctor Zombie",L"Doctor Zombi",L"ドクターゾンビ",L"Docteur Zombie",L"Doktor-Zombie",L"Dottor Zombi",L"Doktor Zombie",L"Doktor Zombi",L"الطبيب الزومبي",L"医生丧尸",L"닥터 좀비",L"Доктор Зомби"}},
         {29,{L"Tentáculo",L"Tentacle",L"Tentáculo",L"触手",L"Tentacule",L"Tentakel",L"Tentacolo",L"Macka",L"Dokunaç",L"مجس",L"触手",L"촉수",L"Щупальце"}},
     };
     const auto selected=Language(std::clamp(int(lang),0,int(COUNT)-1));

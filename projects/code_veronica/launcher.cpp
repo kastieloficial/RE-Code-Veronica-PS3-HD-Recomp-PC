@@ -372,7 +372,7 @@ struct Settings {
     bool srt=false;
     bool srt_parts[6]={true,true,true,true,false,false}; // name, health, time, stats, inventory, lrt
     bool srt_border=true;
-    bool srt_free=false,srt_separate=false;
+    bool srt_free=true,srt_separate=true;
     int srt_inventory_scale=100,srt_main_x=0,srt_main_y=0,srt_inv_x=1000,srt_inv_y=0;
     int srt_enemies=3, srt_corner=0, srt_scale=100, srt_language=0, srt_opacity=70, srt_inventory_below=0, srt_window=0, srt_boss_bar=0; // 0 follow, 1 EN, 2 PT-BR; 3..13 other launcher languages
     std::wstring game, rap, fw, saves;
@@ -693,8 +693,8 @@ Settings load_settings()
     s.srt_enemies=std::clamp(_wtoi(ini_get(L"srt",L"inimigos",L"3").c_str()),0,99);
     if(s.srt_enemies>5&&s.srt_enemies!=99)s.srt_enemies=5;
     s.srt_corner=std::clamp(_wtoi(ini_get(L"srt",L"posicao",L"0").c_str()),0,3);
-    s.srt_free=_wtoi(ini_get(L"srt",L"mover_livremente",L"0").c_str())!=0;
-    s.srt_separate=_wtoi(ini_get(L"srt",L"separar_inventario",L"0").c_str())!=0;
+    s.srt_free=true;
+    s.srt_separate=true;
     s.srt_inventory_scale=std::clamp(_wtoi(ini_get(L"srt",L"tamanho_inventario",L"100").c_str()),50,200);
     s.srt_main_x=std::clamp(_wtoi(ini_get(L"srt",L"painel_x",L"0").c_str()),0,1000);
     s.srt_main_y=std::clamp(_wtoi(ini_get(L"srt",L"painel_y",L"0").c_str()),0,1000);
@@ -1434,7 +1434,7 @@ void section(Graphics& gr, const std::wstring& t, float x, float y, float w, con
 
 
 /* Release shown under the sidebar, beside the credit. Bump it per release. */
-const wchar_t* const k_launcher_version = L"v2.4.12";
+const wchar_t* const k_launcher_version = L"v2.4.13";
 extern "C" const wchar_t* cv_launcher_version(void) { return k_launcher_version; }   /* cv_discord.cpp */
 
 /* ---------------------------------------------------------------- updates
@@ -2115,10 +2115,19 @@ void draw_jogo(Graphics& gr, const Font& head, const Font& body, const Font& fsm
         wrap(lx(design::ADD_HINT),RectF(xx+20,cy+84,card_w-40,40));
         if(!g.running)hit(xx,yy,card_w,hh,2710);
     }
-    option_card(gr,x,yy+hh+14,w,70,g.s.focus_pause,ID_FOCUS_PAUSE,
-                T(S_FOCUS_PAUSE_T),T(S_FOCUS_PAUSE_D),body,fsm);
+    /* Focus-pause card with inline keycap icons (Alt+Tab, F7) and a clean break after the first sentence */
+    {
+        const float fy=yy+hh+14;
+        option_card(gr,x,fy,w,82,g.s.focus_pause,ID_FOCUS_PAUSE,L"",L"",body,fsm);
+        text(gr,T(S_FOCUS_PAUSE_T),x+14,fy+6,body,C_TEXT,StringAlignmentNear,w-90,22);
+        std::wstring fd=T(S_FOCUS_PAUSE_D);
+        size_t br=fd.find(L". ");
+        if(br!=std::wstring::npos)fd.replace(br,2,L".\n");
+        else if((br=fd.find(L"\u3002"))!=std::wstring::npos&&br+1<fd.size())fd.insert(br+1,L"\n");
+        combo_line(gr,fd,x+14,fy+28,w-90,48.f,fsm,C_DIM,22.f,-1);
+    }
     using namespace cv_enhanced_text;
-    const float ty=yy+hh+96;
+    const float ty=yy+hh+108;
     text(gr,ptbr_ui(0),x,ty,body,C_TEXT,StringAlignmentNear,240,32);
     const auto text_choices=g.s.region_selected==2?std::vector<std::wstring>{k_lang_name[LANG_JA]}:game_text_choices(true);
     const int text_choice=g.s.region_selected==2?0:cv_original_language::text_entry(g.s.original_language,g.s.game_text_ptbr,true);
@@ -2293,8 +2302,8 @@ float draw_stats(Graphics& gr, float x, float y, float w, const Font& fsm)
     }
     line += L"      ·      " + std::wstring(sx(cs::RESETS_HINT));   /* what "resets" counts: the port's return to the title screen only */
     if (g_lang == LANG_AR) line = L"‫" + line + L"‬";
-    text(gr, line, x, y + th + 5, fsm, C_DIM, StringAlignmentNear, w, 18);
-    return th + 5 + 18;
+    const float lh = combo_line(gr, line, x, y + th + 5, w, 30.f, fsm, C_DIM, 25.f, -1);
+    return th + 5.f + lh;
 }
 
 void draw_saves(Graphics& gr, const Font& head, const Font& body, const Font& fsm)
@@ -3016,7 +3025,7 @@ void draw_avancado(Graphics& gr, const Font& head, const Font& body, const Font&
             dropdown(gr, RectF(cx0 + lw, ry, col - lw, 34), values[i], ids[i], body);
         }
     }
-    y += 78;
+    y += 118;
     /* The game's log: view it live, copy it, save a copy */
     section(gr, T(S_LOG_TITLE), x, y, w, head);
     y += 40;
@@ -3264,9 +3273,11 @@ void draw_srt(Graphics& gr,const Font& head,const Font& body,const Font& fsm)
 
     section(gr,T(S_SRT_TITLE),x,22,w,head);
     text(gr,T(S_SRT_INTRO),x,54,fsm,C_DIM,StringAlignmentNear,w,22);
-    option_card(gr,x,82,w,56,g.s.srt,ID_SRT,T(S_SRT_ENABLE),T(S_SRT_HOTKEY),body,fsm);
+    option_card(gr,x,82,w,48,g.s.srt,ID_SRT,T(S_SRT_ENABLE),L"",body,fsm);
 
-    float y=150.f;
+    float y=140.f;
+    y+=shortcut_block(gr,x,y,w,sx(cv_launcher_stats::SHORTCUT_INGAME),T(S_SC_SRT),
+                      L"F8",L"R1+R2+L1+L2+✕",L"RB+RT+LB+LT+A",L"R+ZR+L+ZL+B",body,fsm)+12.f;
 
     /* 1. Content: 3x2 switches + Enemies & Boss bar side by side */
     cat_bar(slt(st::SEC_SHOW),y);
@@ -3295,53 +3306,46 @@ void draw_srt(Graphics& gr,const Font& head,const Font& body,const Font& fsm)
     option_card(gr,ix+half+16.f,y+29.f,half,32.f,g.s.srt_border,ID_SRT_BORDER,slt(st::BORDER_DESC),L"",fsm,fsm);
     { Pen sep(line_c,1); gr.DrawLine(&sep,ix,y+72.f,ix+iw,y+72.f); }
     const float s3=(iw-24.f)/3.f;
-    text(gr,(g.s.srt_free?slt(st::MAIN_SIZE):T(S_SRT_SCALE)),ix,y+80.f,fsm,C_DIM,StringAlignmentNear,s3,18);
+    const bool inv_on=g.s.srt_parts[4]!=0;
+    text(gr,slt(st::MAIN_SIZE),ix,y+80.f,fsm,C_DIM,StringAlignmentNear,s3,18);
     srt_slider(gr,ID_SRT_SCALE,RectF(ix,y+99.f,s3,32.f),g.s.srt_scale,50,200,fsm);
-    text(gr,slt(st::INV_SIZE),ix+s3+12.f,y+80.f,fsm,g.s.srt_separate?C_DIM:Color(255,95,90,90),StringAlignmentNear,s3,18);
-    srt_slider(gr,ID_SRT_INV_SCALE,RectF(ix+s3+12.f,y+99.f,s3,32.f),g.s.srt_inventory_scale,50,200,fsm,g.s.srt_separate);
+    text(gr,slt(st::INV_SIZE),ix+s3+12.f,y+80.f,fsm,inv_on?C_DIM:Color(255,95,90,90),StringAlignmentNear,s3,18);
+    srt_slider(gr,ID_SRT_INV_SCALE,RectF(ix+s3+12.f,y+99.f,s3,32.f),g.s.srt_inventory_scale,50,200,fsm,inv_on);
     text(gr,T(S_SRT_OPACITY),ix+2*(s3+12.f),y+80.f,fsm,C_DIM,StringAlignmentNear,s3,18);
     srt_slider(gr,ID_SRT_OPACITY,RectF(ix+2*(s3+12.f),y+99.f,s3,32.f),g.s.srt_opacity,0,100,fsm);
     y+=154.f;
 
-    /* 3. Positioning & Interactive Preview side by side */
-    cat_bar(slt(st::SEC_PLACE),y,g.s.srt_free!=0);
-    const float lw=iw*0.48f,rx=ix+lw+18.f,rw=iw-lw-18.f;
+    /* 3. Positioning & Interactive Preview side by side (always free & separated) */
+    cat_bar(slt(st::SEC_PLACE),y,true);
+    const float lw=iw*0.38f,rx=ix+lw+18.f,rw=iw-lw-18.f;
     float win_note_h=0.f;
     if(g.s.srt_window){
-        RectF used;gr.MeasureString(T(S_SRT_WINDOW_HINT),-1,&fsm,RectF(0,0,lw,60),&sf,&used);
-        win_note_h=used.Height+8.f;
+        RectF used;gr.MeasureString(T(S_SRT_WINDOW_HINT),-1,&fsm,RectF(0,0,lw,80),&sf,&used);
+        win_note_h=used.Height+10.f;
+    }
+    float hint_h=0.f;
+    {
+        RectF used;gr.MeasureString(slt(st::HINT),-1,&fsm,RectF(0,0,lw,100),&sf,&used);
+        hint_h=used.Height+10.f;
     }
     const float prev_h=std::round(rw*9.f/16.f);
-    float hint_h=0.f;
-    if(g.s.srt_free){
-        RectF used;gr.MeasureString(slt(st::HINT),-1,&fsm,RectF(0,0,rw,80),&sf,&used);
-        hint_h=used.Height+6.f;
-    }
-    const float left_h=274.f+win_note_h;
-    const float right_h=32.f+prev_h+(g.s.srt_free?(10.f+hint_h+12.f):16.f);
+    const float left_h=72.f+win_note_h+hint_h+16.f;
+    const float right_h=32.f+prev_h+16.f;
     const float box_h=std::max(left_h,right_h);
     draw_box(x,y,w,box_h);
 
-    /* Left column: dropdowns + Free/Separate toggles */
+    /* Left column: Where to show SRT + drag hint */
     float ly=y+12.f;
     text(gr,T(S_SRT_SHOW_IN),ix,ly,fsm,C_DIM,StringAlignmentNear,lw,18);
     dropdown(gr,RectF(ix,ly+19.f,lw,30.f),T(g.s.srt_window?S_SRT_IN_WINDOW:S_SRT_IN_GAME),ID_DD_SRT_WINDOW,body);
-    ly+=56.f;
+    ly+=58.f;
     if(g.s.srt_window){
         note(T(S_SRT_WINDOW_HINT),RectF(ix,ly,lw,win_note_h));
         ly+=win_note_h;
     }
-    const float sub_w=(lw-10.f)/2.f;
-    text(gr,T(S_SRT_CORNER),ix,ly,fsm,C_DIM,StringAlignmentNear,sub_w,18);
-    dropdown(gr,RectF(ix,ly+19.f,sub_w,30.f),(g.s.srt_free?slt(st::FREE):T(S_SRT_TL+g.s.srt_corner)),ID_DD_SRT_CORNER,body,!g.s.srt_free);
-    text(gr,T(S_SRT_INV_POS),ix+sub_w+10.f,ly,fsm,C_DIM,StringAlignmentNear,sub_w,18);
-    dropdown(gr,RectF(ix+sub_w+10.f,ly+19.f,sub_w,30.f),(g.s.srt_free&&g.s.srt_separate?slt(st::SEPARATE):T(g.s.srt_inventory_below?S_SRT_INV_BELOW:S_SRT_INV_SIDE)),ID_DD_SRT_INVPOS,body,!(g.s.srt_free&&g.s.srt_separate));
-    ly+=58.f;
-    option_card(gr,ix,ly,lw,64.f,g.s.srt_free,ID_SRT_FREE,slt(st::FREE),slt(st::FREE_DESC),body,fsm);
-    ly+=70.f;
-    option_card(gr,ix,ly,lw,64.f,g.s.srt_separate,ID_SRT_SEPARATE,slt(st::SEPARATE),slt(st::SEPARATE_DESC),body,fsm);
+    note(slt(st::HINT),RectF(ix,ly,lw,hint_h));
 
-    /* Right column: 16:9 screen preview */
+    /* Right column: big 16:9 interactive screen preview */
     text(gr,slt(st::PREVIEW),rx,y+12.f,fsm,C_DIM,StringAlignmentNear,rw,18);
     g_srt_preview_rect=RectF(rx,y+32.f,rw,prev_h);
     {
@@ -3351,25 +3355,18 @@ void draw_srt(Graphics& gr,const Font& head,const Font& body,const Font& fsm)
         Pen grid(Color(255,30,27,31),1);
         for(int gx=1;gx<4;gx++)gr.DrawLine(&grid,area.X+area.Width*gx/4.f,area.Y+1.f,area.X+area.Width*gx/4.f,area.Y+area.Height-1.f);
         for(int gy=1;gy<3;gy++)gr.DrawLine(&grid,area.X+1.f,area.Y+area.Height*gy/3.f,area.X+area.Width-1.f,area.Y+area.Height*gy/3.f);
-        if(g.s.srt_free){
-            for(int i=0;i<(g.s.srt_separate?2:1);i++){
-                const auto panel=srt_layout_panel(i);
-                SolidBrush fill(i?Color(235,58,47,24):Color(235,48,22,28));
-                Pen border(i?gold:C_RED_HI,1.5f);
-                gr.FillRectangle(&fill,panel);gr.DrawRectangle(&border,panel);
-                const std::wstring name=i?T(S_SRT_INVENTORY):T(S_SRT_HEALTH);
-                text(gr,name,panel.X+5,panel.Y+5,fsm,C_TEXT,StringAlignmentNear,panel.Width-10,22);
-                hit(panel.X,panel.Y,panel.Width,panel.Height,i?ID_SRT_INV_MOVE:ID_SRT_MAIN_MOVE);
-            }
-            note(slt(st::HINT),RectF(rx,area.Y+area.Height+10.f,rw,hint_h));
-        }else{
-            /* Show fixed corner indicator when Free Move is off */
-            const float pw=area.Width*0.26f,ph=area.Height*0.36f;
-            const float px=(g.s.srt_corner&1)?(area.X+area.Width-pw-8.f):(area.X+8.f);
-            const float py=(g.s.srt_corner&2)?(area.Y+area.Height-ph-8.f):(area.Y+8.f);
-            SolidBrush fill(Color(190,41,36,38));Pen border(C_FIELD_BD,1.2f);
-            gr.FillRectangle(&fill,px,py,pw,ph);gr.DrawRectangle(&border,px,py,pw,ph);
-            text(gr,T(S_SRT_HEALTH),px+6,py+6,fsm,C_DIM,StringAlignmentNear,pw-12,20);
+        {
+            std::wstring scr=lx(design::DISPLAY);CharUpperBuffW(scr.data(),(DWORD)scr.size());
+            text(gr,scr,area.X,area.Y,head,Color(72,225,214,200),StringAlignmentCenter,area.Width,area.Height);
+        }
+        for(int i=0;i<(inv_on?2:1);i++){
+            const auto panel=srt_layout_panel(i);
+            SolidBrush fill(i?Color(235,58,47,24):Color(235,48,22,28));
+            Pen border(i?gold:C_RED_HI,1.5f);
+            gr.FillRectangle(&fill,panel);gr.DrawRectangle(&border,panel);
+            const std::wstring name=i?T(S_SRT_INVENTORY):T(S_SRT_HEALTH);
+            text(gr,name,panel.X+5,panel.Y+5,fsm,C_TEXT,StringAlignmentNear,panel.Width-10,22);
+            hit(panel.X,panel.Y,panel.Width,panel.Height,i?ID_SRT_INV_MOVE:ID_SRT_MAIN_MOVE);
         }
     }
     y+=box_h+14.f;
@@ -3544,7 +3541,10 @@ float combo_line(Graphics& gr, const std::wstring& t, float x, float y, float w,
     auto glued = [&](size_t i) {
         if (i + 1 >= units.size() || units[i + 1].brk) return false;
         const std::wstring v = trimmed(i);
-        return v.empty() || v == L"·" || v.back() == L':';   /* spaces, "·", "Label:" */
+        if (v.empty() || v == L"·" || v.back() == L':' || v.back() == L'(' || v.back() == L'（') return true;
+        const std::wstring nxt = trimmed(i + 1);
+        if (!nxt.empty() && (nxt[0] == L')' || nxt[0] == L'）' || nxt[0] == L',' || nxt[0] == L'.')) return true;
+        return false;
     };
     std::vector<int> line_of(units.size(), 0);
     std::vector<char> skip(units.size(), 0);

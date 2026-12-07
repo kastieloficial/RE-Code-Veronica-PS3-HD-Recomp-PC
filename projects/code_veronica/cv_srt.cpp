@@ -27,7 +27,7 @@ using namespace Gdiplus;
 namespace {
 struct Config {
     bool enabled=false,name=true,health=true,time=true,lrt=false,stats=true,inventory=false,inventory_below=false,window=false,border=true;
-    bool free=false,separate=false;
+    bool free=true,separate=true;
     int inventory_scale=100,main_x=0,main_y=0,inv_x=1000,inv_y=0;
     cv_srt_i18n::Language lang=cv_srt_i18n::EN;
     int enemies=3,scale=100,corner=0,opacity=70,boss_bar=0;   // boss_bar: 0 in the panel, 1 top centre, 2 bottom centre
@@ -133,34 +133,95 @@ Bitmap* boss_photo(const Boss& b) {
     return art(b.photo);
 }
 // ---- The boss bar's art ----------------------------------------------------
-// Kastiel's drawing (launcher_art/srt_bossbar[_small]_*.png): the frame with
-// its channel cut out, and the channel full and empty. Sizes are in the
+// Per-boss frames (launcher_art/srt_bossbar[_<boss>][_small]_frame.png) plus
+// shared life textures (srt_bossbar[_small]_fill/empty.png). Sizes are in the
 // drawing's pixels; the channel is the rectangle the life fills.
-struct BarArt {const wchar_t *frame,*fill,*empty;float w,h,cx,cy,cw,ch;};
-const BarArt wide_art{L"SRT_BOSSBAR_FRAME",L"SRT_BOSSBAR_FILL",L"SRT_BOSSBAR_EMPTY",1642,180,157,86,1318,32};
-const BarArt small_art{L"SRT_BOSSBAR_SMALL_FRAME",L"SRT_BOSSBAR_SMALL_FILL",L"SRT_BOSSBAR_SMALL_EMPTY",912,172,146,86,608,32};
+struct BarArt {const wchar_t *frame,*fill,*empty;float w,h,cx,cy,cw,ch,gem_y,center_top;};
+const BarArt& boss_wide_art(int type) {
+    static const BarArt albinoid    {L"SRT_BOSSBAR_ALBINOID_FRAME",    L"SRT_BOSSBAR_FILL",L"SRT_BOSSBAR_EMPTY",1360,245, 92,110,1176,63,70,3};
+    static const BarArt alexia1     {L"SRT_BOSSBAR_ALEXIA1_FRAME",     L"SRT_BOSSBAR_FILL",L"SRT_BOSSBAR_EMPTY",1360,250,168,111,1024,64,72,3};
+    static const BarArt alexia3     {L"SRT_BOSSBAR_ALEXIA3_FRAME",     L"SRT_BOSSBAR_FILL",L"SRT_BOSSBAR_EMPTY",1360,245,190,129, 980,64,92,30};
+    static const BarArt anatomist   {L"SRT_BOSSBAR_ANATOMIST_FRAME",   L"SRT_BOSSBAR_FILL",L"SRT_BOSSBAR_EMPTY",1360,242,118,103,1124,69,52,18};
+    static const BarArt nosferatu   {L"SRT_BOSSBAR_NOSFERATU_FRAME",   L"SRT_BOSSBAR_FILL",L"SRT_BOSSBAR_EMPTY",1360,225,128,116,1104,64,72,3};
+    static const BarArt steve       {L"SRT_BOSSBAR_STEVE_FRAME",       L"SRT_BOSSBAR_FILL",L"SRT_BOSSBAR_EMPTY",1360,320,224,175, 912,63,142,96};
+    static const BarArt tyrant      {L"SRT_BOSSBAR_TYRANT_FRAME",      L"SRT_BOSSBAR_FILL",L"SRT_BOSSBAR_EMPTY",1360,230,150, 77,1060,68,44,3};
+    static const BarArt gulp_worm   {L"SRT_BOSSBAR_GULP_WORM_FRAME",   L"SRT_BOSSBAR_FILL",L"SRT_BOSSBAR_EMPTY",1360,210,136, 93,1088,68,68,27};
+    static const BarArt giant_spider{L"SRT_BOSSBAR_GIANT_SPIDER_FRAME",L"SRT_BOSSBAR_FILL",L"SRT_BOSSBAR_EMPTY",1360,292,198,114, 964,67,72,15};
+    switch(type) {
+    case 2:  return gulp_worm;
+    case 12: return alexia1;
+    case 13: return alexia3;
+    case 14: return alexia3;
+    case 15: return nosferatu;
+    case 17: return steve;
+    case 19: return tyrant;
+    case 22: return albinoid;
+    case 23: return giant_spider;
+    case 26: return anatomist;
+    default: return alexia3;
+    }
+}
+const BarArt& boss_small_art(int type) {
+    static const BarArt albinoid    {L"SRT_BOSSBAR_ALBINOID_SMALL_FRAME",    L"SRT_BOSSBAR_SMALL_FILL",L"SRT_BOSSBAR_SMALL_EMPTY",720,186, 70, 84,580,48,53,3};
+    static const BarArt alexia1     {L"SRT_BOSSBAR_ALEXIA1_SMALL_FRAME",     L"SRT_BOSSBAR_SMALL_FILL",L"SRT_BOSSBAR_SMALL_EMPTY",720,190,127, 84,466,48,55,3};
+    static const BarArt alexia3     {L"SRT_BOSSBAR_ALEXIA3_SMALL_FRAME",     L"SRT_BOSSBAR_SMALL_FILL",L"SRT_BOSSBAR_SMALL_EMPTY",720,180,144, 98,432,49,70,22};
+    static const BarArt anatomist   {L"SRT_BOSSBAR_ANATOMIST_SMALL_FRAME",   L"SRT_BOSSBAR_SMALL_FILL",L"SRT_BOSSBAR_SMALL_EMPTY",720,187, 87, 80,546,54,40,14};
+    static const BarArt nosferatu   {L"SRT_BOSSBAR_NOSFERATU_SMALL_FRAME",   L"SRT_BOSSBAR_SMALL_FILL",L"SRT_BOSSBAR_SMALL_EMPTY",720,172, 98, 88,524,49,55,3};
+    static const BarArt steve       {L"SRT_BOSSBAR_STEVE_SMALL_FRAME",       L"SRT_BOSSBAR_SMALL_FILL",L"SRT_BOSSBAR_SMALL_EMPTY",720,243,170,133,380,48,108,72};
+    static const BarArt tyrant      {L"SRT_BOSSBAR_TYRANT_SMALL_FRAME",      L"SRT_BOSSBAR_SMALL_FILL",L"SRT_BOSSBAR_SMALL_EMPTY",720,179,117, 60,486,53,35,3};
+    static const BarArt gulp_worm   {L"SRT_BOSSBAR_GULP_WORM_SMALL_FRAME",   L"SRT_BOSSBAR_SMALL_FILL",L"SRT_BOSSBAR_SMALL_EMPTY",720,165,107, 73,506,54,54,21};
+    static const BarArt giant_spider{L"SRT_BOSSBAR_GIANT_SPIDER_SMALL_FRAME",L"SRT_BOSSBAR_SMALL_FILL",L"SRT_BOSSBAR_SMALL_EMPTY",720,214,146, 84,428,50,54,11};
+    switch(type) {
+    case 2:  return gulp_worm;
+    case 12: return alexia1;
+    case 13: return alexia3;
+    case 14: return alexia3;
+    case 15: return nosferatu;
+    case 17: return steve;
+    case 19: return tyrant;
+    case 22: return albinoid;
+    case 23: return giant_spider;
+    case 26: return anatomist;
+    default: return alexia3;
+    }
+}
 float art_height(const BarArt& art,float width) {return width*art.h/art.w;}
-// Both designs, resized to the exact pixels they cover on screen and packed
-// into one atlas, so the backend draws them 1:1 and they stay sharp at any
-// resolution. Redone only when a size changes.
+// Active boss bar designs only, resized to the exact pixels they cover on
+// screen and packed into one atlas, plus a tiny 32x32 soft radial glow sprite.
 struct AtlasRect {int x=0,y=0,w=0,h=0;};
-struct BarImages {AtlasRect frame,fill,empty;int cx=0,cy=0;bool ok=false;};
-struct Atlas {std::vector<uint32_t> rgba;uint32_t w=1,h=1;uint64_t gen=0;int small_w=-1,wide_w=-1;BarImages compact,wide;} atlas;
-void prepare_atlas(int small_w,int wide_w) {
-    if(atlas.small_w==small_w&&atlas.wide_w==wide_w)return;
-    atlas.small_w=small_w;atlas.wide_w=wide_w;atlas.compact={};atlas.wide={};
+struct BarImages {AtlasRect frame,fill,empty;int cx=0,cy=0,gem_y=0;bool ok=false;};
+struct Atlas {
+    std::vector<uint32_t> rgba;uint32_t w=1,h=1;uint64_t gen=0;
+    int small_w=-1,wide_w=-1,wide_type=-1;
+    std::vector<int> small_types;
+    std::map<int,BarImages> compact;
+    BarImages wide;
+    AtlasRect glow{};
+    const BarImages* find_small(int type) const {auto it=compact.find(type);return it!=compact.end()&&it->second.ok?&it->second:nullptr;}
+} atlas;
+void prepare_atlas(int small_w,int wide_w,const std::vector<int>& small_types,int wide_type) {
+    if(atlas.small_w==small_w&&atlas.wide_w==wide_w&&atlas.small_types==small_types&&atlas.wide_type==wide_type)return;
+    atlas.small_w=small_w;atlas.wide_w=wide_w;atlas.small_types=small_types;atlas.wide_type=wide_type;
+    atlas.compact.clear();atlas.wide={};atlas.glow={};
     struct Piece {Bitmap* source;int w,h;AtlasRect* at;};std::vector<Piece> pieces;
-    auto plan=[&](const BarArt& art,int width,BarImages& out) {
-        Bitmap *frame=resource_image(art.frame),*fill=resource_image(art.fill),*empty=resource_image(art.empty);
-        if(width<8||!frame||!fill||!empty)return;
-        const float s=width/art.w;
-        out.cx=int(std::lround(art.cx*s));out.cy=int(std::lround(art.cy*s));
-        const int cw=std::max(1,int(std::lround((art.cx+art.cw)*s))-out.cx),ch=std::max(1,int(std::lround((art.cy+art.ch)*s))-out.cy);
-        pieces.push_back({frame,width,std::max(1,int(std::lround(art.h*s))),&out.frame});
+    auto plan=[&](const BarArt& art,const BarArt& fallback,int width,BarImages& out) {
+        if(width<8)return;
+        const BarArt* use=&art;
+        Bitmap *frame=resource_image(use->frame);
+        if(!frame&&use!=&fallback) {use=&fallback;frame=resource_image(use->frame);}
+        Bitmap *fill=resource_image(use->fill),*empty=resource_image(use->empty);
+        if(!frame||!fill||!empty)return;
+        const float s=width/use->w;
+        out.cx=int(std::lround(use->cx*s));out.cy=int(std::lround(use->cy*s));
+        out.gem_y=int(std::lround(use->gem_y*s));
+        const int cw=std::max(1,int(std::lround((use->cx+use->cw)*s))-out.cx),ch=std::max(1,int(std::lround((use->cy+use->ch)*s))-out.cy);
+        pieces.push_back({frame,width,std::max(1,int(std::lround(use->h*s))),&out.frame});
         pieces.push_back({fill,cw,ch,&out.fill});pieces.push_back({empty,cw,ch,&out.empty});out.ok=true;
     };
-    plan(small_art,small_w,atlas.compact);plan(wide_art,wide_w,atlas.wide);
+    for(int t:small_types)plan(boss_small_art(t),boss_small_art(14),small_w,atlas.compact[t]);
+    if(wide_w>=8&&wide_type>=0)plan(boss_wide_art(wide_type),boss_wide_art(14),wide_w,atlas.wide);
     int w=1,h=0;for(auto& p:pieces) {*p.at={0,h,p.w,p.h};w=std::max(w,p.w);h+=p.h+2;}
+    if(!pieces.empty()) {atlas.glow={0,h,32,32};w=std::max(w,32);h+=34;}
     atlas.w=uint32_t(w);atlas.h=uint32_t(std::max(1,h));atlas.rgba.assign(size_t(atlas.w)*atlas.h,0);atlas.gen++;
     for(const auto& p:pieces) {
         Bitmap out(p.w,p.h,PixelFormat32bppARGB);
@@ -179,6 +240,22 @@ void prepare_atlas(int small_w,int wide_w) {
         }
         out.UnlockBits(&d);
     }
+    // Synthesize the 32x32 soft circular radial glow (white RGB, smooth Gaussian alpha -> 0 at edge).
+    if(atlas.glow.w==32) {
+        for(int y=0;y<32;y++) {
+            uint32_t* to=atlas.rgba.data()+size_t(atlas.glow.y+y)*atlas.w+atlas.glow.x;
+            const float dy=(y+0.5f-16.f)/14.5f;
+            for(int x=0;x<32;x++) {
+                const float dx=(x+0.5f-16.f)/14.5f;
+                const float d2=dx*dx+dy*dy;
+                if(d2>=1.f){to[x]=0;continue;}
+                const float fall=(1.f-d2);
+                const float g=std::exp(-d2*3.4f)*fall*fall;
+                const uint32_t a=uint32_t(std::clamp(std::lround(255.f*g),0l,255l));
+                to[x]=(a<<24)|0x00ffffffu;
+            }
+        }
+    }
 }
 struct Canvas {
     cv_srt_i18n::Language lang;
@@ -194,8 +271,15 @@ struct Canvas {
         static std::map<Key,std::unique_ptr<Bitmap>> cache;static size_t bytes=0;
         const int pw=std::max(1,int(std::ceil(w*scale))),ph=std::max(1,int(std::ceil(h*scale)));
         const bool rtl=cv_srt_i18n::rtl_text(value);
-        const std::wstring face=serif?L"Georgia":cv_srt_i18n::font_face(lang,bold);
-        const int flags=(bold?1:0)|(right?2:0)|(serif?4:0)|(wrap?8:0)|(ellipsis?16:0)|(rtl?32:0)|(centred?64:0)|(shrink_to_fit?128:0);
+        bool has_digit=false,only_num=true;
+        for(wchar_t ch:value) {
+            if(ch>=L'0'&&ch<=L'9')has_digit=true;
+            else if(ch!=L' '&&ch!=L'/'&&ch!=L':'&&ch!=L'%'&&ch!=L'.'&&ch!=L','&&ch!=L'-'&&ch!=L'+'&&ch!=L'\u2014')only_num=false;
+        }
+        const bool is_num=has_digit&&only_num;
+        std::wstring face=is_num?L"Bahnschrift SemiBold":(serif?L"Georgia":cv_srt_i18n::font_face(lang,bold));
+        const int fstyle=(is_num||bold||serif)?FontStyleBold:FontStyleRegular;
+        const int flags=(bold?1:0)|(right?2:0)|(serif?4:0)|(wrap?8:0)|(ellipsis?16:0)|(rtl?32:0)|(centred?64:0)|(shrink_to_fit?128:0)|(is_num?256:0);
         Key key{value,face,pw,ph,int(std::lround(size*scale*64)),flags,c.GetValue()};
         auto found=cache.find(key);
         if(found==cache.end()) {
@@ -205,19 +289,21 @@ struct Canvas {
             hg.Clear(Color(0,0,0,0));hg.ScaleTransform(2,2);
             hg.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
             FontFamily family(face.c_str());
+            if(family.GetLastStatus()!=Ok)face=L"Segoe UI";
+            FontFamily resolved(face.c_str());
             float fitted_size=size*scale;
             if(shrink_to_fit&&!value.empty()) {
                 // Use the same family and GDI+ metrics as the cached tile.
                 // Keep room for the shadow/halo at either edge of the slot.
                 const float available=std::max(1.f,float(pw)-3.f);
                 for(int pass=0;pass<3;pass++) {
-                    Font probe(&family,fitted_size,FontStyleRegular,UnitPixel);
+                    Font probe(&resolved,fitted_size,fstyle,UnitPixel);
                     RectF bounds;hg.MeasureString(value.c_str(),-1,&probe,PointF(0,0),&bounds);
                     if(bounds.Width<=available||bounds.Width<=0)break;
                     fitted_size*=available/bounds.Width;
                 }
             }
-            Font font(&family,fitted_size,FontStyleRegular,UnitPixel);
+            Font font(&resolved,fitted_size,fstyle,UnitPixel);
             StringFormat format;format.SetLineAlignment(StringAlignmentCenter);
             // Under RTL, Near is the right edge: swap so Arabic keeps the same layout slots.
             format.SetAlignment(centred?StringAlignmentCenter:right!=rtl?StringAlignmentFar:StringAlignmentNear);
@@ -296,9 +382,42 @@ struct Canvas {
         text(upper(label),18,y,268,14.5f,red,true,false,false,22);line(18,y+23,286,y+23,Color(255,67,39,35));
     }
     void bar(float x,float y,float w,float h,float ratio,Color c) {
-        box(x+1,y+1,w+2,h+2,Color(155,0,0,0));
-        box(x-1,y-1,w+2,h+2,Color(205,0,0,0));
-        box(x,y,w,h,Color(255,40,35,34));box(x,y,w*std::clamp(ratio,0.f,1.f),h,c);
+        const float r=std::clamp(ratio,0.f,1.f),fw=w*r;
+        // Dark outer shadow + subtle metallic rim + recessed channel gradient
+        box(x+1,y+1,w+2,h+2,Color(150,0,0,0));
+        box(x-1.5f,y-1.5f,w+3,h+3,Color(55,225,214,200));
+        box(x-1,y-1,w+2,h+2,Color(225,10,9,11));
+        {
+            LinearGradientBrush ch(PointF(x,y),PointF(x,y+h),Color(255,18,15,18),Color(255,34,29,32));
+            g.FillRectangle(&ch,x,y,w,h);
+        }
+        if(fw>0.5f) {
+            auto scale_c=[](Color s,float k,int add){
+                return Color(s.GetA(),
+                    BYTE(std::clamp(int(s.GetR()*k+add),0,255)),
+                    BYTE(std::clamp(int(s.GetG()*k+add),0,255)),
+                    BYTE(std::clamp(int(s.GetB()*k+add),0,255)));
+            };
+            const Color dark=scale_c(c,0.48f,0),hi=scale_c(c,1.15f,36);
+            LinearGradientBrush fg(PointF(x,y),PointF(x+std::max(1.f,w),y),dark,hi);
+            const Color cols[3]={dark,c,hi};const REAL pos[3]={0.f,.38f,1.f};
+            fg.SetInterpolationColors(cols,pos,3);
+            g.FillRectangle(&fg,x,y,fw,h);
+            // Top glass specular sheen + bottom depth
+            LinearGradientBrush gl(PointF(x,y),PointF(x,y+h),Color(92,255,255,255),Color(86,0,0,0));
+            const Color gcols[4]={Color(92,255,255,255),Color(14,255,255,255),Color(0,0,0,0),Color(86,0,0,0)};
+            const REAL gpos[4]={0.f,.38f,.58f,1.f};
+            gl.SetInterpolationColors(gcols,gpos,4);
+            g.FillRectangle(&gl,x,y,fw,h);
+            // Hot leading edge when partially filled
+            if(r<0.995f) {
+                const float ew=std::min(fw,6.f);
+                LinearGradientBrush eg(PointF(x+fw-ew,y),PointF(x+fw,y),Color(0,255,255,255),Color(235,255,252,240));
+                g.FillRectangle(&eg,x+fw-ew,y,ew,h);
+            }
+        }
+        // Subtle 25% segment notches
+        for(int q=1;q<4;q++)box(std::round(x+w*q*.25f),y,1,h,Color(95,0,0,0));
     }
 };
 // What one part of the SRT draws, in screen pixels: its cached quads, then
@@ -307,70 +426,404 @@ struct Canvas {
 // screen are separate, so the bar can stay over the game while the panel
 // goes to its own window.
 struct ArtSprite {float x,y,w,h;AtlasRect src;bool over;};
-struct BossFx {float x,y,w,h,fill,scale;};   // a channel and its filled width
-struct Layer {std::vector<rsx_ui_quad> base;std::vector<ArtSprite> art;std::vector<BossFx> fx;};
+struct BossFx {
+    float x,y,w,h,ratio,scale;        // channel rect and target HP ratio
+    float fx,fy,fw,fh,gem_x,gem_y;    // full frame rect + centre emblem/heart coords
+    AtlasRect fill_src;               // real fill texture rect in atlas
+    int boss_type;
+    bool wide;
+};
+struct Layer {std::vector<rsx_ui_quad> base;std::vector<rsx_ui_quad> over;std::vector<ArtSprite> art;std::vector<BossFx> fx;};
 Layer panel_layer,centre_layer,inventory_layer;
 struct PanelBounds {float x=0,y=0,w=0,h=0;bool contains(float px,float py) const {return w>0&&h>0&&px>=x&&py>=y&&px<x+w&&py<y+h;}};
 PanelBounds panel_bounds[2];uint32_t layout_width=0,layout_height=0;
 struct MouseDrag {int panel=-1;bool down=false,dirty=false;float grab_x=0,grab_y=0;} mouse_drag;
 std::vector<rsx_ui_quad> quads;std::vector<rsx_ui_sprite> sprites;
 size_t base_count=0;uint64_t base_gen=0;
-struct PulseArea {float x=0,y=0,w=0,scale=1;uint32_t color=0;bool dead=false;} pulse;
+struct PulseArea {float x=0,y=0,w=0,scale=1;uint32_t color=0;int condition=SRT_FINE;bool dead=false;} pulse;
+struct HealthBarFx {float x=0,y=0,w=0,h=0,ratio=0,scale=1;int condition=SRT_FINE;bool active=false;} hp_fx;
+static float s_hp_trail=1.f;
+static ULONGLONG s_hp_trail_ms=0;
+struct DamageChunk {float from,to;ULONGLONG t0;};
+struct BossAnimState {
+    float display_ratio=1.f,last_ratio=1.f;
+    ULONGLONG flash_until=0,last_ms=0;
+    std::vector<DamageChunk> chunks;
+};
+static std::map<int,BossAnimState> s_boss_anim;
+static float boss_hash(uint32_t n) {
+    n=(n^61u)^(n>>16);n=n+(n<<3);n=n^(n>>4);n=n*0x27d4eb2du;n=n^(n>>15);
+    return float(n&0xffffu)/65535.f;
+}
+// Hardware-interpolated soft circular radial glow sprite (1 sprite = 1 smooth circle, ZERO squares).
+static void push_soft_glow(float cx,float cy,float r,uint32_t rgb,float alpha) {
+    if(r<1.f||alpha<2.f||atlas.glow.w!=32)return;
+    const uint32_t a=uint32_t(std::clamp(std::lround(alpha),0l,255l));
+    if(a<=1)return;
+    const float u0=atlas.glow.x/float(atlas.w),v0=atlas.glow.y/float(atlas.h);
+    const float u1=(atlas.glow.x+atlas.glow.w)/float(atlas.w),v1=(atlas.glow.y+atlas.glow.h)/float(atlas.h);
+    sprites.push_back({cx-r,cy-r,r*2.f,r*2.f,u0,v0,u1,v1,(a<<24)|(rgb&0xffffffu),uint32_t(quads.size())});
+}
+// Thin jagged organic lightning bolt built from smooth circular glow dots along the polyline (ZERO squares).
+static void push_lightning_bolt(float x0,float y0,float x1,float y1,uint32_t seed,float amp,float s,int depth) {
+    float px[8],py[8];
+    const int segs=7;
+    px[0]=x0;py[0]=y0;px[segs]=x1;py[segs]=y1;
+    for(int i=1;i<segs;i++) {
+        const float f=float(i)/float(segs);
+        const float rnd=boss_hash(seed*31u+uint32_t(i*17))-0.5f;
+        px[i]=x0+(x1-x0)*f;
+        py[i]=y0+(y1-y0)*f+rnd*amp*std::sin(f*3.14159f);
+    }
+    const float step=std::max(1.8f,2.4f*s);
+    const float halo_r=(depth?2.6f:4.0f)*s;
+    const float core_r=(depth?1.0f:1.6f)*s;
+    for(int i=0;i<segs;i++) {
+        const float dx=px[i+1]-px[i],dy=py[i+1]-py[i];
+        const float len=std::sqrt(dx*dx+dy*dy);
+        const int n=std::max(1,int(std::ceil(len/step)));
+        for(int k=0;k<=n;k++) {
+            const float f=float(k)/float(n);
+            const float x=px[i]+dx*f,y=py[i]+dy*f;
+            push_soft_glow(x,y,halo_r,0x28c8ffu,depth?95.f:125.f);
+            push_soft_glow(x,y,core_r,0xeefaffu,depth?195.f:240.f);
+        }
+    }
+    if(!depth) {
+        const float dir=boss_hash(seed*47u+9u)>0.5f?1.f:-1.f;
+        push_lightning_bolt(px[3],py[3],px[3]+(x1-x0)*0.28f,py[3]+dir*(10.f*s+std::fabs(amp)*0.35f),seed+97u,amp*0.55f,s,1);
+    }
+}
+// Drawn BEHIND the boss frame (strictly inside the life channel):
+// Style 3 ("Clarão + Dissolve Suave"): smooth eased life bar + dissolving bright
+// textured damage chunks + living shimmer + soft cut-edge glow.
 void animate_bosses(const std::vector<BossFx>& fx) {
     if(fx.empty())return;
-    const double t=double(GetTickCount64()%1000000)/1000.0;
-    // The life breathes once every 1.4 s.
+    const ULONGLONG now_ms=GetTickCount64();
+    const double t=double(now_ms%1000000)/1000.0;
     const float bright=float(.5+.5*std::sin(t*4.5));
     for(const auto& b:fx) {
-        if(b.fill<1)continue;
-        quads.push_back({b.x,b.y,b.fill,b.h,uint32_t(std::lround(70*bright))<<24|0xff6e5a,0});
-        // A glow that crosses only the life left, slowly, then rests.
-        const float band=40*b.scale,speed=55*b.scale,run=(b.fill+band)/speed,period=run+1.2f;
-        const float centre=float(std::fmod(t,double(period)))*speed-band*.5f;
-        for(int x=int(std::floor(centre-band*.5f));x<int(std::ceil(centre+band*.5f));x++) {
-            if(x<0||x>=int(b.fill))continue;
-            const float d=(x+.5f-centre)/(band*.28f);
-            const uint32_t alpha=uint32_t(std::lround(150*std::exp(-d*d)));
-            if(alpha)quads.push_back({b.x+x,b.y,1,b.h,alpha<<24|0xffebc8,0});
+        const float target=std::clamp(b.ratio,0.f,1.f);
+        const int key=(b.boss_type<<1)|(b.wide?1:0);
+        auto& st=s_boss_anim[key];
+        const float dt=st.last_ms?std::min(0.1f,float(now_ms-st.last_ms)/1000.f):0.f;
+        if(st.last_ms==0) {st.display_ratio=target;st.last_ratio=target;}
+        st.last_ms=now_ms;
+        if(target>st.last_ratio+0.002f) {
+            st.display_ratio=target;st.chunks.clear();
+        } else if(target<st.last_ratio-0.002f) {
+            if(st.chunks.size()>=8)st.chunks.erase(st.chunks.begin());
+            st.chunks.push_back({target,st.last_ratio,now_ms});
+            st.flash_until=now_ms+260;
         }
-        // The hot edge where the life ends, as in the drawing.
-        const float edge=std::max(1.f,std::round(1.5f*b.scale)),glow=std::min(b.fill,edge*4);
-        quads.push_back({b.x+b.fill-glow,b.y,glow,b.h,uint32_t(std::lround(60+50*bright))<<24|0xffa040,0});
-        quads.push_back({b.x+b.fill-edge,b.y,edge,b.h,0xe0ffe0a0u,0});
+        st.last_ratio=target;
+        if(st.display_ratio>target) {
+            const float diff=st.display_ratio-target;
+            st.display_ratio=std::max(target,st.display_ratio-std::max(diff*11.f,0.12f)*dt);
+        } else st.display_ratio=target;
+
+        const float fill_u0=b.fill_src.x/float(atlas.w),fill_v0=b.fill_src.y/float(atlas.h);
+        const float fill_uw=b.fill_src.w/float(atlas.w),fill_v1=(b.fill_src.y+b.fill_src.h)/float(atlas.h);
+
+        // 1) Dissolving bright textured damage chunks (uses real cracked bar texture!)
+        for(size_t i=0;i<st.chunks.size();) {
+            const float age=float(now_ms-st.chunks[i].t0)/420.f;
+            if(age>=1.f) {st.chunks.erase(st.chunks.begin()+ptrdiff_t(i));continue;}
+            const float f0=std::clamp(st.chunks[i].from,0.f,1.f),f1=std::clamp(st.chunks[i].to,0.f,1.f);
+            if(f1>f0+0.001f) {
+                const float fade=(1.f-age)*(1.f-age);
+                const uint32_t a=uint32_t(std::clamp(std::lround(fade*235.f),0l,255l));
+                const float x0=b.x+b.w*f0,cw=b.w*(f1-f0);
+                // Real bar texture tinted bright warm-white, dissolving smoothly
+                sprites.push_back({x0,b.y,cw,b.h,fill_u0+fill_uw*f0,fill_v0,fill_u0+fill_uw*f1,fill_v1,(a<<24)|0xfff2eeu,uint32_t(quads.size())});
+                // Subtle bright flash wash right at impact (first ~45% of fade)
+                if(age<0.45f) {
+                    const uint32_t fa=uint32_t(std::clamp(std::lround((1.f-age/0.45f)*135.f),0l,255l));
+                    quads.push_back({x0,b.y,cw,b.h,(fa<<24)|0xfff5f0u,0});
+                }
+            }
+            i++;
+        }
+
+        // 2) Main smooth-sliding red life texture
+        const float filled=b.w*st.display_ratio;
+        if(filled>=0.5f) {
+            sprites.push_back({b.x,b.y,filled,b.h,fill_u0,fill_v0,fill_u0+fill_uw*st.display_ratio,fill_v1,0xffffffffu,uint32_t(quads.size())});
+            // Living pulse + slow horizontal shimmer sweep
+            quads.push_back({b.x,b.y,filled,b.h,uint32_t(std::lround(56*bright))<<24|0xff6e5a,0});
+            const float band=40*b.scale,speed=55*b.scale,run=(filled+band)/speed,period=run+1.2f;
+            const float centre=float(std::fmod(t,double(period)))*speed-band*.5f;
+            for(int x=int(std::floor(centre-band*.5f));x<int(std::ceil(centre+band*.5f));x++) {
+                if(x<0||x>=int(filled))continue;
+                const float d=(x+.5f-centre)/(band*.28f);
+                const uint32_t alpha=uint32_t(std::lround(140*std::exp(-d*d)));
+                if(alpha)quads.push_back({b.x+x,b.y,1,b.h,alpha<<24|0xffebc8,0});
+            }
+            // Soft cut-edge glow (hidden at 100%)
+            if(st.display_ratio<0.995f) {
+                const float hit_k=now_ms<st.flash_until?float(st.flash_until-now_ms)/260.f:0.f;
+                const float edge=std::max(1.f,std::round((1.5f+0.8f*hit_k)*b.scale)),glow=std::min(filled,edge*4.f);
+                quads.push_back({b.x+filled-glow,b.y,glow,b.h,uint32_t(std::lround(50+35*bright+80*hit_k))<<24|0xff8078,0});
+                quads.push_back({b.x+filled-edge,b.y,edge,b.h,(uint32_t(165+85*hit_k)<<24)|0xfff5f0u,0});
+            }
+        }
+    }
+}
+// Drawn OVER the boss frame: smooth hardware-interpolated circular glow sprites
+// & organic lightning/flames (ZERO squares, lightweight GPU sprites).
+void animate_bosses_over(const std::vector<BossFx>& fx) {
+    if(fx.empty()||atlas.glow.w!=32)return;
+    const ULONGLONG now_ms=GetTickCount64();
+    const double t=double(now_ms%1000000)/1000.0;
+    for(const auto& b:fx) {
+        const float ratio=std::clamp(b.ratio,0.f,1.f);
+        const float s=b.wide?b.scale:b.scale*0.62f;
+        const int key=(b.boss_type<<1)|(b.wide?1:0);
+        const auto it=s_boss_anim.find(key);
+        const float hit_k=(it!=s_boss_anim.end()&&now_ms<it->second.flash_until)?float(it->second.flash_until-now_ms)/260.f:0.f;
+        const float fill_px=b.w*(it!=s_boss_anim.end()?it->second.display_ratio:ratio);
+
+        // Soft glowing impact sparks flying off the cut edge when hit
+        if(hit_k>0.02f&&fill_px>2.f&&fill_px<b.w-1.5f) {
+            const float age=1.f-hit_k;
+            const int n=b.wide?7:3;
+            for(int i=0;i<n;i++) {
+                const float h1=boss_hash(uint32_t(i*17+b.boss_type*31+(it->second.flash_until/260u)*7));
+                const float h2=boss_hash(uint32_t(i*29+101));
+                const float vx=(h1*26.f+8.f)*s,vy=(h2-0.5f)*32.f*s;
+                const float px=b.x+fill_px+vx*age,py=b.y+b.h*h2+vy*age;
+                push_soft_glow(px,py,(4.2f-1.8f*age)*s,0xffdcd0u,235.f*hit_k);
+            }
+        }
+
+        switch(b.boss_type) {
+        case 22: { // ALBINOID: thin organic branching lightning arcs + smooth blue crystal glow
+            const float pulse_c=float(0.55+0.45*std::sin(t*6.5));
+            push_soft_glow(b.gem_x,b.gem_y,26.f*s,0x28d2ffu,150.f*pulse_c);
+            const uint32_t tick=uint32_t(now_ms/110);
+            const int arcs=b.wide?2:1;
+            for(int k=0;k<arcs;k++) {
+                const float u=0.14f+0.58f*boss_hash(tick*17u+uint32_t(k*43));
+                const bool top=((tick+uint32_t(k))%2u)==0u;
+                const float bx=b.x+b.w*u;
+                const float by=top?(b.y-2.5f*s):(b.y+b.h+2.5f*s);
+                const float len=(b.wide?(68.f+58.f*boss_hash(tick*13u+uint32_t(k*29))):(44.f))*s;
+                const float x1=std::min(b.x+b.w-14.f*s,bx+len);
+                push_lightning_bolt(bx,by,x1,by+(top?-2.5f:2.5f)*s,tick+uint32_t(k*19),13.f*s,s,0);
+            }
+            break;
+        }
+        case 15: { // NOSFERATU: double-beat lub-dub circular heart pulse + drifting ice motes
+            const float bpm=ratio<0.35f?1.5f:1.1f;
+            const float ph=float(std::fmod(t*bpm,1.0));
+            const float lub=std::exp(-std::pow((ph-0.14f)/0.055f,2.f));
+            const float dub=0.72f*std::exp(-std::pow((ph-0.31f)/0.050f,2.f));
+            const float beat=std::min(1.f,lub+dub);
+            push_soft_glow(b.gem_x,b.gem_y,(16.f+18.f*beat)*s,0xff1437u,60.f+185.f*beat);
+            if(beat>0.18f)push_soft_glow(b.gem_x,b.gem_y,(7.f+7.f*beat)*s,0xffb4c3u,165.f*beat);
+            const int flakes=b.wide?7:3;
+            for(int i=0;i<flakes;i++) {
+                const float life=float(std::fmod(t*0.28+i*(1.0/flakes),1.0));
+                const float px=b.x+b.w*boss_hash(uint32_t(i*41+11))+std::sin(t*2.0+i)*6.f*s;
+                const float py=b.y-5.f*s+life*(b.h+24.f*s);
+                push_soft_glow(px,py,3.4f*s,0xcdf0ffu,std::sin(life*3.14159f)*165.f);
+            }
+            break;
+        }
+        case 12:   // ALEXIA I: dancing organic fire wisps + rising embers
+        case 13:   // ALEXIA II: uses Alexia III bar + fire
+        case 14: { // ALEXIA III: intense dancing flames + rising embers
+            const bool p3=(b.boss_type!=12);
+            const float flicker=float(0.65+0.35*std::sin(t*(p3?10.0:7.0)));
+            push_soft_glow(b.gem_x,b.gem_y,(p3?28.f:24.f)*s,p3?0xff300fu:0xff6e14u,170.f*flicker);
+            const int flames=b.wide?(p3?12:9):(p3?5:4);
+            for(int i=0;i<flames;i++) {
+                const float u=0.08f+0.84f*(float(i)/std::max(1,flames-1));
+                const float phase=float(t*(p3?6.5:4.8)+i*1.7);
+                const float sway=std::sin(phase)*4.5f*s;
+                const float fh=((p3?20.f:15.f)+std::sin(phase*1.6f+i)*6.f)*s;
+                const float fx=b.x+b.w*u+sway,fy=b.y-1.f*s;
+                push_soft_glow(fx,fy-fh*0.44f,fh*0.68f,p3?0xff2d0au:0xff500cu,105.f);
+                push_soft_glow(fx+sway*0.25f,fy-fh*0.28f,fh*0.40f,0xffa51eu,142.f);
+                push_soft_glow(fx,fy-fh*0.13f,fh*0.20f,0xfff096u,172.f);
+            }
+            const int embers=b.wide?(p3?11:7):(p3?4:3);
+            for(int i=0;i<embers;i++) {
+                const float life=float(std::fmod(t*(p3?0.70:0.46)+boss_hash(uint32_t(i*19+7)),1.0));
+                const float u=0.07f+0.86f*boss_hash(uint32_t(i*37+3));
+                const float px=b.x+b.w*u+std::sin(t*4.5+i*2.0)*8.f*s;
+                const float py=b.y+3.f*s-life*(p3?42.f:28.f)*s;
+                push_soft_glow(px,py,(1.f-life*0.45f)*3.8f*s,(i&1)?0xffcd4bu:0xff5514u,(1.f-life)*220.f);
+            }
+            break;
+        }
+        case 17: { // STEVE MONSTER: emerald gem pulse + falling soft blood drops
+            const float g_p=float(0.55+0.45*std::sin(t*3.8));
+            push_soft_glow(b.gem_x,b.gem_y,22.f*s,0x37dc5fu,160.f*g_p);
+            const int drops=b.wide?5:3;
+            for(int i=0;i<drops;i++) {
+                const float life=float(std::fmod(t*0.38+boss_hash(uint32_t(i*29+5)),1.0));
+                const float u=0.12f+0.76f*boss_hash(uint32_t(i*53+9));
+                const float px=b.x+b.w*u,py=b.y+b.h+3.f*s+life*life*24.f*s;
+                push_soft_glow(px,py,3.2f*s,0xd21218u,(1.f-life)*225.f);
+            }
+            break;
+        }
+        case 19: { // TYRANT: ominous dark crimson core pulse
+            const float p=float(0.52+0.48*std::sin(t*4.5));
+            push_soft_glow(b.gem_x,b.gem_y,24.f*s,0xeb1426u,165.f*p);
+            break;
+        }
+        case 2: { // GULP WORM: amber gem pulse + soft rising golden sand motes
+            const float p=float(0.55+0.45*std::sin(t*3.2));
+            push_soft_glow(b.gem_x,b.gem_y,24.f*s,0xffa82au,155.f*p);
+            const int dust=b.wide?6:3;
+            for(int i=0;i<dust;i++) {
+                const float life=float(std::fmod(t*0.32+boss_hash(uint32_t(i*23+1)),1.0));
+                const float u=0.09f+0.82f*boss_hash(uint32_t(i*43+17));
+                const float px=b.x+b.w*u+std::sin(t*2.0+i)*5.f*s;
+                const float py=b.y+b.h-life*(b.h+18.f*s);
+                push_soft_glow(px,py,3.6f*s,0xe1b469u,std::sin(life*3.14159f)*140.f);
+            }
+            break;
+        }
+        case 23: { // GIANT SPIDER: glowing hourglass ruby + soft glowing green venom drops
+            const float p=float(0.55+0.45*std::sin(t*4.0));
+            push_soft_glow(b.gem_x,b.gem_y,24.f*s,0xff182au,160.f*p);
+            const int drops=b.wide?5:3;
+            for(int i=0;i<drops;i++) {
+                const float life=float(std::fmod(t*0.42+boss_hash(uint32_t(i*37+11)),1.0));
+                const float u=0.16f+0.68f*boss_hash(uint32_t(i*61+3));
+                const float px=b.x+b.w*u,py=b.y+b.h+5.f*s+life*life*28.f*s;
+                push_soft_glow(px,py,4.4f*s,0x69ff37u,(1.f-life)*230.f);
+            }
+            break;
+        }
+        case 26:   // DOCTOR ZOMBIE: dark surgical ruby pulse + blood drops
+        default: {
+            const float p=float(0.54+0.46*std::sin(t*3.4));
+            push_soft_glow(b.gem_x,b.gem_y,22.f*s,0xd2121cu,155.f*p);
+            const int drops=b.wide?4:2;
+            for(int i=0;i<drops;i++) {
+                const float life=float(std::fmod(t*0.36+boss_hash(uint32_t(i*37+13)),1.0));
+                const float u=0.14f+0.72f*boss_hash(uint32_t(i*59+7));
+                const float px=b.x+b.w*u,py=b.y+b.h+3.f*s+life*life*22.f*s;
+                push_soft_glow(px,py,3.0f*s,0xc31016u,(1.f-life)*215.f);
+            }
+            break;
+        }
+        }
     }
 }
 void draw_pulse() {
+    const ULONGLONG now_ms=GetTickCount64();
+    const double t_sec=double(now_ms%1000000)/1000.0;
+    // Animated player health bar: smooth damage trail + subtle sweeping shimmer
+    if(hp_fx.active&&hp_fx.w>1) {
+        const float dt=s_hp_trail_ms?std::min(0.1f,float(now_ms-s_hp_trail_ms)/1000.f):0.f;
+        s_hp_trail_ms=now_ms;
+        if(hp_fx.ratio>s_hp_trail)s_hp_trail=hp_fx.ratio;
+        else if(s_hp_trail>hp_fx.ratio)s_hp_trail=std::max(hp_fx.ratio,s_hp_trail-dt*0.32f);
+        const float fw=hp_fx.w*hp_fx.ratio;
+        if(s_hp_trail>hp_fx.ratio+0.004f) {
+            const float tw=hp_fx.w*(s_hp_trail-hp_fx.ratio);
+            quads.push_back({hp_fx.x+fw,hp_fx.y,tw,hp_fx.h,0xd8e88044u,0});
+            quads.push_back({hp_fx.x+fw,hp_fx.y,tw,std::max(1.f,hp_fx.h*.35f),0xa0ffdca0u,0});
+        }
+        if(fw>2.f) {
+            const float period=hp_fx.condition==SRT_DANGER?1.5f:2.8f;
+            const float band=34.f*hp_fx.scale;
+            const float centre=float(std::fmod(t_sec,double(period))/period)*(hp_fx.w+band*2.f)-band;
+            const int x0=std::max(0,int(std::floor(centre-band*.5f)));
+            const int x1=std::min(int(fw),int(std::ceil(centre+band*.5f)));
+            for(int x=x0;x<x1;x++) {
+                const float d=(x+.5f-centre)/(band*.28f);
+                const uint32_t a=uint32_t(std::lround((hp_fx.condition==SRT_DANGER?95:62)*std::exp(-d*d)));
+                if(a)quads.push_back({hp_fx.x+x,hp_fx.y,1.f,hp_fx.h,(a<<24)|0xfff5e8u,0});
+            }
+        }
+    }
     if(pulse.w<=0)return;
-    const float points[][2]={{0,0},{.08f,0},{.12f,-2},{.17f,0},{.28f,0},{.31f,3},{.34f,-11},{.37f,7},{.42f,0},{.55f,-3},{.66f,0},{1,0}};
-    // A full cycle now takes ~2.2 seconds, instead of ~0.9 seconds.
-    const double phase=double(GetTickCount64()%100000)/1000.0*.45;
-    auto sample=[&](float x) {
-        if(pulse.dead)return 0.f;
-        const float t=float(std::fmod(phase+x*.85,1.0));
-        for(size_t i=1;i<sizeof points/sizeof points[0];i++)if(t<=points[i][0]) {
-            const float r=(t-points[i-1][0])/(points[i][0]-points[i-1][0]);
-            return (points[i-1][1]+r*(points[i][1]-points[i-1][1]))*pulse.scale;
-        }
-        return 0.f;
+    // CRT Phosphor Sweep ECG: smooth physiological P-QRS-T curve + dynamic BPM per condition
+    const bool danger=pulse.condition==SRT_DANGER;
+    const bool caution=pulse.condition==SRT_CAUTION||pulse.condition==SRT_WARNING;
+    const bool poison=pulse.condition==SRT_POISON||pulse.condition==SRT_GAS;
+    const float speed=pulse.dead?0.34f:danger?0.78f:caution?0.56f:poison?0.50f:0.42f;
+    const float cycles=danger?1.55f:caution?1.25f:1.05f;
+    const float amp=pulse.dead?0.f:danger?1.16f:caution?1.08f:poison?0.96f:1.0f;
+    const float jitter=danger?0.42f:poison?0.58f:caution?0.12f:0.f;
+    const float head=float(std::fmod(t_sec*speed,1.0));
+    const float erase_gap=0.09f;
+    const float jphase=float(std::floor(t_sec*6.0));
+    auto gauss=[](float x,float mu,float sig) {
+        const float d=(x-mu)/sig;return std::exp(-0.5f*d*d);
     };
-    float prior=sample(0);
-    const float half_width=std::max(.65f,.7f*pulse.scale);
-    for(int pass=0;pass<2;pass++) {
-      prior=sample(0);
-      for(int x=0;x<int(pulse.w);x++) {
-        const float ratio=float(x)/std::max(1.f,pulse.w-1),value=sample(ratio);
-        const float top=std::min(value,prior)-half_width,bottom=std::max(value,prior)+half_width;
-        const float core_top=std::ceil(top),core_bottom=std::floor(bottom);
-        const float coverage[]={core_top-top,1.f,bottom-core_bottom};
-        const float y[]={std::floor(top),core_top,core_bottom};
-        const float h[]={1.f,std::max(0.f,core_bottom-core_top),1.f};
-        for(int edge=0;edge<3;edge++) {
-            const uint32_t alpha=uint32_t(std::lround((90+165*ratio)*coverage[edge]));
-            const uint32_t color=pass==0?((alpha*3/4)<<24):(pulse.color&0xffffff)|(alpha<<24);
-            quads.push_back({pulse.x+x+(pass==0?1.f:0.f),pulse.y+y[edge]+(pass==0?1.f:0.f),1.f,h[edge],color,0});
+    auto sample=[&](float u) {
+        if(pulse.dead)return 0.f;
+        float t=std::fmod(u*cycles,1.f);if(t<0.f)t+=1.f;
+        const float p =-2.0f*gauss(t,0.16f,0.032f);
+        const float q = 2.6f*gauss(t,0.295f,0.011f);
+        const float r =-13.0f*gauss(t,0.33f,0.013f);
+        const float s = 6.2f*gauss(t,0.365f,0.013f);
+        const float tw=-3.5f*gauss(t,0.54f,0.048f);
+        const float uw=-0.8f*gauss(t,0.67f,0.025f);
+        const float jit=jitter?(std::sin(u*18.f+jphase*2.1f)*0.55f+std::cos(u*9.f+jphase*1.3f)*0.45f)*jitter:0.f;
+        return (p+q+r+s+tw+uw)*amp*pulse.scale+jit*pulse.scale;
+    };
+    const uint32_t rgb=pulse.color&0xffffffu;
+    const uint32_t cr=(rgb>>16)&0xffu,cg=(rgb>>8)&0xffu,cb=rgb&0xffu;
+    const float core_hw=std::max(0.65f,0.72f*pulse.scale);
+    const float halo_hw=std::max(2.0f,2.4f*pulse.scale);
+    const int pw=int(pulse.w);
+    auto push_aa_col=[&](float px,float top,float bot,uint32_t col_rgb,float max_a) {
+        const float ctop=std::ceil(top),cbot=std::floor(bot);
+        const float cov[3]={std::clamp(ctop-top,0.f,1.f),1.f,std::clamp(bot-cbot,0.f,1.f)};
+        const float yy[3]={std::floor(top),ctop,cbot};
+        const float hh[3]={1.f,std::max(0.f,cbot-ctop),1.f};
+        for(int e=0;e<3;e++) {
+            if(hh[e]<=0.f)continue;
+            const uint32_t a=uint32_t(std::clamp(std::lround(max_a*cov[e]),0l,255l));
+            if(a>1)quads.push_back({px,pulse.y+yy[e],1.f,hh[e],(a<<24)|col_rgb,0});
         }
-        prior=value;
-      }
+    };
+    float prev_v=sample(0.f);
+    for(int x=0;x<pw;x++) {
+        const float u=float(x)/std::max(1.f,pulse.w-1.f);
+        const float val=sample(u);
+        float age=head-u;if(age<0.f)age+=1.f;
+        if(age<=1.f-erase_gap) {
+            const float pers=std::exp(-age*2.9f);
+            if(pers>0.035f) {
+                const float lo=std::min(val,prev_v),hi=std::max(val,prev_v);
+                // Soft wide phosphor halo (subpixel AA)
+                push_aa_col(pulse.x+x,lo-halo_hw,hi+halo_hw,rgb,(danger?88.f:caution?76.f:66.f)*pers);
+                // Crisp glowing core with subpixel AA (blends toward hot white near beam tip)
+                const float hot=std::max(0.f,1.f-age*14.f);
+                const uint32_t rr=cr+uint32_t((255u-cr)*hot*0.72f);
+                const uint32_t gg=cg+uint32_t((255u-cg)*hot*0.72f);
+                const uint32_t bb=cb+uint32_t((255u-cb)*hot*0.72f);
+                push_aa_col(pulse.x+x,lo-core_hw,hi+core_hw,(rr<<16)|(gg<<8)|bb,255.f*std::min(1.f,pers*1.12f));
+            }
+        }
+        prev_v=val;
+    }
+    // Smooth circular CRT phosphor beam tip (no square box!)
+    const float hx=pulse.x+head*(pulse.w-1.f),hy=pulse.y+sample(head);
+    const int rad=std::max(4,int(std::lround(5.0f*pulse.scale)));
+    for(int dx=-rad;dx<=rad;dx++) {
+        const float fx=hx+dx;
+        if(fx<pulse.x||fx>=pulse.x+pulse.w)continue;
+        for(int dy=-rad;dy<=rad;dy++) {
+            const float d2=float(dx*dx+dy*dy)/float(rad*rad);
+            if(d2>=1.f)continue;
+            const float g=std::exp(-d2*3.6f);
+            const float core=std::exp(-d2*14.0f);
+            const uint32_t rr=cr+uint32_t((255u-cr)*core);
+            const uint32_t gg=cg+uint32_t((255u-cg)*core);
+            const uint32_t bb=cb+uint32_t((255u-cb)*core);
+            const uint32_t a=uint32_t(std::clamp(std::lround(235.f*g),0l,255l));
+            if(a>3)quads.push_back({std::floor(fx),std::floor(hy+dy),1.f,1.f,(a<<24)|(rr<<16)|(gg<<8)|bb,0});
+        }
     }
 }
 // The frame's output: the chosen parts' cached quads, the art under the
@@ -378,7 +831,10 @@ void draw_pulse() {
 void compose(bool with_panel,bool with_centre,bool with_inventory) {
     quads.clear();sprites.clear();
     const Layer* parts[3]={with_panel?&panel_layer:nullptr,with_centre?&centre_layer:nullptr,with_inventory?&inventory_layer:nullptr};
-    for(const Layer* l:parts)if(l)quads.insert(quads.end(),l->base.begin(),l->base.end());
+    // Panel and inventory quads go first; centre boss bar text goes OVER the boss frame
+    // so numbers (100% / HP) are NEVER hidden behind frame ornaments, webs, or claws.
+    if(with_panel)quads.insert(quads.end(),panel_layer.base.begin(),panel_layer.base.end());
+    if(with_inventory)quads.insert(quads.end(),inventory_layer.base.begin(),inventory_layer.base.end());
     base_count=quads.size();
     auto art=[&](bool over) {
         for(const Layer* l:parts)if(l)for(const auto& a:l->art)if(a.over==over)
@@ -389,6 +845,9 @@ void compose(bool with_panel,bool with_centre,bool with_inventory) {
     for(const Layer* l:parts)if(l)animate_bosses(l->fx);
     if(with_panel)draw_pulse();
     art(true);
+    for(const Layer* l:parts)if(l)animate_bosses_over(l->fx);
+    if(with_panel)quads.insert(quads.end(),panel_layer.over.begin(),panel_layer.over.end());
+    if(with_centre)quads.insert(quads.end(),centre_layer.base.begin(),centre_layer.base.end());
 }
 // A canvas's pixels as cached quads at (x0, y0). Equal adjacent rows merge as
 // well as horizontal runs, so solid areas do not cost one quad per pixel.
@@ -435,14 +894,12 @@ void rasterize(Bitmap& bitmap,float x0,float y0,std::vector<rsx_ui_quad>& out,si
     bitmap.UnlockBits(&pixels);
 }
 // The art of one bar, placed with its frame's top-left at (x, y) in screen
-// pixels: the empty channel, the life over it, and the frame on top.
-void place_bar(Layer& layer,const BarImages& art,float x,float y,float ratio,float scale) {
+// pixels: the empty channel under, the animated life & chunks in between, and the frame on top.
+void place_bar(Layer& layer,const BarImages& art,float x,float y,float ratio,float scale,int boss_type,bool wide) {
     const float cx=x+art.cx,cy=y+art.cy,cw=float(art.fill.w),ch=float(art.fill.h);
     layer.art.push_back({cx,cy,cw,ch,art.empty,false});
-    const int filled=int(std::lround(cw*std::clamp(ratio,0.f,1.f)));
-    if(filled>0) {AtlasRect part=art.fill;part.w=filled;layer.art.push_back({cx,cy,float(filled),ch,part,false});}
     layer.art.push_back({x,y,float(art.frame.w),float(art.frame.h),art.frame,true});
-    layer.fx.push_back({cx,cy,cw,ch,float(filled),scale});
+    layer.fx.push_back({cx,cy,cw,ch,std::clamp(ratio,0.f,1.f),scale,x,y,float(art.frame.w),float(art.frame.h),x+art.frame.w*.5f,y+art.gem_y,art.fill,boss_type,wide});
 }
 // Latin, Greek and Cyrillic names are tracked out like engraved capitals;
 // other scripts keep their own spacing.
@@ -472,10 +929,22 @@ void build(const cv_srt_state& st,const Config& cfg,uint32_t width,uint32_t heig
     // Bosses first, so a limit of one or two enemies still shows them.
     std::stable_partition(shown.begin(),shown.end(),[](const cv_srt_enemy& e){return boss(e.type)!=nullptr;});
     const int count=cfg.enemies==99?int(shown.size()):std::min(int(shown.size()),cfg.enemies);
-    int bosses=0;for(int i=0;i<count;i++)if(boss(shown[i].type))bosses++;
+    auto boss_card_h=[](int type) {
+        const BarArt& sa=boss_small_art(type);
+        const float ah=art_height(sa,268.f);
+        const float under=46.f+ah*(sa.cy+sa.ch+22.f)/sa.h;
+        return std::max(106.f,std::ceil(std::max(46.f+ah+6.f,under+20.f)));
+    };
+    std::vector<int> small_boss_types;
+    int boss_extra_h=0;
+    for(int i=0;i<count;i++)if(boss(shown[i].type)) {
+        const int t=shown[i].type;
+        boss_extra_h+=int(boss_card_h(t))+6-39;
+        if(std::find(small_boss_types.begin(),small_boss_types.end(),t)==small_boss_types.end())small_boss_types.push_back(t);
+    }
     const bool panel_on=cfg.name||cfg.health||cfg.time||cfg.lrt||cfg.stats||cfg.enemies||cfg.inventory;
     int h=16+(cfg.name?28:0)+(cfg.health?104:0)+(cfg.time?(cfg.lrt?36:40):0)+(cfg.lrt?40:0)+(cfg.stats?45:0);
-    if(cfg.enemies)h+=28+std::max(1,count)*39+bosses*69;
+    if(cfg.enemies)h+=28+std::max(1,count)*39+boss_extra_h;
     h+=credit_wrap?42:26;
     // The inventory goes beside the main panel, or under the enemies.
     const bool inventory=st.valid&&cfg.inventory,split=inventory&&cfg.free&&cfg.separate;
@@ -525,9 +994,10 @@ void build(const cv_srt_state& st,const Config& cfg,uint32_t width,uint32_t heig
     if(!st.valid)h=44;else if(side)h=std::max(h,inventory_height);else if(below)h+=inventory_height-8;
     float scale=float(height)/900.f*cfg.scale/100.f;
     scale=std::min(scale,float(height-32)/float(h));scale=std::min(scale,float(width-32)/float(logical_width));
-    // The boss bar in the middle: 860 units wide (as the panel's 304), the
-    // name above it, the percentage and the life under the channel.
-    const float centre_w=860,centre_name=36,centre_h=centre_name+art_height(wide_art,centre_w);
+    // The boss bar in the middle: 774 units wide (~10% more compact), the
+    // name above it, the percentage and the life cleanly below the lower rail.
+    const BarArt& active_wide=centre?boss_wide_art(centre_boss.type):boss_wide_art(14);
+    const float centre_w=774,centre_name=34,centre_h=centre_name+art_height(active_wide,centre_w)+34.f;
     float centre_scale=std::min(float(height)/900.f*cfg.scale/100.f,float(width)*.9f/centre_w);
     // Over the game, a panel on the same edge would sit under the bar: the bar
     // is then centred in the rest of that edge (when that leaves it room).
@@ -539,10 +1009,13 @@ void build(const cv_srt_state& st,const Config& cfg,uint32_t width,uint32_t heig
             centre_scale=std::min(centre_scale,(free-16)/centre_w);
         }
     }
-    // The art, resized for these sizes (kept while a boss comes and goes).
-    prepare_atlas(cfg.enemies&&!cfg.boss_bar?int(std::lround(268*scale)):0,cfg.boss_bar?int(std::lround(centre_w*centre_scale)):0);
-    const bool small_art_ok=atlas.compact.ok;
-    struct PendingBar {float x,y,ratio;};std::vector<PendingBar> panel_bars;
+    // Only the active boss(es) are packed into the atlas (low memory, 1:1 sharp).
+    prepare_atlas(cfg.enemies&&!cfg.boss_bar?int(std::lround(268*scale)):0,
+                  centre?int(std::lround(centre_w*centre_scale)):0,
+                  cfg.enemies&&!cfg.boss_bar?small_boss_types:std::vector<int>{},
+                  centre?centre_boss.type:-1);
+    struct PendingBar {float x,y,ratio;int type;};std::vector<PendingBar> panel_bars;
+    struct PanelBossText {float under;std::wstring pct,life;};std::vector<PanelBossText> panel_boss_texts;
     Canvas c(logical_width,h,scale,cfg.opacity,cfg.lang);
     auto panel=[&](Canvas& c,float x,float ph,float pw=304) {
         c.background(x,0,pw,ph,Color(255,12,12,14));
@@ -580,13 +1053,13 @@ void build(const cv_srt_state& st,const Config& cfg,uint32_t width,uint32_t heig
                 if(item.id&&item.counted)c.text(cv_srt_i18n::quantity(item),tx,top+1+name.lines.size()*item_line,available,12,selected?c.gold:c.dim,false,true,false,15);
             }
     };
-    float ecg_y=-1;uint32_t ecg_color=0;
+    float ecg_y=-1,hp_y=-1,hp_ratio=0;uint32_t ecg_color=0;int ecg_cond=SRT_FINE;
     float y=12;
     if(!st.valid) {
         c.text(cfg.words[13],16,5,logical_width-32,14,c.cream,false,false,false,34);
     } else {
         if(cfg.name) {const float photo=c.character(st.character,18,y)?32.f:0.f;c.text(character_name(st.character),18+photo,y,268-photo,17,c.cream,true,false,false,24);c.line(18,y+25,286,y+25,Color(255,67,39,35));y+=28;}
-        static const uint32_t colors[]={0xff2fa85a,0xffd7bd66,0xffdc914e,0xffe36461,0xffc41a94,0xffc41a94,0xffb65955};
+        static const uint32_t colors[]={0xff2cd464,0xfff2c226,0xffff7a1a,0xffff1e26,0xffc428ff,0xffc428ff,0xffcc2222};
         const int condition=std::clamp(st.condition,0,6);const Color state_color(colors[condition]);
         if(cfg.health) {
             const float ratio=st.maximum>0?float(st.hp)/st.maximum:0;
@@ -594,12 +1067,19 @@ void build(const cv_srt_state& st,const Config& cfg,uint32_t width,uint32_t heig
             c.text(upper(cfg.words[0]),18,y,62,13,c.dim,true,false,false,28);
             c.text(number(st.hp)+L" / "+number(st.maximum),80,y,137,24,c.cream,false,true,true,28);
             c.text(number(pct)+L"%",222,y,64,17,state_color,false,true,false,28);
-            c.bar(18,y+32,268,11,ratio,state_color);
+            c.bar(18,y+32,268,12,ratio,state_color);
+            hp_y=y+32;hp_ratio=std::clamp(ratio,0.f,1.f);
             const int word=condition==SRT_FINE?7:condition<=SRT_WARNING?8:condition==SRT_DANGER?9:(condition==SRT_POISON||condition==SRT_GAS)?10:12;
             c.text(upper(cfg.words[word]),196,y+57,90,14,state_color,true,false,false,34,false,false,false,true);
-            ecg_y=y+72;ecg_color=state_color.GetValue();
-            for(int row=-1;row<=1;row++)c.line(18,y+72+row*12.f,184,y+72+row*12.f,Color(35,110,120,110),.5f);
-            for(int col=0;col<=10;col++)c.line(18+col*16.f,y+60,18+col*16.f,y+84,Color(25,110,120,110),.5f);
+            ecg_y=y+74;ecg_color=state_color.GetValue();ecg_cond=condition;
+            // Recessed dark CRT screen + state-tinted oscilloscope grid + subtle scanlines
+            c.box(17,y+54,168,38,Color(215,7,9,10));
+            c.box(17,y+54,168,1,Color(45,225,214,200));c.box(17,y+91,168,1,Color(45,225,214,200));
+            c.box(17,y+54,1,38,Color(45,225,214,200));c.box(184,y+54,1,38,Color(45,225,214,200));
+            const Color grid_c(34,state_color.GetR(),state_color.GetG(),state_color.GetB());
+            for(int row=-1;row<=1;row++)c.line(18,y+74+row*12.f,184,y+74+row*12.f,row==0?Color(48,state_color.GetR(),state_color.GetG(),state_color.GetB()):grid_c,.6f);
+            for(int col=1;col<10;col++)c.line(18+col*16.6f,y+55,18+col*16.6f,y+91,grid_c,.5f);
+            for(int sy=56;sy<91;sy+=3)c.box(18,y+float(sy),166,1,Color(42,0,0,0));
             y+=104;
         }
         if(cfg.time||cfg.lrt) {
@@ -626,34 +1106,32 @@ void build(const cv_srt_state& st,const Config& cfg,uint32_t width,uint32_t heig
             for(int i=0;i<count;i++) {
                 const auto& e=shown[i];
                 if(const Boss* b=boss(e.type)) {
-                    // Photo, BOSS (and Alexia's phase), the name large, then the
-                    // drawn bar the width of the panel, with the percentage and
-                    // the life under its channel.
+                    // Bosses have their own custom illustrated bar: skip the square portrait,
+                    // centre BOSS (and Alexia's phase) + boss name right above the bar's centre emblem.
                     const Color gold(255,201,162,74);
-                    c.background(18,y,268,102,Color(255,28,20,12));
-                    Bitmap* image=boss_photo(*b);const float tx=image?76.f:26.f,right=280;
-                    if(image)c.photo(image,24,y+4,44,gold);
+                    const float card_h=boss_card_h(e.type);
+                    c.background(18,y,268,card_h,Color(255,28,20,12));
                     const float ratio=e.maximum?std::clamp(float(e.hp)/e.maximum,0.f,1.f):0;
                     const std::wstring pct=number(int(ratio*100+.5f))+L"%",life=number(e.hp)+L" / "+number(e.maximum);
                     std::wstring title=upper(cfg.words[15]);
                     if(b->phase) {
                         static const wchar_t* roman[]={L"I",L"II",L"III"};
                         title+=L" · "+upper(cfg.words[16])+L" "+roman[b->phase-1];
-                        for(int k=0;k<3;k++)c.diamond(right-28+k*12.f,y+11,4.5f,gold,k<b->phase);
                     }
-                    c.text(title,tx,y+3,right-tx-(b->phase?40:0),11,gold,true,false,false,16);
-                    c.text(upper(cv_srt_i18n::enemy(b->phase?12:e.type,cfg.lang)),tx,y+19,right-tx,18,c.cream,false,false,true,26);
-                    if(small_art_ok) {
-                        const float bar_y=y+50,under=bar_y+art_height(small_art,268)*(small_art.cy+small_art.ch)/small_art.h;
-                        panel_bars.push_back({main_x+18,bar_y,ratio});
-                        c.text(pct,64,under,80,12.5f,c.cream,false,false,true,16);
-                        c.text(life,130,under,110,12.5f,c.cream,false,true,true,16);
+                    c.text(title,18,y+3,268,11,gold,true,false,false,15,false,false,true);
+                    c.text(upper(cv_srt_i18n::enemy(b->phase?12:e.type,cfg.lang)),18,y+18,268,17.5f,c.cream,false,false,true,24,false,true,true,true);
+                    if(atlas.find_small(e.type)) {
+                        const BarArt& sa=boss_small_art(e.type);
+                        const float bar_y=y+44,under=bar_y+art_height(sa,268)*(sa.cy+sa.ch+20.f)/sa.h;
+                        panel_bars.push_back({main_x+18,bar_y,ratio,e.type});
+                        // Drawn in panel_layer.over so % and HP ALWAYS sit ABOVE the boss frame!
+                        panel_boss_texts.push_back({under,pct,life});
                     } else {
-                        c.bar(tx,y+60,right-tx,12,ratio,Color(255,184,50,42));
-                        c.text(pct,tx,y+76,80,12,gold,false,false,false,17);
-                        c.text(life,right-110,y+76,110,12,Color(255,222,116,107),false,true,false,17);
+                        c.bar(26,y+56,252,12,ratio,Color(255,184,50,42));
+                        c.text(pct,26,y+72,80,12,gold,false,false,false,17);
+                        c.text(life,168,y+72,110,12,Color(255,222,116,107),false,true,false,17);
                     }
-                    y+=108;continue;
+                    y+=card_h+6.f;continue;
                 }
                 Bitmap* image=enemy_photo(e.type);const float ex=image?56.f:18.f;
                 if(image)c.photo(image,18,y+1,32,Color(255,67,39,35));
@@ -678,28 +1156,41 @@ void build(const cv_srt_state& st,const Config& cfg,uint32_t width,uint32_t heig
         Canvas cc(int(centre_w),int(std::ceil(centre_h))+2,centre_scale,0,cfg.lang);
         const Color gold(255,201,162,74);
         const float ratio=centre_boss.maximum?std::clamp(float(centre_boss.hp)/centre_boss.maximum,0.f,1.f):0;
-        const float art_h=art_height(wide_art,centre_w),under=centre_name+art_h*(wide_art.cy+wide_art.ch)/wide_art.h;
-        // The name sits down into the frame's empty top, just above its centre gem.
-        cc.text(engraved(upper(cv_srt_i18n::enemy(b->phase?12:centre_boss.type,cfg.lang))),0,14,centre_w,28,cc.cream,false,false,true,centre_name,false,true,true);
-        cc.text(number(int(ratio*100+.5f))+L"%",centre_w*.104f,under,140,19,cc.cream,false,false,true,centre_h-under);
-        cc.text(number(centre_boss.hp)+L" / "+number(centre_boss.maximum),centre_w*.907f-200,under,200,19,cc.cream,false,true,true,centre_h-under);
+        const float art_h=art_height(active_wide,centre_w);
+        const float under=centre_name+art_h*(active_wide.cy+active_wide.ch+28.f)/active_wide.h;
+        const float name_y=std::clamp(2.f+art_h*active_wide.center_top/active_wide.h-2.f,0.f,centre_name+26.f);
+        const float num_l=centre_w*0.22f,num_r=centre_w*0.78f;
+        cc.text(engraved(upper(cv_srt_i18n::enemy(b->phase?12:centre_boss.type,cfg.lang))),0,name_y,centre_w,26.5f,cc.cream,false,false,true,centre_name,false,true,true);
+        cc.text(number(int(ratio*100+.5f))+L"%",num_l,under,140,20.f,cc.cream,false,false,true,26);
+        cc.text(number(centre_boss.hp)+L" / "+number(centre_boss.maximum),num_r-200,under,200,20.f,cc.cream,false,true,true,26);
         if(b->phase) {
             static const wchar_t* roman[]={L"I",L"II",L"III"};
-            cc.text(upper(cfg.words[16])+L" "+roman[b->phase-1],centre_w*.5f-120,under,240,13,gold,true,false,false,centre_h-under,false,true,true);
+            cc.text(upper(cfg.words[16])+L" "+roman[b->phase-1],centre_w*.5f-120,under,240,13,gold,true,false,false,26,false,true,true);
         }
         if(!atlas.wide.ok)cc.bar(centre_w*.1f,centre_name+art_h*.45f,centre_w*.8f,art_h*.2f,ratio,Color(255,184,50,42));
         const float cw=std::ceil(centre_w*centre_scale),ch=std::ceil(centre_h*centre_scale);
         const float cx=std::round(centre_left+(centre_right-centre_left-cw)*.5f);
         const float cy=cfg.boss_bar==2?std::round(float(height)-ch-12*centre_scale):std::round(12*centre_scale);
         rasterize(cc.bitmap,cx,cy,centre_layer.base,20000);
-        if(atlas.wide.ok)place_bar(centre_layer,atlas.wide,cx,cy+std::round(centre_name*centre_scale),ratio,centre_scale);
+        if(atlas.wide.ok)place_bar(centre_layer,atlas.wide,cx,cy+std::round(centre_name*centre_scale),ratio,centre_scale,centre_boss.type,true);
     }
     // Rasterize at final back-buffer resolution: never point-scale the text.
     const int pw=int(c.bitmap.GetWidth()),ph=int(c.bitmap.GetHeight());
     const float x0=cfg.free?cv_srt_layout::position(float(width),float(pw),cfg.main_x):(cfg.corner==1||cfg.corner==3)?float(width)-16-pw:16.f;
     const float y0=cfg.free?cv_srt_layout::position(float(height),float(ph),cfg.main_y):cfg.corner>=2?float(height)-16-ph:16.f;
     const size_t budget=120000-size_t(166*scale)*6-centre_layer.base.size();
-    if(panel_on)rasterize(c.bitmap,x0,y0,panel_layer.base,split?budget/2:budget);
+    if(panel_on) {
+        rasterize(c.bitmap,x0,y0,panel_layer.base,split?budget/2:budget);
+        if(!panel_boss_texts.empty()) {
+            Canvas co(logical_width,h,scale,0,cfg.lang);
+            co.g.TranslateTransform(main_x,0);
+            for(const auto& bt:panel_boss_texts) {
+                co.text(bt.pct,68,bt.under,80,12.5f,co.cream,false,false,true,18);
+                co.text(bt.life,126,bt.under,110,12.5f,co.cream,false,true,true,18);
+            }
+            rasterize(co.bitmap,x0,y0,panel_layer.over,12000);
+        }
+    }
     if(split) {
         float iscale=float(height)/900.f*cfg.inventory_scale/100.f;
         iscale=std::min({iscale,float(height-32)/inventory_height,float(width-32)/304.f});
@@ -714,11 +1205,13 @@ void build(const cv_srt_state& st,const Config& cfg,uint32_t width,uint32_t heig
     layout_width=width;layout_height=height;
     base_gen++;
     for(const auto& bar:panel_bars)   // on the same pixel grid as the cache
-        place_bar(panel_layer,atlas.compact,std::round(x0+bar.x*scale),std::round(y0+bar.y*scale),bar.ratio,scale);
-    pulse={};
-    if(ecg_y>=0&&panel_on)pulse={std::round(x0+(main_x+18)*scale),std::round(y0+ecg_y*scale),std::floor(166*scale),scale,ecg_color,st.condition==SRT_DEAD};
+        if(const BarImages* img=atlas.find_small(bar.type))
+            place_bar(panel_layer,*img,std::round(x0+bar.x*scale),std::round(y0+bar.y*scale),bar.ratio,scale,bar.type,false);
+    pulse={};hp_fx={};
+    if(ecg_y>=0&&panel_on)pulse={std::round(x0+(main_x+18)*scale),std::round(y0+ecg_y*scale),std::floor(166*scale),scale,ecg_color,ecg_cond,st.condition==SRT_DEAD};
+    if(hp_y>=0&&panel_on)hp_fx={std::round(x0+(main_x+18)*scale),std::round(y0+hp_y*scale),std::floor(268*scale),std::max(1.f,std::round(12*scale)),hp_ratio,scale,ecg_cond,true};
     const size_t fx=panel_layer.fx.size()+centre_layer.fx.size();
-    quads.reserve(panel_layer.base.size()+centre_layer.base.size()+inventory_layer.base.size()+size_t(pulse.w)*6+fx*size_t(8+48*std::max(scale,centre_scale))+1);
+    quads.reserve(panel_layer.base.size()+centre_layer.base.size()+inventory_layer.base.size()+size_t(pulse.w)*6+size_t(48*scale)+fx*size_t(8+48*std::max(scale,centre_scale))+160);
 }
 }
 // ---- The SRT in a window of its own (SRT_WINDOW=1) ------------------------
@@ -896,15 +1389,21 @@ void fill(std::vector<uint32_t>& img,int w,int h,const rsx_ui_quad& q) {
         }
     }
 }
-// An image of the atlas, drawn 1:1 (straight alpha in the atlas).
+// An image of the atlas, supporting both 1:1 sprites and scaled/tinted glow sprites.
 void blit(std::vector<uint32_t>& img,int w,int h,const rsx_ui_sprite& s) {
-    const int sx=int(std::lround(s.u0*atlas.w)),sy=int(std::lround(s.v0*atlas.h));
+    const int sx0=int(std::lround(s.u0*atlas.w)),sy0=int(std::lround(s.v0*atlas.h));
+    const int src_w=std::max(1,int(std::lround((s.u1-s.u0)*atlas.w))),src_h=std::max(1,int(std::lround((s.v1-s.v0)*atlas.h)));
     const int dx=int(std::lround(s.x-bx)),dy=int(std::lround(s.y-by)),sw=int(std::lround(s.w)),sh=int(std::lround(s.h));
-    for(int y=std::max(0,-dy);y<sh&&dy+y<h&&sy+y<int(atlas.h);y++) {
-        const uint32_t* src=atlas.rgba.data()+size_t(sy+y)*atlas.w+sx;uint32_t* row=img.data()+size_t(dy+y)*w+dx;
-        for(int x=std::max(0,-dx);x<sw&&dx+x<w&&sx+x<int(atlas.w);x++) {
-            const uint32_t c=src[x],a=c>>24;if(!a)continue;
-            const uint32_t r=(c&255)*a/255,g=(c>>8&255)*a/255,b=(c>>16&255)*a/255,inv=255-a,d=row[x];
+    if(sw<=0||sh<=0)return;
+    const uint32_t ta=(s.argb>>24)&255,tr=(s.argb>>16)&255,tg=(s.argb>>8)&255,tb=s.argb&255;
+    if(!ta)return;
+    for(int y=std::max(0,-dy);y<sh&&dy+y<h;y++) {
+        const int sy=sy0+(y*src_h)/sh;if(sy<0||sy>=int(atlas.h))continue;
+        const uint32_t* src=atlas.rgba.data()+size_t(sy)*atlas.w;uint32_t* row=img.data()+size_t(dy+y)*w+dx;
+        for(int x=std::max(0,-dx);x<sw&&dx+x<w;x++) {
+            const int sx=sx0+(x*src_w)/sw;if(sx<0||sx>=int(atlas.w))continue;
+            const uint32_t c=src[sx],a=((c>>24)*ta)/255;if(!a)continue;
+            const uint32_t r=(((c&255)*tr)/255*a)/255,g=((((c>>8)&255)*tg)/255*a)/255,b=((((c>>16)&255)*tb)/255*a)/255,inv=255-a,d=row[x];
             row[x]=(a+((d>>24)*inv)/255)<<24|(r+((d>>16&255)*inv)/255)<<16|(g+((d>>8&255)*inv)/255)<<8|(b+((d&255)*inv)/255);
         }
     }
@@ -953,7 +1452,7 @@ extern "C" void cv_srt_configure_env() {
     // choice only applies over the game.
     c.window=env_int("SRT_WINDOW",0)!=0;if(c.window)c.corner=0;
     c.border=env_int("SRT_BORDER",1)!=0;srt_window::main_panel.border=c.border;srt_window::inventory_panel.border=c.border;
-    c.free=env_int("SRT_FREE",0)!=0;c.separate=env_int("SRT_SEPARATE",0)!=0;
+    c.free=env_int("SRT_FREE",1)!=0;c.separate=env_int("SRT_SEPARATE",1)!=0;
     c.inventory_scale=std::clamp(env_int("SRT_INVENTORY_SCALE",100),50,200);
     c.main_x=std::clamp(env_int("SRT_MAIN_X",0),0,1000);c.main_y=std::clamp(env_int("SRT_MAIN_Y",0),0,1000);
     c.inv_x=std::clamp(env_int("SRT_INV_X",1000),0,1000);c.inv_y=std::clamp(env_int("SRT_INV_Y",0),0,1000);
@@ -989,9 +1488,10 @@ namespace {
 void translate_panel(int which,float dx,float dy) {
     Layer& layer=which?inventory_layer:panel_layer;
     for(auto& q:layer.base){q.x+=dx;q.y+=dy;}
+    for(auto& q:layer.over){q.x+=dx;q.y+=dy;}
     for(auto& a:layer.art){a.x+=dx;a.y+=dy;}
-    for(auto& f:layer.fx){f.x+=dx;f.y+=dy;}
-    if(!which){pulse.x+=dx;pulse.y+=dy;}
+    for(auto& f:layer.fx){f.x+=dx;f.y+=dy;f.fx+=dx;f.fy+=dy;f.gem_x+=dx;f.gem_y+=dy;}
+    if(!which){pulse.x+=dx;pulse.y+=dy;if(hp_fx.active){hp_fx.x+=dx;hp_fx.y+=dy;}}
     panel_bounds[which].x+=dx;panel_bounds[which].y+=dy;base_gen++;
 }
 void finish_pointer_drag() {
