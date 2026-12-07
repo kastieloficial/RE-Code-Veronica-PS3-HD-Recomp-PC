@@ -1793,6 +1793,7 @@ void (*g_rsx_key_hook)(unsigned vk);         /* any other key pressed (not repea
 static void mc_request(void);
 static volatile LONG s_shot_request;   /* F10 or a controller chord, taken by shot_record() */
 void rsx_d3d12_request_screenshot(void) { InterlockedExchange(&s_shot_request, 1); }
+volatile LONG g_rsx_shot_key = VK_F10;   /* the screenshot key; the launcher may move it (cv_port_hotkeys.h) */
 
 static void window_apply_mode(HWND hwnd, int mode)
 {
@@ -1872,8 +1873,8 @@ static LRESULT CALLBACK d3d12_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_SYSKEYDOWN:
         /* Windows delivers F10 as a system key, even without Alt. */
         if (lighter_probe_key(wp, lp)) return 0;
-        if (wp == VK_F10) {   /* F10: screenshot; never the system menu */
-            if (!(lp & (1 << 30))) InterlockedExchange(&s_shot_request, 1);
+        if (wp == VK_F10) {   /* F10: screenshot (unless moved to another key); never the system menu */
+            if (!(lp & (1 << 30)) && g_rsx_shot_key == VK_F10) InterlockedExchange(&s_shot_request, 1);
             return 0;
         }
         if (wp == VK_RETURN && !(lp & (1 << 30))) {   /* Alt+Enter: window <-> fullscreen */
@@ -1887,7 +1888,8 @@ static LRESULT CALLBACK d3d12_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 #endif
         if (lighter_probe_key(wp, lp)) return 0;
         /* Esc no longer quits: the window's X or Alt+F4 does. */
-        if (wp == VK_INSERT && !(lp & (1 << 30)) && g_rsx_menu_hook) g_rsx_menu_hook();
+        if (wp != VK_F10 && (LONG)wp == g_rsx_shot_key) { if (!(lp & (1 << 30))) InterlockedExchange(&s_shot_request, 1); }   /* a screenshot key the player chose */
+        else if (wp == VK_INSERT && !(lp & (1 << 30)) && g_rsx_menu_hook) g_rsx_menu_hook();
         else if (!(lp & (1 << 30)) && g_rsx_key_hook) g_rsx_key_hook((unsigned)wp);
 
 #ifndef CV_DISTRIBUTION

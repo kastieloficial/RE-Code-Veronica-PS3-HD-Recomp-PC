@@ -86,6 +86,8 @@
 #include "cv_updater.h"
 #include "cv_launcher_cache.h"
 #include "launcher_update_i18n.h"
+#include "cv_port_hotkeys.h"
+#include "cv_hotkey_text.h"
 #include <thread>
 #include <memory>
 
@@ -187,7 +189,36 @@ std::wstring with_code(std::wstring m, const std::wstring& code)
 /* ---------------------------------------------------------------- language */
 int g_lang = LANG_PT;        /* the language shown */
 int g_lang_pick = -1;        /* the choice: -1 = Sistema (follow Windows), else a Lang */
+/* The port's shortcuts the player moved (cv_port_hotkeys.h): a text that names "F6" names the chosen key
+ * instead. One pass over the text, so moved keys never chain (F6 -> F7 -> ...); "F5" and the others stay. */
+unsigned g_hk_gen = 1;   /* bumped when a shortcut changes: the cached texts are rebuilt */
+bool hk_moved() { for (int i = 0; i < cv_port_hotkeys::COUNT; i++) if (cv_port_hotkeys::get(i) != cv_port_hotkeys::k_default[i]) return true; return false; }
+std::wstring hk_rewrite(const wchar_t* t)
+{
+    std::wstring out; const size_t n = wcslen(t); out.reserve(n + 8);
+    for (size_t i = 0; i < n; ) {
+        if (t[i] == L'F' && (i == 0 || !iswalnum(t[i - 1])) && i + 1 < n && iswdigit(t[i + 1])) {
+            size_t len = 2; int v = t[i + 1] - L'0';
+            if (i + 2 < n && iswdigit(t[i + 2])) { v = v * 10 + (t[i + 2] - L'0'); len = 3; }
+            if (i + len >= n || !iswalnum(t[i + len])) {
+                int moved = -1;
+                for (int k = 0; k < cv_port_hotkeys::COUNT; k++) if (cv_port_hotkeys::k_default[k] == 0x70 + v - 1) moved = k;
+                if (moved >= 0 && cv_port_hotkeys::get(moved) != cv_port_hotkeys::k_default[moved]) { out += cv_key_cap_label(cv_port_hotkeys::get(moved)); i += len; continue; }
+            }
+        }
+        out += t[i++];
+    }
+    return out;
+}
+const wchar_t* T_pads(int id);
 const wchar_t* T(int id) {
+    const wchar_t* t = T_pads(id);
+    if (!hk_moved() || !wcschr(t, L'F')) return t;
+    static std::wstring texts[LANG_COUNT][S_COUNT]; static unsigned gens[LANG_COUNT][S_COUNT];
+    if (gens[g_lang][id] != g_hk_gen) { texts[g_lang][id] = hk_rewrite(t); gens[g_lang][id] = g_hk_gen; }
+    return texts[g_lang][id].c_str();
+}
+const wchar_t* T_pads(int id) {
     /* Controller hints name every pad, whatever is connected: "R1+R2+L1+L2+□"
      * becomes "PlayStation: R1+R2+L1+L2+□ · Xbox: RB+RT+LB+LT+X · Switch: R+ZR+L+ZL+Y". */
     const wchar_t* original=k_str[g_lang][id];
@@ -379,6 +410,7 @@ struct Settings {
     std::wstring region_game[3],region_rap[3];int region_selected=0;
     std::wstring patch_dir;                 /* patch files (patch_files.h) */
     std::vector<std::string> patch_files_on; /* ids of the file patches turned on */
+    int hotkey[cv_port_hotkeys::COUNT]={0x71,0x75,0x76,0x77,0x78,0x79};   /* the port's keyboard shortcuts (F2, F6..F10), [atalhos_teclado] */
     int key[PA_COUNT][PAD_KEY_SLOTS];   /* 0: empty; the first is what the game's icons show */
     int btn[PA_COUNT][PAD_BTN_SLOTS];   /* -1: empty */
 };
@@ -636,6 +668,7 @@ Settings load_settings()
     s.quick.confirm_key=std::clamp(_wtoi(ini_get(L"jogo",L"atalhos_confirmar_tecla",L"13").c_str()),0,255);s.quick.confirm_button=std::clamp(_wtoi(ini_get(L"jogo",L"atalhos_confirmar_botao",L"0").c_str()),-1,PB_COUNT-1);
     for(int d=0;d<4;d++){auto k=L"atalhos_direcao_"+std::to_wstring(d),i=L"atalhos_item_"+std::to_wstring(d);s.quick.keys[d]=std::clamp(_wtoi(ini_get(L"jogo",k.c_str(),std::to_wstring(s.quick.keys[d]).c_str()).c_str()),0,255);s.quick.items[d]=_wtoi(ini_get(L"jogo",i.c_str(),L"0").c_str());}
     s.reload_key=std::clamp(_wtoi(ini_get(L"jogo",L"recarga_tecla",L"82").c_str()),0,255);
+    for(int i=0;i<cv_port_hotkeys::COUNT;i++){const int v=_wtoi(ini_get(L"atalhos_teclado",cv_port_hotkeys::k_ini[i],std::to_wstring(cv_port_hotkeys::k_default[i]).c_str()).c_str());s.hotkey[i]=v>0&&v<256?v:cv_port_hotkeys::k_default[i];}
     s.reload_button=std::clamp(_wtoi(ini_get(L"jogo",L"recarga_botao",s.region_selected==2?L"8":L"1").c_str()),-1,PB_COUNT-1);
     s.manual_reload=_wtoi(ini_get(L"jogo",L"recarga_manual",L"0").c_str())!=0;
     s.combat_hud=_wtoi(ini_get(L"jogo",L"hud_combate",L"0").c_str())!=0;
@@ -795,6 +828,7 @@ void save_settings(const Settings& s)
     ini_set(L"jogo",L"atalhos_equipamento",std::to_wstring(s.quick.on));ini_set(L"jogo",L"atalhos_tecla",std::to_wstring(s.quick.key));ini_set(L"jogo",L"atalhos_botao",std::to_wstring(s.quick.button));
     for(int d=0;d<4;d++){auto k=L"atalhos_direcao_"+std::to_wstring(d),i=L"atalhos_item_"+std::to_wstring(d);ini_set(L"jogo",k.c_str(),std::to_wstring(s.quick.keys[d]));ini_set(L"jogo",i.c_str(),std::to_wstring(s.quick.items[d]));}
     ini_set(L"jogo",L"recarga_tecla",std::to_wstring(s.reload_key));
+    for(int i=0;i<cv_port_hotkeys::COUNT;i++)ini_set(L"atalhos_teclado",cv_port_hotkeys::k_ini[i],std::to_wstring(s.hotkey[i]));
     ini_set(L"jogo",L"recarga_botao",std::to_wstring(s.reload_button));
     ini_set(L"jogo",L"recarga_manual",s.manual_reload?L"1":L"0");
     ini_set(L"jogo",L"hud_combate",s.combat_hud?L"1":L"0");
@@ -990,7 +1024,7 @@ enum Page { P_INICIO, P_JOGO, P_SAVES, P_CONTROLES, P_ATALHOS, P_PATCHES, P_MODS
 const int k_nav[P_COUNT] = { S_NAV_HOME, S_NAV_GAME, S_NAV_GAME /* Saves: named by design::SAVES */, S_NAV_CONTROLS, S_NAV_SHORTCUTS, S_NAV_PATCHES, S_NAV_MODS, S_NAV_SRT, S_NAV_ITEMS, S_NAV_PERF, S_NAV_ADVANCED, S_NAV_GAME, S_NAV_GAME };
 /* Side bar order: the game library first. */
 const int k_nav_order[P_COUNT] = { P_JOGO, P_INICIO, P_HUD, P_SAVES, P_CONTROLES, P_ATALHOS, P_PATCHES, P_MODS, P_SRT, P_INVENTARIO, P_TROPHIES, P_DESEMPENHO, P_AVANCADO };
-enum Capture { CAP_NONE, CAP_KEY, CAP_BTN, CAP_RELOAD_KEY, CAP_RELOAD_BTN, CAP_QUICK_KEY, CAP_QUICK_BTN, CAP_QUICK_DIR, CAP_QUICK_EDIT_KEY, CAP_QUICK_EDIT_BTN, CAP_QUICK_CONFIRM_KEY, CAP_QUICK_CONFIRM_BTN };
+enum Capture { CAP_NONE, CAP_KEY, CAP_BTN, CAP_RELOAD_KEY, CAP_RELOAD_BTN, CAP_QUICK_KEY, CAP_QUICK_BTN, CAP_QUICK_DIR, CAP_QUICK_EDIT_KEY, CAP_QUICK_EDIT_BTN, CAP_QUICK_CONFIRM_KEY, CAP_QUICK_CONFIRM_BTN, CAP_HOTKEY };
 
 struct Hit { RectF r; int id; };
 struct UI {
@@ -1002,6 +1036,7 @@ struct UI {
     int srt_drag = -1; bool srt_drag_dirty = false;
     int open_dd = -1;            /* open dropdown id */
     Capture cap = CAP_NONE; int cap_action = -1, cap_slot = 0; ULONGLONG cap_since = 0;
+    std::wstring hk_error;   /* a key refused on the Shortcuts or Controls page; cleared by the next click or key */
     std::vector<FilePatch> fpatches;   /* read from s.patch_dir when it changes or the page opens */
     int fpatch_files = 0; float patch_scroll = 0, patch_scroll_max = 0;
     float page_scroll[P_COUNT] = {}, page_scroll_max[P_COUNT] = {};   /* each page scrolls on its own */
@@ -1033,6 +1068,9 @@ struct UI {
     int dd_scroll = 0;             /* first visible row of the open dropdown list */
 };
 UI g;
+/* A port shortcut's key in a hint line (shortcut_block, combo_line): drawn as its keycap, whatever the key. */
+constexpr wchar_t HK_MARK = 0xE000;
+std::wstring hk_key(int id) { return std::wstring{ HK_MARK, wchar_t(0xE100 + g.s.hotkey[id]) }; }
 
 /* ids */
 enum {
@@ -1054,6 +1092,7 @@ enum {
     ID_OVERLAY = 1400, ID_OVERLAY_ITEM = 1410,                     /* + item */
     ID_PATCH_DIR_BROWSE = 1500, ID_PATCH_DIR_OPEN, ID_PATCH_DIR_CLEAR, ID_FPATCH = 1600,  /* + file patch index */
     ID_LOG_VIEW = 2100, ID_LOG_COPY, ID_LOG_SAVE, ID_LOG_FOLDER,
+    ID_HOTKEY=3300, ID_HOTKEY_RESET=3310, ID_HOTKEY_RESTORE=3320,   /* + cv_port_hotkeys::Id: the Shortcuts page */
     ID_SHADER_COMPILER=3090, ID_SHADER_OPT = 2200,                                          /* + k_shader_opts index */
     ID_SRT=2400, ID_SRT_PART=2410, ID_DD_SRT_ENEMIES=2420, ID_DD_SRT_CORNER, ID_DD_SRT_LANGUAGE, ID_SRT_SCALE, ID_SRT_OPACITY,
     ID_DD_OV_CORNER = 2450, ID_DD_OV_LAYOUT, ID_DD_SRT_INVPOS, ID_DD_SRT_WINDOW, ID_DD_SRT_BOSSBAR, ID_DD_OV_SIZE, ID_DD_OV_BG,
@@ -1187,7 +1226,14 @@ void text(Graphics& gr, const std::wstring& t, float x, float y, const Font& f, 
  * background plate and its drifting letters; these are the shared pieces of
  * the look: condensed display font, letter-spaced labels, panels with corner
  * ticks and the PLAY button's wipe. */
-const wchar_t* sx(cv_launcher_stats::Id id) { return cv_launcher_stats::texts[g_lang][id]; }
+const wchar_t* sx(cv_launcher_stats::Id id) {
+    const wchar_t* t = cv_launcher_stats::texts[g_lang][id];
+    if (!hk_moved() || !wcschr(t, L'F')) return t;
+    static std::map<std::pair<int,int>, std::pair<unsigned,std::wstring>> texts;   /* moved shortcuts, as T() */
+    auto& e = texts[{g_lang, int(id)}];
+    if (e.first != g_hk_gen) { e.second = hk_rewrite(t); e.first = g_hk_gen; }
+    return e.second.c_str();
+}
 
 /* Scripts without letter case or with joined letters get no uppercase and no
  * letter spacing (and Arabic never gets a per-character layout). */
@@ -1434,7 +1480,7 @@ void section(Graphics& gr, const std::wstring& t, float x, float y, float w, con
 
 
 /* Release shown under the sidebar, beside the credit. Bump it per release. */
-const wchar_t* const k_launcher_version = L"v2.4.14";
+const wchar_t* const k_launcher_version = L"v2.4.15";
 extern "C" const wchar_t* cv_launcher_version(void) { return k_launcher_version; }   /* cv_discord.cpp */
 
 /* ---------------------------------------------------------------- updates
@@ -2329,7 +2375,7 @@ void draw_saves(Graphics& gr, const Font& head, const Font& body, const Font& fs
     section(gr,lx(design::SHOT_TITLE),x,y,w,head);
     y+=44;
     text(gr,lx(design::SHOT_DESC),x,y,fsm,C_DIM,StringAlignmentNear,w,20);
-    const float sh=shortcut_block(gr,x,y+26,w,L"",L"",L"F10",L"R1+R2+L1+L2+R3",L"RB+RT+LB+LT+RS",L"R+ZR+L+ZL+RS",body,fsm);
+    const float sh=shortcut_block(gr,x,y+26,w,L"",L"",hk_key(cv_port_hotkeys::SHOT).c_str(),L"R1+R2+L1+L2+R3",L"RB+RT+LB+LT+RS",L"R+ZR+L+ZL+RS",body,fsm);
     button(gr,RectF(x,y+24+sh+8,330,32),T(S_SHOT_OPEN),ID_SHOT_OPEN,body);
 }
 
@@ -2876,7 +2922,8 @@ void draw_controles(Graphics& gr, const Font& head, const Font& body, const Font
     }
     float by = y + NROWS * rowh + 20;
     button(gr, RectF(x, by, 160, 32), T(S_RESTORE), ID_RESTORE, body);
-    text(gr, T(S_CONTROLS_FOOT), x + 175, by, fsm, C_DIM, StringAlignmentNear, W - 280.0f - (x + 175), 32);
+    if (g.hk_error.empty()) text(gr, T(S_CONTROLS_FOOT), x + 175, by, fsm, C_DIM, StringAlignmentNear, W - 280.0f - (x + 175), 32);
+    else text(gr, g.hk_error, x + 175, by, fsm, C_RED_HI, StringAlignmentNear, W - 280.0f - (x + 175), 32);   /* a refused key */
     /* Vibration strength: applied at once (PAD_RUMBLE_SCALE); letting go of the slider gives a short test
      * pulse. A compact panel to the right of the table, the slider upright (drag and wheel as before). */
     {
@@ -3281,7 +3328,7 @@ void draw_srt(Graphics& gr,const Font& head,const Font& body,const Font& fsm)
 
     float y=140.f;
     y+=shortcut_block(gr,x,y,w,sx(cv_launcher_stats::SHORTCUT_INGAME),T(S_SC_SRT),
-                      L"F8",L"R1+R2+L1+L2+✕",L"RB+RT+LB+LT+A",L"R+ZR+L+ZL+B",body,fsm)+12.f;
+                      hk_key(cv_port_hotkeys::SRT).c_str(),L"R1+R2+L1+L2+✕",L"RB+RT+LB+LT+A",L"R+ZR+L+ZL+B",body,fsm)+12.f;
 
     /* 1. Content: 3x2 switches + Enemies & Boss bar side by side */
     cat_bar(slt(st::SEC_SHOW),y);
@@ -3414,6 +3461,7 @@ int button_at(const std::wstring& t, size_t i, int layout, size_t& n)
 /* a key name at t[i] (whole word): F1-F12, Esc, Enter, Insert, Tab, arrows, single letters (keyboard cells only) */
 int key_at(const std::wstring& t, size_t i, bool letters, size_t& n)
 {
+    if (t[i] == HK_MARK && i + 1 < t.size()) { n = 2; return int(t[i + 1]) - 0xE100; }   /* hk_key(): any key the player chose */
     if (i > 0 && word(t[i - 1])) return 0;
     auto whole = [&](size_t len) { return i + len >= t.size() || !word(t[i + len]); };
     if (t[i] == L'F' && i + 1 < t.size() && iswdigit(t[i + 1])) {
@@ -3647,7 +3695,7 @@ float draw_map_selection(Graphics& gr,const Font& head,const Font& body,const Fo
     for(int i=0;i<4;i++){
         const float cx=x+18+i*col;
         text(gr,labels[i],cx,y+124,fsm,C_DIM,StringAlignmentNear,col-16,20);
-        if(!i)key_glyph(gr,VK_F7,cx,y+144,32);
+        if(!i){const std::wstring l=cv_key_cap_label(g.s.hotkey[cv_port_hotkeys::MAPS]);cv_keycap::draw(gr,l,cx,y+144,combo::cap_w(l,32),32);}
         else combo_line(gr,keys[i],cx,y+142,col-16,36,body,C_TEXT,30,i-1);
         if(i)gr.DrawLine(&border,cx-10,y+128,cx-10,y+174);
     }
@@ -3796,7 +3844,8 @@ void draw_atalhos(Graphics& gr, const Font& head, const Font& body, const Font& 
     float x = SIDE + 32.0f, y = 34;
     const float w = W - SIDE - 64.0f;
     section(gr, T(S_SC_TITLE), x, y, w, head);
-    text(gr, T(S_SC_HINT), x, y + 32, fsm, C_DIM, StringAlignmentNear, w, 20);
+    const float restore_y = y + 31;   /* "Restore keys", at the end of the hint's line */
+    text(gr, T(S_SC_HINT), x, y + 32, fsm, C_DIM, StringAlignmentNear, w - 184, 20);
     y += 74;
     /* keyboard, PlayStation, Xbox and Switch side by side, whatever is connected */
     const float kx = x, px = x + 118, xx = x + 324, sx = x + 530, ax = x + 738, aw = w - 738;
@@ -3809,21 +3858,67 @@ void draw_atalhos(Graphics& gr, const Font& head, const Font& body, const Font& 
     wchar_t items[300], maps[300];
     swprintf(items, 300, T(S_SC_ITEMS), T(S_NAV_ITEMS));
     swprintf(maps, 300, T(S_SC_MAPS), T(S_NAV_ITEMS));
-    struct Row { const wchar_t* key; const wchar_t* ps; const wchar_t* xb; const wchar_t* sw; const wchar_t* what; };
+    namespace hk = cv_port_hotkeys;
+    struct Row { int hotkey; const wchar_t* ps; const wchar_t* xb; const wchar_t* sw; const wchar_t* what; };   /* hotkey -1: Insert / F5, fixed */
     const Row rows[] = {
-        { L"F2", L"\nSelect+Start", L"\nBack+Start", L"\nMinus+Plus", T(S_SC_TITLE_RET) },   /* fixed, not rebindable: return to the title screen */
-        { L"Insert / F5", L"L3", L"LS", L"LS", T(S_SC_MENU) },
-        { L"F6", L"△", L"Y", L"X", items },
-        { L"F7", L"○", L"B", L"A", maps },
-        { L"F8", L"✕", L"A", L"B", T(S_SC_SRT) },
-        { L"F9", L"□", L"X", L"Y", T(S_SC_TEX) },
-        { L"F10", L"R3", L"RS", L"RS", T(S_SC_SHOT) },
+        { hk::TITLE, L"\nSelect+Start", L"\nBack+Start", L"\nMinus+Plus", T(S_SC_TITLE_RET) },
+        { -1, L"L3", L"LS", L"LS", T(S_SC_MENU) },
+        { hk::ITEMS, L"△", L"Y", L"X", items },
+        { hk::MAPS, L"○", L"B", L"A", maps },
+        { hk::SRT, L"✕", L"A", L"B", T(S_SC_SRT) },
+        { hk::TEXTURES, L"□", L"X", L"Y", T(S_SC_TEX) },
+        { hk::SHOT, L"R3", L"RS", L"RS", T(S_SC_SHOT) },
     };
+    /* the keyboard keys are the player's: a click on one waits for the new key (Controls' capture), a moved key
+     * gets a small button back to its default, and "Restore keys" puts them all back; controller chords never change */
+    {
+        bool moved = false; for (int i = 0; i < hk::COUNT; i++) moved |= g.s.hotkey[i] != hk::k_default[i];
+        const float bw = 168;
+        button(gr, RectF(x + w - bw, restore_y, bw, 26), hotkey_text::get(g_lang, hotkey_text::RestoreAll), ID_HOTKEY_RESTORE, fsm, false, moved);
+    }
+    struct Tip { RectF at; std::wstring t; } tip{};
     SolidBrush line(Color(255, 46, 38, 38));
     for (const Row& r : rows) {
         const float rh = (&r == rows) ? 72.0f : 56.0f;   /* F2 takes two lines of icons */
         gr.FillRectangle(&line, x, y - 4, w, 1.0f);
-        combo_line(gr, r.key, kx, y, 112, rh - 8, body, C_TEXT, 28, 3);
+        if (r.hotkey < 0) combo_line(gr, L"Insert / F5", kx, y, 112, rh - 8, body, C_TEXT, 28, 3);
+        else {
+            const int id = r.hotkey, vk = g.s.hotkey[id];
+            const float gs = 28, p = 2.0f * gs / 22, cy = y + (rh - 8 - gs) * 0.5f;
+            if (g.cap == CAP_HOTKEY && g.cap_slot == id) {   /* waiting for the key */
+                const RectF f(kx, cy - 3, 106, gs + 6);
+                field(gr, f, false, true);
+                text(gr, hotkey_text::get(g_lang, hotkey_text::Press), f.X + 8, f.Y, fsm, C_RED_HI, StringAlignmentNear, f.Width - 12, f.Height);
+                hit(f.X, f.Y, f.Width, f.Height, ID_HOTKEY + id);
+            } else {
+                const std::wstring label = cv_key_cap_label(vk);
+                const float cw = combo::cap_w(label, gs);
+                const RectF cap(kx + p, cy, cw, gs);
+                const bool hot = g.hover == ID_HOTKEY + id;
+                if (hot) {   /* the key lifts: a warm wash and the red frame of the launcher's fields */
+                    SolidBrush wash(Color(38, 214, 8, 46)); gr.FillRectangle(&wash, cap.X - 4, cap.Y - 4, cap.Width + 8, cap.Height + 8);
+                    Pen frame(C_RED, 1.5f); gr.DrawRectangle(&frame, cap.X - 4, cap.Y - 4, cap.Width + 8, cap.Height + 8);
+                    tip = { RectF(cap.X - 4, cap.Y - 4, cap.Width + 8, cap.Height + 8), hotkey_text::get(g_lang, hotkey_text::ClickHint) };
+                }
+                cv_keycap::draw(gr, label, cap.X, cap.Y, cap.Width, cap.Height);
+                hit(cap.X - 4, cap.Y - 4, cap.Width + 8, cap.Height + 8, ID_HOTKEY + id);
+                if (vk != hk::k_default[id]) {   /* moved: back to the default */
+                    const RectF rb(cap.GetRight() + 10, cy + 2, 24, 24);
+                    const bool rhot = g.hover == ID_HOTKEY_RESET + id;
+                    button(gr, rb, L"", ID_HOTKEY_RESET + id, fsm);
+                    Pen ap(rhot ? C_TEXT : C_DIM, 1.5f); ap.SetStartCap(LineCapRound); ap.SetEndCap(LineCapRound);
+                    const float ccx = rb.X + 12, ccy = rb.Y + 12.5f, rr = 5.5f;
+                    gr.DrawArc(&ap, ccx - rr, ccy - rr, 2 * rr, 2 * rr, -50.f, 280.f);
+                    SolidBrush ah(rhot ? C_TEXT : C_DIM);
+                    const PointF head[3] = { PointF(ccx + 1.5f, ccy - rr - 3.2f), PointF(ccx + 1.5f, ccy - rr + 3.2f), PointF(ccx - 3.0f, ccy - rr) };
+                    gr.FillPolygon(&ah, head, 3);
+                    if (rhot) {
+                        wchar_t back[96]; swprintf(back, 96, hotkey_text::get(g_lang, hotkey_text::ResetOne), cv_key_cap_label(hk::k_default[id]).c_str());
+                        tip = { rb, back };
+                    }
+                }
+            }
+        }
         combo_line(gr, std::wstring(L"R1+R2+L1+L2+") + r.ps, px, y, 186, rh - 8, body, C_TEXT, 25, 0);
         combo_line(gr, std::wstring(L"RB+RT+LB+LT+") + r.xb, xx, y, 186, rh - 8, body, C_TEXT, 25, 1);
         combo_line(gr, std::wstring(L"R+ZR+L+ZL+") + r.sw, sx, y, 186, rh - 8, body, C_TEXT, 25, 2);
@@ -3840,8 +3935,25 @@ void draw_atalhos(Graphics& gr, const Font& head, const Font& body, const Font& 
         y += rh;
     }
     gr.FillRectangle(&line, x, y - 4, w, 1.0f);
-    text(gr, T(S_SC_PAD_NOTE), x, y + 6, fsm, C_DIM, StringAlignmentNear, w, 40);
-    g_page_end = std::max(g_page_end, y + 50);
+    text(gr, T(S_SC_PAD_NOTE), x, y + 6, fsm, C_DIM, StringAlignmentNear, w, 22);
+    text(gr, hotkey_text::get(g_lang, hotkey_text::KbNote), x, y + 28, fsm, C_DIM, StringAlignmentNear, w, 22);
+    y += 56;
+    if (!g.hk_error.empty()) {   /* the refused key, in the launcher's red */
+        const RectF box(x, y, w, 34);
+        SolidBrush bg(Color(40, 214, 8, 46)); gr.FillRectangle(&bg, box);
+        SolidBrush bar(C_RED); gr.FillRectangle(&bar, box.X, box.Y, 3.f, box.Height);
+        text(gr, g.hk_error, box.X + 14, box.Y, fsm, C_RED_HI, StringAlignmentNear, box.Width - 24, box.Height);
+        y += 44;
+    }
+    g_page_end = std::max(g_page_end, y);
+    if (!tip.t.empty()) {   /* over the row, beside what the pointer is on */
+        StringFormat tf(StringFormat::GenericTypographic()); tf.SetFormatFlags(StringFormatFlagsNoWrap);
+        RectF m; gr.MeasureString(tip.t.c_str(), -1, &fsm, PointF(0, 0), &tf, &m);
+        const RectF b(tip.at.GetRight() + 8, tip.at.Y + tip.at.Height * 0.5f - 13, m.Width + 24, 26);
+        SolidBrush bg(Color(248, 14, 10, 11)); gr.FillRectangle(&bg, b);
+        Pen bd(C_RED, 1); gr.DrawRectangle(&bd, b.X + .5f, b.Y + .5f, b.Width - 1, b.Height - 1);
+        text(gr, tip.t, b.X + 12, b.Y, fsm, C_TEXT, StringAlignmentNear, b.Width - 16, b.Height);
+    }
 }
 
 void draw_mods(Graphics& gr, const Font& head, const Font& body, const Font& fsm)
@@ -3884,7 +3996,7 @@ void draw_mods(Graphics& gr, const Font& head, const Font& body, const Font& fsm
     }
     y += 40;
     y += shortcut_block(gr, x, y - 2, w, sx(cv_launcher_stats::SHORTCUT_INGAME), T(S_SC_TEX),
-                        L"F9", L"R1+R2+L1+L2+□", L"RB+RT+LB+LT+X", L"R+ZR+L+ZL+Y", body, fsm) + 8;
+                        hk_key(cv_port_hotkeys::TEXTURES).c_str(), L"R1+R2+L1+L2+□", L"RB+RT+LB+LT+X", L"R+ZR+L+ZL+Y", body, fsm) + 8;
     const std::wstring howto = g_lang == LANG_AR ? L"\u202B" + std::wstring(T(S_TEX_HOWTO)) + L"\u202C" : T(S_TEX_HOWTO);
     StringFormat sf; sf.SetAlignment(StringAlignmentNear); sf.SetLineAlignment(StringAlignmentNear);
     SolidBrush hb(C_DIM);
@@ -4402,6 +4514,12 @@ void sync_srt_positions();
 
 /* The vibration strength, read by pad_phys_rumble on every call. */
 void set_rumble_env() { _putenv_s("PAD_RUMBLE_SCALE", std::to_string(g.s.rumble).c_str()); }
+/* the port's keyboard shortcuts, to the game's handlers and the game window's screenshot key */
+void apply_hotkeys() {
+    for (int i = 0; i < cv_port_hotkeys::COUNT; i++) cv_port_hotkeys::set(i, g.s.hotkey[i]);
+    g_rsx_shot_key = cv_port_hotkeys::get(cv_port_hotkeys::SHOT);
+    g_hk_gen++;
+}
 /* A short pulse at the chosen strength on every controller (timer 7 stops it). */
 void rumble_test()
 {
@@ -4422,7 +4540,7 @@ void apply_live(bool restore_menu = true)
     cv_test_tools_enable(g.s.test_tools);
     cv_item_menu_enable(g.s.items_menu);
     cv_cheats_set(g.s.patch[2],g.s.patch[3],g.s.patch[4]);
-    cv_enhanced_set(8,g.s.music_volume);cv_enhanced_set(9,g.s.sfx_volume);cv_enhanced_set(15,g.s.voice_volume);cv_enhanced_set(10,g.s.battle_unlocked);cv_enhanced_set(11,g.s.film_filter);cv_enhanced_set(12,g.s.dynamic_shadows);cv_enhanced_set(13,g.s.combat_hud);cv_enhanced_set(14,g.s.manual_reload);cv_manual_reload_bindings_set(g.s.reload_key,g.s.reload_button);cv_quick::configure(g.s.quick);
+    cv_enhanced_set(8,g.s.music_volume);cv_enhanced_set(9,g.s.sfx_volume);cv_enhanced_set(15,g.s.voice_volume);cv_enhanced_set(10,g.s.battle_unlocked);cv_enhanced_set(11,g.s.film_filter);cv_enhanced_set(12,g.s.dynamic_shadows);cv_enhanced_set(13,g.s.combat_hud);cv_enhanced_set(14,g.s.manual_reload);cv_manual_reload_bindings_set(g.s.reload_key,g.s.reload_button);cv_quick::configure(g.s.quick);apply_hotkeys();
     cv_focus_pause_enable(g.s.focus_pause);
     cv_focus_pause_label(T(S_PAUSED));
     if (!g.running) return;
@@ -4496,12 +4614,14 @@ static_assert(WM_PC_SETTINGS_READ_EFFECTS!=WM_TOGGLE_TEXTURES && WM_PC_SETTINGS_
 /* F2 (return to the title) and F5..F10 in the game window: the options menu (Insert as well), the item
  * menu, the maps, the SRT and the texture mods; F10 (a screenshot) is the
  * game window's own. */
-void key_hook(unsigned vk) { if (vk == VK_F9) PostMessageW(g.hwnd, WM_TOGGLE_TEXTURES, 0, 0);
+void key_hook(unsigned vk) {   /* game window thread; the keys are the player's (cv_port_hotkeys.h), F5 is fixed */
+    namespace hk=cv_port_hotkeys;
+    if (hk::is(hk::TEXTURES, vk)) PostMessageW(g.hwnd, WM_TOGGLE_TEXTURES, 0, 0);
     else if(vk==VK_F5)menu_hook();
-    else if(vk==VK_F6)PostMessageW(g.hwnd,WM_ITEM_MENU,0,0);
-    else if(vk==VK_F2)PostMessageW(g.hwnd,WM_TITLE_RETURN,PAD_INPUT_KEYBOARD,0);
-    else if(vk==VK_F8)PostMessageW(g.hwnd,WM_TOGGLE_SRT,0,0);
-    else if(vk==VK_F7)PostMessageW(g.hwnd,WM_TEST_MAPS,PAD_INPUT_KEYBOARD,0); }   /* game window thread */
+    else if(hk::is(hk::ITEMS,vk))PostMessageW(g.hwnd,WM_ITEM_MENU,0,0);
+    else if(hk::is(hk::TITLE,vk))PostMessageW(g.hwnd,WM_TITLE_RETURN,PAD_INPUT_KEYBOARD,0);
+    else if(hk::is(hk::SRT,vk))PostMessageW(g.hwnd,WM_TOGGLE_SRT,0,0);
+    else if(hk::is(hk::MAPS,vk))PostMessageW(g.hwnd,WM_TEST_MAPS,PAD_INPUT_KEYBOARD,0); }
 /* F9 in the game or R1+R2+L1+L2+square on a controller: texture mods on or off at once,
  * with a notice in the game's corner. The replacements stay loaded while
  * off, so going back and forth to compare is immediate. */
@@ -4663,7 +4783,22 @@ void click(int id)
         }
         g.open_dd = -1; InvalidateRect(g.hwnd, NULL, FALSE); return;
     }
+    const int hk_was = g.cap == CAP_HOTKEY ? g.cap_slot : -1;   /* a second click on the waiting key cancels */
     if (g.cap != CAP_NONE) { g.cap = CAP_NONE; g.cap_action = -1; }
+    g.hk_error.clear();
+    if (id >= ID_HOTKEY && id < ID_HOTKEY + int(cv_port_hotkeys::COUNT)) {
+        if (hk_was != id - ID_HOTKEY) { g.cap = CAP_HOTKEY; g.cap_slot = id - ID_HOTKEY; g.cap_since = GetTickCount64(); SetFocus(g.hwnd); }
+        InvalidateRect(g.hwnd, nullptr, FALSE); return;
+    }
+    if (id >= ID_HOTKEY_RESET && id < ID_HOTKEY_RESET + int(cv_port_hotkeys::COUNT)) {   /* back to its default; a shortcut holding that key takes this one's */
+        const int i = id - ID_HOTKEY_RESET, def = cv_port_hotkeys::k_default[i];
+        for (int j = 0; j < cv_port_hotkeys::COUNT; j++) if (j != i && g.s.hotkey[j] == def) g.s.hotkey[j] = g.s.hotkey[i];
+        g.s.hotkey[i] = def; changed(); return;
+    }
+    if (id == ID_HOTKEY_RESTORE) {   /* only the port's shortcuts: the game's keys (Controls) stay as they are */
+        for (int i = 0; i < cv_port_hotkeys::COUNT; i++) g.s.hotkey[i] = cv_port_hotkeys::k_default[i];
+        changed(); return;
+    }
     if(id==ID_QUICK_EDIT_KEY||id==ID_QUICK_EDIT_BUTTON||id==ID_QUICK_CONFIRM_KEY||id==ID_QUICK_CONFIRM_BUTTON){g.cap=id==ID_QUICK_EDIT_KEY?CAP_QUICK_EDIT_KEY:id==ID_QUICK_EDIT_BUTTON?CAP_QUICK_EDIT_BTN:id==ID_QUICK_CONFIRM_KEY?CAP_QUICK_CONFIRM_KEY:CAP_QUICK_CONFIRM_BTN;g.cap_since=GetTickCount64();SetFocus(g.hwnd);for(int i=0;i<PAD_PHYS_MAX;i++){PadPhys p{};pad_phys_poll(i,&p);g.pad_prev[i]=p.buttons;}InvalidateRect(g.hwnd,nullptr,FALSE);return;}
     if(id==ID_QUICK_EDIT_KEY_CLEAR){g.s.quick.edit_key=0;changed();return;}if(id==ID_QUICK_EDIT_BUTTON_CLEAR){g.s.quick.edit_button=-1;changed();return;}
     if(id==ID_QUICK_CONFIRM_KEY_CLEAR){g.s.quick.confirm_key=0;changed();return;}if(id==ID_QUICK_CONFIRM_BUTTON_CLEAR){g.s.quick.confirm_button=-1;changed();return;}
@@ -4888,6 +5023,28 @@ int vk_from_msg(WPARAM wp, LPARAM lp)
     }
 }
 
+/* Why the Shortcuts page refuses vk for shortcut slot ("" = taken): keys the game or the port's menus use
+ * (fixed keys, the player's game keys from Controls, the port's own options) and the other shortcuts' keys. */
+std::wstring hotkey_refusal(int vk, int slot)
+{
+    auto fmt = [&](int field, const std::wstring& extra = L"") {
+        wchar_t b[400]; swprintf(b, 400, hotkey_text::get(g_lang, field), key_name(vk).c_str(), extra.c_str()); return std::wstring(b);
+    };
+    static const int fixed[] = { VK_ESCAPE, VK_RETURN, VK_SPACE, VK_TAB, VK_BACK, VK_DELETE, VK_INSERT, VK_F5,
+        VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_PRIOR, VK_NEXT, VK_HOME, VK_END,
+        VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_MENU, VK_LMENU, VK_RMENU,
+        VK_LWIN, VK_RWIN, VK_APPS, VK_CAPITAL, VK_NUMLOCK, VK_SNAPSHOT,
+        'W', 'A', 'S', 'D', 'Q', 'E', 'R', 'F', 'O', 'N' };   /* the item, maps and title boxes' own keys */
+    for (int f : fixed) if (vk == f) return fmt(hotkey_text::ErrReserved);
+    for (int a = 0; a < PA_COUNT; a++) for (int k = 0; k < PAD_KEY_SLOTS; k++) if (g.s.key[a][k] == vk) return fmt(hotkey_text::ErrGame, action_name(a));
+    if ((g.s.manual_reload && g.s.reload_key == vk) ||
+        (g.s.quick.on && (g.s.quick.key == vk || g.s.quick.edit_key == vk || g.s.quick.confirm_key == vk ||
+                          g.s.quick.keys[0] == vk || g.s.quick.keys[1] == vk || g.s.quick.keys[2] == vk || g.s.quick.keys[3] == vk)))
+        return fmt(hotkey_text::ErrOption);
+    for (int j = 0; j < cv_port_hotkeys::COUNT; j++) if (j != slot && g.s.hotkey[j] == vk) return fmt(hotkey_text::ErrDup);
+    return L"";
+}
+
 int logical_x(int x){RECT c{};GetClientRect(g.hwnd,&c);return int(double(x)*W/std::max(1L,c.right));}
 int logical_y(int y){RECT c{};GetClientRect(g.hwnd,&c);return int(double(y)*H/std::max(1L,c.bottom));}
 LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
@@ -5015,6 +5172,14 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
             else if (wp == VK_RETURN && g_upd.step == UPD_OFFER) click(ID_UPD_INSTALL);
             return 0;
         }
+        if (g.cap == CAP_HOTKEY) {   /* the Shortcuts page: the new key, unless the game or another shortcut has it */
+            if (wp == VK_ESCAPE) { g.cap = CAP_NONE; InvalidateRect(h, nullptr, FALSE); return 0; }
+            const int vk = vk_from_msg(wp, lp), slot = std::clamp(g.cap_slot, 0, cv_port_hotkeys::COUNT - 1);
+            g.cap = CAP_NONE; g.hk_error = hotkey_refusal(vk, slot);
+            if (g.hk_error.empty() && g.s.hotkey[slot] != vk) { g.s.hotkey[slot] = vk; changed(); }
+            else InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        }
         if(g.cap==CAP_QUICK_EDIT_KEY||g.cap==CAP_QUICK_CONFIRM_KEY){if(wp==VK_ESCAPE){g.cap=CAP_NONE;InvalidateRect(h,nullptr,FALSE);return 0;}const int vk=vk_from_msg(wp,lp);if(g.cap==CAP_QUICK_EDIT_KEY)g.s.quick.edit_key=vk;else g.s.quick.confirm_key=vk;g.cap=CAP_NONE;changed();return 0;}
         if((g.cap==CAP_QUICK_EDIT_BTN||g.cap==CAP_QUICK_CONFIRM_BTN)&&wp==VK_ESCAPE){g.cap=CAP_NONE;InvalidateRect(h,nullptr,FALSE);return 0;}
         if(g.cap==CAP_QUICK_KEY||g.cap==CAP_QUICK_DIR){if(wp==VK_ESCAPE){g.cap=CAP_NONE;InvalidateRect(h,nullptr,FALSE);return 0;}const int vk=vk_from_msg(wp,lp);if(g.cap==CAP_QUICK_KEY)g.s.quick.key=vk;else if(g.cap_slot>=0&&g.cap_slot<4)g.s.quick.keys[g.cap_slot]=vk;g.cap=CAP_NONE;changed();return 0;}
@@ -5024,6 +5189,10 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         if (g.cap == CAP_KEY) {
             if (wp == VK_ESCAPE) { g.cap = CAP_NONE; InvalidateRect(h, NULL, FALSE); return 0; }
             int vk = vk_from_msg(wp, lp);
+            if (cv_port_hotkeys::find(unsigned(vk)) >= 0) {   /* a port shortcut (Shortcuts page) would do both */
+                wchar_t b[400]; swprintf(b, 400, hotkey_text::get(g_lang, hotkey_text::ErrControls), key_name(vk).c_str());
+                g.hk_error = b; g.cap = CAP_NONE; InvalidateRect(h, NULL, FALSE); return 0;
+            }
             int* keys = g.s.key[g.cap_action];
             for (int k = 0; k < PAD_KEY_SLOTS; k++) if (keys[k] == vk) keys[k] = 0;   /* once per action */
             keys[g.cap_slot] = vk; g.cap = CAP_NONE; changed(); return 0;
@@ -5131,6 +5300,7 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         }
         g.pad_status = st; g.pad_count = cnt; g.pad_kind = kind;
         if((g.cap==CAP_QUICK_EDIT_KEY||g.cap==CAP_QUICK_CONFIRM_KEY)&&GetTickCount64()-g.cap_since>10000){g.cap=CAP_NONE;redraw=true;}
+        if(g.cap==CAP_HOTKEY&&GetTickCount64()-g.cap_since>10000){g.cap=CAP_NONE;redraw=true;}
         if(g.cap==CAP_QUICK_EDIT_BTN||g.cap==CAP_QUICK_CONFIRM_BTN){for(int i=0;i<PAD_PHYS_MAX;i++){PadPhys p{};pad_phys_poll(i,&p);uint32_t pressed=p.buttons&~g.pad_prev[i];g.pad_prev[i]=p.buttons;for(int b=0;b<PB_COUNT;b++)if(pressed&(1u<<b)){if(g.cap==CAP_QUICK_EDIT_BTN)g.s.quick.edit_button=b;else g.s.quick.confirm_button=b;g.cap=CAP_NONE;changed();return 0;}}if(GetTickCount64()-g.cap_since>10000){g.cap=CAP_NONE;redraw=true;}}
         if((g.cap==CAP_QUICK_KEY||g.cap==CAP_QUICK_DIR)&&GetTickCount64()-g.cap_since>10000){g.cap=CAP_NONE;redraw=true;}
         if(g.cap==CAP_QUICK_BTN){for(int i=0;i<PAD_PHYS_MAX;i++){PadPhys p{};pad_phys_poll(i,&p);uint32_t pressed=p.buttons&~g.pad_prev[i];g.pad_prev[i]=p.buttons;for(int b=0;b<PB_COUNT;b++)if(pressed&(1u<<b)){g.s.quick.button=b;g.cap=CAP_NONE;changed();return 0;}}if(GetTickCount64()-g.cap_since>10000){g.cap=CAP_NONE;redraw=true;}}
@@ -5554,7 +5724,7 @@ DWORD WINAPI launcher_thread(void*)
     GdiplusStartup(&gtok, &gsi, NULL);
     g.s = load_settings();
     refresh_game_menu_language();
-    cv_enhanced_set(8,g.s.music_volume);cv_enhanced_set(9,g.s.sfx_volume);cv_enhanced_set(15,g.s.voice_volume);cv_enhanced_set(10,g.s.battle_unlocked);cv_enhanced_set(11,g.s.film_filter);cv_enhanced_set(12,g.s.dynamic_shadows);cv_enhanced_set(13,g.s.combat_hud);cv_enhanced_set(14,g.s.manual_reload);cv_manual_reload_bindings_set(g.s.reload_key,g.s.reload_button);cv_quick::configure(g.s.quick);
+    cv_enhanced_set(8,g.s.music_volume);cv_enhanced_set(9,g.s.sfx_volume);cv_enhanced_set(15,g.s.voice_volume);cv_enhanced_set(10,g.s.battle_unlocked);cv_enhanced_set(11,g.s.film_filter);cv_enhanced_set(12,g.s.dynamic_shadows);cv_enhanced_set(13,g.s.combat_hud);cv_enhanced_set(14,g.s.manual_reload);cv_manual_reload_bindings_set(g.s.reload_key,g.s.reload_button);cv_quick::configure(g.s.quick);apply_hotkeys();
     init_social_links();
     for(int i=0;i<2;i++)g.social_urls[i]=social_url(i);
     cv_test_tools_enable(g.s.test_tools);

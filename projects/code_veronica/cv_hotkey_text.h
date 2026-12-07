@@ -1,0 +1,78 @@
+#pragma once
+/* The launcher's Shortcuts page: moving the port's keyboard shortcuts to other keys
+ * (cv_port_hotkeys.h). The launcher's 13 languages, in launcher_i18n.h Lang order.
+ * %ls: a key name; ErrGame's second %ls: the game button that uses it. */
+#include <algorithm>
+namespace hotkey_text {
+enum { ClickHint, Press, ResetOne, RestoreAll, KbNote, ErrGame, ErrDup, ErrReserved, ErrOption, ErrControls, Count };
+inline const wchar_t* get(int language, int field) {
+ static const wchar_t* rows[13][Count] = {
+ {L"Clique e aperte a nova tecla", L"Aperte a tecla…", L"Voltar para %ls", L"Restaurar teclas",
+  L"No teclado: clique numa tecla da tabela e aperte a que quiser (Esc cancela). No controle os atalhos não mudam.",
+  L"%ls já é usada pelo jogo (%ls). Escolha outra tecla.", L"%ls já é usada por outro atalho desta tabela.",
+  L"%ls não pode ser usada: é uma tecla fixa do jogo ou dos menus do port.", L"%ls já é usada por outra opção do port (recarga ou atalhos de equipamento).",
+  L"%ls é um atalho do port (página Atalhos). Escolha outra tecla."},
+ {L"Click, then press the new key", L"Press a key…", L"Back to %ls", L"Restore keys",
+  L"Keyboard: click a key in the table and press the one you want (Esc cancels). Controller shortcuts do not change.",
+  L"%ls is already used by the game (%ls). Pick another key.", L"%ls is already used by another shortcut in this table.",
+  L"%ls cannot be used: it is a fixed key of the game or of the port's menus.", L"%ls is already used by another port option (reload or equipment shortcuts).",
+  L"%ls is a port shortcut (Shortcuts page). Pick another key."},
+ {L"Haz clic y pulsa la nueva tecla", L"Pulsa una tecla…", L"Volver a %ls", L"Restaurar teclas",
+  L"Teclado: haz clic en una tecla de la tabla y pulsa la que quieras (Esc cancela). Los atajos del mando no cambian.",
+  L"%ls ya la usa el juego (%ls). Elige otra tecla.", L"%ls ya la usa otro atajo de esta tabla.",
+  L"%ls no se puede usar: es una tecla fija del juego o de los menús del port.", L"%ls ya la usa otra opción del port (recarga o accesos de equipo).",
+  L"%ls es un atajo del port (página Atajos). Elige otra tecla."},
+ {L"クリックして新しいキーを押す", L"キーを押してください…", L"%ls に戻す", L"キーを元に戻す",
+  L"キーボード：表のキーをクリックし、使いたいキーを押します（Escで取消）。コントローラーのショートカットは変わりません。",
+  L"%ls はゲームで使用中です（%ls）。別のキーを選んでください。", L"%ls はこの表の別のショートカットで使用中です。",
+  L"%ls は使えません：ゲームまたは移植版メニューの固定キーです。", L"%ls は移植版の別のオプション（リロードまたは装備ショートカット）で使用中です。",
+  L"%ls は移植版のショートカットです（ショートカットのページ）。別のキーを選んでください。"},
+ {L"Cliquez puis appuyez sur la nouvelle touche", L"Appuyez sur une touche…", L"Revenir à %ls", L"Restaurer les touches",
+  L"Clavier : cliquez sur une touche du tableau puis appuyez sur celle de votre choix (Échap annule). Les raccourcis manette ne changent pas.",
+  L"%ls est déjà utilisée par le jeu (%ls). Choisissez une autre touche.", L"%ls est déjà utilisée par un autre raccourci de ce tableau.",
+  L"%ls ne peut pas être utilisée : c'est une touche fixe du jeu ou des menus du port.", L"%ls est déjà utilisée par une autre option du port (rechargement ou raccourcis d'équipement).",
+  L"%ls est un raccourci du port (page Raccourcis). Choisissez une autre touche."},
+ {L"Klicken und neue Taste drücken", L"Taste drücken…", L"Zurück zu %ls", L"Tasten zurücksetzen",
+  L"Tastatur: eine Taste in der Tabelle anklicken und die gewünschte drücken (Esc bricht ab). Die Controller-Kürzel ändern sich nicht.",
+  L"%ls wird schon vom Spiel benutzt (%ls). Bitte eine andere Taste wählen.", L"%ls wird schon von einem anderen Kürzel dieser Tabelle benutzt.",
+  L"%ls ist nicht möglich: eine feste Taste des Spiels oder der Port-Menüs.", L"%ls wird schon von einer anderen Port-Option benutzt (Nachladen oder Ausrüstungs-Kürzel).",
+  L"%ls ist ein Port-Kürzel (Seite Kürzel). Bitte eine andere Taste wählen."},
+ {L"Fai clic e premi il nuovo tasto", L"Premi un tasto…", L"Torna a %ls", L"Ripristina tasti",
+  L"Tastiera: fai clic su un tasto della tabella e premi quello che vuoi (Esc annulla). Le scorciatoie del controller non cambiano.",
+  L"%ls è già usato dal gioco (%ls). Scegli un altro tasto.", L"%ls è già usato da un'altra scorciatoia di questa tabella.",
+  L"%ls non si può usare: è un tasto fisso del gioco o dei menu del port.", L"%ls è già usato da un'altra opzione del port (ricarica o scorciatoie dell'equipaggiamento).",
+  L"%ls è una scorciatoia del port (pagina Scorciatoie). Scegli un altro tasto."},
+ {L"Kliknij i naciśnij nowy klawisz", L"Naciśnij klawisz…", L"Wróć do %ls", L"Przywróć klawisze",
+  L"Klawiatura: kliknij klawisz w tabeli i naciśnij wybrany (Esc anuluje). Skróty kontrolera się nie zmieniają.",
+  L"%ls jest już używany przez grę (%ls). Wybierz inny klawisz.", L"%ls jest już używany przez inny skrót w tej tabeli.",
+  L"%ls nie może być użyty: to stały klawisz gry lub menu portu.", L"%ls jest już używany przez inną opcję portu (przeładowanie lub skróty wyposażenia).",
+  L"%ls to skrót portu (strona Skróty). Wybierz inny klawisz."},
+ {L"Tıklayın ve yeni tuşa basın", L"Bir tuşa basın…", L"%ls tuşuna dön", L"Tuşları geri yükle",
+  L"Klavye: tablodaki bir tuşa tıklayın ve istediğinize basın (Esc iptal eder). Kumanda kısayolları değişmez.",
+  L"%ls zaten oyunda kullanılıyor (%ls). Başka bir tuş seçin.", L"%ls bu tablodaki başka bir kısayolda kullanılıyor.",
+  L"%ls kullanılamaz: oyunun veya port menülerinin sabit bir tuşu.", L"%ls başka bir port seçeneğinde kullanılıyor (şarjör değiştirme veya ekipman kısayolları).",
+  L"%ls bir port kısayolu (Kısayollar sayfası). Başka bir tuş seçin."},
+ {L"انقر ثم اضغط المفتاح الجديد", L"اضغط مفتاحًا…", L"العودة إلى %ls", L"استعادة المفاتيح",
+  L"لوحة المفاتيح: انقر مفتاحًا في الجدول واضغط المفتاح الذي تريده (Esc للإلغاء). اختصارات وحدة التحكم لا تتغير.",
+  L"%ls مستخدم بالفعل في اللعبة (%ls). اختر مفتاحًا آخر.", L"%ls مستخدم بالفعل في اختصار آخر في هذا الجدول.",
+  L"لا يمكن استخدام %ls: إنه مفتاح ثابت في اللعبة أو في قوائم النسخة.", L"%ls مستخدم بالفعل في خيار آخر من النسخة (إعادة التعبئة أو اختصارات المعدات).",
+  L"%ls اختصار من النسخة (صفحة الاختصارات). اختر مفتاحًا آخر."},
+ {L"点击后按下新按键", L"请按下按键…", L"恢复为 %ls", L"恢复按键",
+  L"键盘：点击表中的按键，再按下想用的键（Esc 取消）。手柄快捷键不变。",
+  L"%ls 已被游戏使用（%ls）。请选择其他按键。", L"%ls 已被本表中的其他快捷键使用。",
+  L"%ls 无法使用：它是游戏或移植版菜单的固定按键。", L"%ls 已被移植版的其他选项使用（换弹或快捷装备）。",
+  L"%ls 是移植版快捷键（快捷键页面）。请选择其他按键。"},
+ {L"클릭한 뒤 새 키를 누르세요", L"키를 누르세요…", L"%ls(으)로 되돌리기", L"키 복원",
+  L"키보드: 표의 키를 클릭하고 원하는 키를 누르세요(Esc 취소). 컨트롤러 단축키는 바뀌지 않습니다.",
+  L"%ls 키는 이미 게임에서 사용 중입니다(%ls). 다른 키를 고르세요.", L"%ls 키는 이미 이 표의 다른 단축키에서 사용 중입니다.",
+  L"%ls 키는 사용할 수 없습니다: 게임이나 이식판 메뉴의 고정 키입니다.", L"%ls 키는 이미 이식판의 다른 옵션에서 사용 중입니다(재장전 또는 장비 단축키).",
+  L"%ls 키는 이식판 단축키입니다(단축키 페이지). 다른 키를 고르세요."},
+ {L"Нажмите и затем новую клавишу", L"Нажмите клавишу…", L"Вернуть %ls", L"Сбросить клавиши",
+  L"Клавиатура: нажмите на клавишу в таблице и затем нужную (Esc — отмена). Сочетания на контроллере не меняются.",
+  L"%ls уже используется игрой (%ls). Выберите другую клавишу.", L"%ls уже используется другим сочетанием в этой таблице.",
+  L"%ls нельзя использовать: это постоянная клавиша игры или меню порта.", L"%ls уже используется другой опцией порта (перезарядка или быстрые слоты).",
+  L"%ls — сочетание порта (страница «Сочетания»). Выберите другую клавишу."}
+ };
+ return rows[std::clamp(language, 0, 12)][std::clamp(field, 0, Count - 1)];
+}
+}

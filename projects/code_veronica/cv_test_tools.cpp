@@ -1,5 +1,6 @@
 // Optional host-side test window. Guest calls are consumed only by the game dispatcher.
 #include "cv_test_tools.h"
+#include "cv_port_hotkeys.h"
 #include "cv_save_library.h"
 #include "cv_archives_ui.h"
 #include "cv_archives_i18n.h"
@@ -477,7 +478,7 @@ LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp) {
             int delta=(p.buttons&(1u<<PB_DOWN))?1:(p.buttons&(1u<<PB_UP))?-1:0;
             if(delta&&((edge&((1u<<PB_DOWN)|(1u<<PB_UP)))||GetTickCount64()>=repeat_at[i])) {int n=int(SendMessageW(list,LB_GETCOUNT,0,0)),sel=int(SendMessageW(list,LB_GETCURSEL,0,0));if(n)SendMessageW(list,LB_SETCURSEL,std::clamp(sel+delta,0,n-1),0);repeat_at[i]=GetTickCount64()+160;}}
         return 0;}
-    case WM_KEYDOWN:if(wp==VK_F7||wp==VK_ESCAPE)SendMessageW(h,WM_CLOSE,0,0);else if(wp==VK_RETURN)confirm_action();return 0;
+    case WM_KEYDOWN:if(cv_port_hotkeys::is(cv_port_hotkeys::MAPS,unsigned(wp))||wp==VK_ESCAPE)SendMessageW(h,WM_CLOSE,0,0);else if(wp==VK_RETURN)confirm_action();return 0;
     case WM_CLOSE:ShowWindow(h,SW_HIDE);cv_port_modal::close(cv_port_modal::TEST_TOOLS);return 0;
     case WM_CTLCOLOREDIT:case WM_CTLCOLORLISTBOX:
         SetTextColor(reinterpret_cast<HDC>(wp),C_TEXT);SetBkColor(reinterpret_cast<HDC>(wp),C_FIELD);return reinterpret_cast<LRESULT>(field_brush);
@@ -489,7 +490,7 @@ LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp) {
 bool cv_test_tools_message(MSG* m) {
     if(cv_save_library_message(m))return true;
     if(!cv_test_tools_visible() || (m->hwnd!=window&&!IsChild(window,m->hwnd)))return false;
-    if(m->message==WM_KEYDOWN&&(m->wParam==VK_ESCAPE||m->wParam==VK_F7)){cv_test_tools_close();return true;}
+    if(m->message==WM_KEYDOWN&&(m->wParam==VK_ESCAPE||(cv_port_hotkeys::is(cv_port_hotkeys::MAPS,unsigned(m->wParam))&&(m->hwnd==window||!cv_port_hotkeys::typable(unsigned(m->wParam)))))){cv_test_tools_close();return true;}
     if(m->message==WM_KEYDOWN&&m->wParam==VK_RETURN){confirm_action();return true;}
     return IsDialogMessageW(window,m)!=FALSE;
 }

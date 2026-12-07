@@ -7,6 +7,7 @@
 #include "cv_title_return_ui.h"
 #include "cv_title_return_i18n.h"
 #include "cv_port_modal.h"
+#include "cv_port_hotkeys.h"
 #include "cv_port_ui.h"
 #include "cv_launcher_controls.h"
 #include <windowsx.h>
@@ -162,12 +163,13 @@ LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp) {
     case WM_CLOSE:close_box();return 0;
     case WM_KEYDOWN:
         note_input(PAD_INPUT_KEYBOARD);
+        if(wp!=VK_ESCAPE&&cv_port_hotkeys::is(cv_port_hotkeys::TITLE,unsigned(wp))){if(!cv_port_modal::key_repeat(lp)){view.selected=ui::CHOICE_NO;close_box();}return 0;}   // the shortcut again = No
         switch(wp) {
         case VK_LEFT:case 'A':select(ui::CHOICE_NO);break;
         case VK_RIGHT:case 'D':select(ui::CHOICE_YES);break;
         case VK_TAB:select(view.selected==ui::CHOICE_YES?ui::CHOICE_NO:ui::CHOICE_YES);break;
         case VK_RETURN:case VK_SPACE:if(!cv_port_modal::key_repeat(lp))confirm();break;
-        case VK_ESCAPE:case VK_F2:if(!cv_port_modal::key_repeat(lp)){view.selected=ui::CHOICE_NO;close_box();}break;   // F2 again = No
+        case VK_ESCAPE:if(!cv_port_modal::key_repeat(lp)){view.selected=ui::CHOICE_NO;close_box();}break;
         }
         return 0;
     case WM_MOUSEMOVE:view.mouse.arm(h);if(view.mouse.move(id_at(GET_X_LPARAM(lp),GET_Y_LPARAM(lp))))repaint();return 0;

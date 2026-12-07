@@ -22,6 +22,7 @@
 #include "cv_srt_icons.h"
 #include "cv_launcher_controls.h"
 #include "cv_port_modal.h"
+#include "cv_port_hotkeys.h"
 #include "cv_port_ui.h"
 #pragma comment(lib,"gdiplus.lib")
 #pragma comment(lib,"dwmapi.lib")
@@ -421,7 +422,7 @@ std::vector<ui::FooterGroup> footer_groups(const View& v,int kind) {
         {{kb(VK_RETURN)},{pad(PB_SOUTH)},pt::tr(l,pt::PUT)},
         {{kb('R')},{pad(PB_WEST)},pt::tr(l,pt::REMOVE)},
         {{kb(VK_ESCAPE)},{pad(PB_EAST)},pt::tr(l,pt::BACK)},
-        {{kb(VK_F6)},{pad(PB_START)},pt::tr(l,pt::CLOSE)},
+        {{kb(cv_port_hotkeys::get(cv_port_hotkeys::ITEMS))},{pad(PB_START)},pt::tr(l,pt::CLOSE)},
     };
     // A PlayStation pad has no Close button of its own here (Start is for the game's chords): only the keyboard, Xbox and Switch show one.
     if(kind==PAD_KIND_DS4||kind==PAD_KIND_DUALSENSE)out.pop_back();
@@ -974,12 +975,12 @@ LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp) {
     case WM_PAINT:paint(h);return 0;
     case WM_KEYDOWN:
         note_input(PAD_INPUT_KEYBOARD);
+        if(cv_port_hotkeys::is(cv_port_hotkeys::ITEMS,unsigned(wp))){if(!cv_port_modal::key_repeat(lp))cv_item_menu_close();return 0;}   // the shortcut again closes
         switch(wp) {
         case VK_UP:case 'W':act(UP);break;case VK_DOWN:case 'S':act(DOWN);break;case VK_LEFT:case 'A':act(LEFT);break;case VK_RIGHT:case 'D':act(RIGHT);break;
         case 'Q':case VK_PRIOR:act(PREV);break;case 'E':case VK_NEXT:case VK_TAB:act(NEXT);break;
         case VK_RETURN:case VK_SPACE:act(CONFIRM);break;case VK_ESCAPE:case VK_BACK:act(BACK);break;
         case 'R':case VK_DELETE:act(REMOVE);break;
-        case VK_F6:if(!cv_port_modal::key_repeat(lp))cv_item_menu_close();break;
         }
         return 0;
     case WM_MOUSEMOVE:

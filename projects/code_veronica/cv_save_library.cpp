@@ -10,6 +10,7 @@
 #include "cv_archives_i18n.h"
 #include "cv_srt_i18n.h"
 #include "cv_port_modal.h"
+#include "cv_port_hotkeys.h"
 #include "cv_port_ui.h"
 #include "cv_archives_ui.h"
 #include "cv_title_flow.h"
@@ -403,7 +404,7 @@ void fire(int id,bool dbl){
  }
 }
 void keyboard(WPARAM key){note_input(PAD_INPUT_KEYBOARD);if(busy)return;
- if(key==VK_ESCAPE||key==VK_F7){back();return;}if(confirming){if(key==VK_LEFT||key==VK_RIGHT||key=='A'||key=='D'||key==VK_TAB){confirm_yes=!confirm_yes;repaint();}if(key==VK_RETURN)accept();return;}
+ if(key==VK_ESCAPE||cv_port_hotkeys::is(cv_port_hotkeys::MAPS,unsigned(key))){back();return;}if(confirming){if(key==VK_LEFT||key==VK_RIGHT||key=='A'||key=='D'||key==VK_TAB){confirm_yes=!confirm_yes;repaint();}if(key==VK_RETURN)accept();return;}
  if(key==VK_TAB||key=='Q'||key=='E'){switch_tab(page+((key=='Q'||(key==VK_TAB&&(GetKeyState(VK_SHIFT)&0x8000)))?-1:1));return;}
  if(key==VK_UP||key=='W')move(-1);if(key==VK_DOWN||key=='S')move(1);if(key==VK_PRIOR)move(-rows_visible);if(key==VK_NEXT)move(rows_visible);if(key==VK_HOME)move(-count());if(key==VK_END)move(count());
  if(page==au::PAGE_MAPS&&(key==VK_LEFT||key==VK_RIGHT||key=='A'||key=='D')){spawn=std::clamp(spawn+((key==VK_LEFT||key=='A')?-1:1),0,255);repaint();}
@@ -415,7 +416,7 @@ LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){switch(msg){
  case WM_PAINT:paint(h);return 0;case WM_ERASEBKGND:return 1;
  case WM_CLOSE:back();return 0;
  case WM_SIZE:search_layout();return 0;
- case WM_KEYDOWN:if(wp==VK_F7&&cv_port_modal::key_repeat(lp))return 0;keyboard(wp);return 0;
+ case WM_KEYDOWN:if(cv_port_hotkeys::is(cv_port_hotkeys::MAPS,unsigned(wp))&&cv_port_modal::key_repeat(lp))return 0;keyboard(wp);return 0;
  case WM_COMMAND:{const auto from=reinterpret_cast<HWND>(lp);
   if(from==search){if(HIWORD(wp)==EN_CHANGE)filter_maps();else if(HIWORD(wp)==EN_SETFOCUS||HIWORD(wp)==EN_KILLFOCUS){search_focus=HIWORD(wp)==EN_SETFOCUS;repaint();}}
   return 0;}
@@ -512,8 +513,9 @@ bool cv_save_library_message(MSG* msg){if(!window||!IsWindowVisible(window)||(ms
  if(msg->message==WM_KEYDOWN||msg->message==WM_SYSKEYDOWN||msg->message==WM_CHAR||msg->message==WM_LBUTTONDOWN||msg->message==WM_RBUTTONDOWN||msg->message==WM_MOUSEWHEEL)note_input(PAD_INPUT_KEYBOARD);
  if(msg->message==WM_MOUSEMOVE){POINT point{};GetCursorPos(&point);if(point.x!=last_mouse.x||point.y!=last_mouse.y){last_mouse=point;note_input(PAD_INPUT_KEYBOARD);}}
  if(msg->hwnd==search&&msg->message==WM_KEYDOWN){
-  if(msg->wParam==VK_F7&&cv_port_modal::key_repeat(msg->lParam))return true;
-  if(msg->wParam==VK_TAB||msg->wParam==VK_UP||msg->wParam==VK_DOWN||msg->wParam==VK_RETURN||msg->wParam==VK_ESCAPE||msg->wParam==VK_F7||msg->wParam==VK_PRIOR||msg->wParam==VK_NEXT){SetFocus(window);keyboard(msg->wParam);return true;}
+  const bool maps_key=cv_port_hotkeys::is(cv_port_hotkeys::MAPS,unsigned(msg->wParam))&&!cv_port_hotkeys::typable(unsigned(msg->wParam));   // a letter chosen as the shortcut still types in the search
+  if(maps_key&&cv_port_modal::key_repeat(msg->lParam))return true;
+  if(msg->wParam==VK_TAB||msg->wParam==VK_UP||msg->wParam==VK_DOWN||msg->wParam==VK_RETURN||msg->wParam==VK_ESCAPE||maps_key||msg->wParam==VK_PRIOR||msg->wParam==VK_NEXT){SetFocus(window);keyboard(msg->wParam);return true;}
  }
  TranslateMessage(msg);DispatchMessageW(msg);return true;}
 bool cv_archives_visible(){return window&&IsWindowVisible(window);}
