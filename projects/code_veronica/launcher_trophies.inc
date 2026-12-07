@@ -46,7 +46,7 @@ void draw_trophies(Graphics& gr,const Font& head,const Font& body,const Font& fs
     unsigned shown=0;
     if(snapshot.catalog)for(const auto& item:snapshot.catalog->items){
         bool earned=snapshot.unlocked[item.id]!=0;if((trophy_filter==1&&!earned)||(trophy_filter==2&&earned))continue;shown++;
-        RectF card(x,y,w,116);SolidBrush bg(C_PANEL);Pen border(earned?Color(255,117,94,55):C_FIELD_BD);gr.FillRectangle(&bg,card);gr.DrawRectangle(&border,card);
+        RectF card(x,y,w,116);panel(gr,card,earned,false,Color(255,196,168,118));
         if(auto* img=trophy_image(item)){
             if(earned)gr.DrawImage(img,RectF(x+14,y+18,76,76));else{
                 ColorMatrix matrix={{{.23f,.23f,.23f,0,0},{.23f,.23f,.23f,0,0},{.23f,.23f,.23f,0,0},{0,0,0,.45f,0},{0,0,0,0,1}}};

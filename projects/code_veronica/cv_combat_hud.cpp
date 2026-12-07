@@ -127,35 +127,34 @@ std::unique_ptr<Bitmap> render(int hp,int maximum,const Weapon& w,float scale=1,
  }
  }
  if(layer==0||layer==3)health_label(g,hp,maximum,condition,language,health);
- if(cv_options::enabled("CV_AMMO_READOUT")){
- if(layer==0||layer==2){
-  const auto amount=ammo_label(w);
-  if(!amount.empty()){
-   // Bahnschrift is not installed in many Wine prefixes; GDI+ then draws
-   // no glyphs. Use a conventional font with an explicit system fallback.
-   FontFamily family(L"Arial");const auto* face=family.GetLastStatus()==Ok?&family:FontFamily::GenericSansSerif();
-   StringFormat format;format.SetAlignment(StringAlignmentCenter);format.SetLineAlignment(StringAlignmentCenter);format.SetFormatFlags(StringFormatFlagsNoWrap);
-   Font measure_font(face,20,FontStyleRegular,UnitPixel);RectF measured;
-   g.MeasureString(amount.c_str(),-1,&measure_font,PointF(0,0),&format,&measured);
-   const float fit=std::min(1.f,104.f/std::max(1.f,measured.Width));
-   Font font(face,20*fit,FontStyleRegular,UnitPixel);
-   SolidBrush shadow(Color(230,0,0,0)),ink(w.loaded==0?Color(255,224,110,96):Color(255,195,229,196));
-   if(w.infinite)ink.SetColor(Color(255,195,229,196));
-   g.DrawString(amount.c_str(),-1,&font,RectF(112,164,106,25),&format,&shadow);
-   g.DrawString(amount.c_str(),-1,&font,RectF(111,163,106,25),&format,&ink);
-  }
- }
- }else{
  if((layer==0||layer==2)&&w.id&&w.id!=8&&w.id!=0x37){
   const std::wstring loaded=w.infinite?L"∞":std::to_wstring(std::max(0,w.loaded))+(w.percent?L"%":L"");
-  const std::wstring reserve=(w.id==1||w.id==11||w.id==0x21)?L"—":std::to_wstring(w.reserve)+(w.percent?L"%":L"");
-  FontFamily family(L"Bahnschrift");Font large(&family,25,FontStyleRegular,UnitPixel),reserve_font(&family,15,FontStyleRegular,UnitPixel);
-  StringFormat right;right.SetAlignment(StringAlignmentFar);right.SetFormatFlags(StringFormatFlagsNoWrap);
-  SolidBrush shadow(Color(220,0,0,0)),front(w.loaded==0&&!w.infinite?Color(255,224,110,96):Color(255,195,229,196)),rear(Color(230,159,170,162));
-  g.DrawString(loaded.c_str(),-1,&large,RectF(138,40,80,34),&right,&shadow);
-  g.DrawString(loaded.c_str(),-1,&large,RectF(137,39,80,34),&right,&front);
-  g.DrawString(reserve.c_str(),-1,&reserve_font,RectF(168,72,49,24),&right,&rear);
- }
+  const std::wstring reserve=w.infinite?std::wstring():L" / "+((w.id==1||w.id==11||w.id==0x21)?std::wstring(L"—"):std::to_wstring(w.reserve)+(w.percent?L"%":L""));
+  // Bahnschrift is not installed in many Wine prefixes; GDI+ then draws
+  // no glyphs. Use a conventional font with an explicit system fallback.
+  FontFamily family(L"Arial");const auto* face=family.GetLastStatus()==Ok?&family:FontFamily::GenericSansSerif();
+  StringFormat format(StringFormat::GenericTypographic());format.SetAlignment(StringAlignmentNear);format.SetLineAlignment(StringAlignmentNear);
+  format.SetFormatFlags(format.GetFormatFlags()|StringFormatFlagsNoWrap|StringFormatFlagsMeasureTrailingSpaces);
+  auto width=[&](const std::wstring& text,float size){if(text.empty())return 0.f;Font f(face,size,FontStyleRegular,UnitPixel);RectF r;g.MeasureString(text.c_str(),-1,&f,PointF(0,0),&format,&r);return r.Width;};
+  const float total=width(loaded,24)+width(reserve,19);
+  const float fit=total>120.f?120.f/total:1.f;
+  const float big=24*fit,small_size=19*fit,wl=width(loaded,big),wr=width(reserve,small_size);
+  // Share one baseline: place each part so that its ascent line lands there.
+  const float em=float(face->GetEmHeight(FontStyleRegular));
+  const float ascent_large=big*face->GetCellAscent(FontStyleRegular)/em,ascent_small=small_size*face->GetCellAscent(FontStyleRegular)/em;
+  const float baseline=187.f-big*face->GetCellDescent(FontStyleRegular)/em;
+  const float x0=164.f-(wl+wr)*.5f;
+  // Both parts are filled as outlines of the same face (no hinting): DrawString's
+  // grid fitting snapped the small reserve and its slash to whole pixels, which
+  // read as blocky next to the loaded count.
+  GraphicsPath front,rear_path;
+  front.AddString(loaded.c_str(),-1,face,FontStyleRegular,big,PointF(x0,baseline-ascent_large),&format);
+  if(!reserve.empty())rear_path.AddString(reserve.c_str(),-1,face,FontStyleRegular,small_size,PointF(x0+wl,baseline-ascent_small),&format);
+  SolidBrush shadow(Color(230,0,0,0)),ink(w.loaded==0&&!w.infinite?Color(255,224,110,96):Color(255,195,229,196)),rear(Color(255,172,188,178));
+  const auto saved=g.Save();g.SetSmoothingMode(SmoothingModeAntiAlias);
+  g.TranslateTransform(1,1);g.FillPath(&shadow,&front);g.FillPath(&shadow,&rear_path);g.TranslateTransform(-1,-1);
+  g.FillPath(&ink,&front);g.FillPath(&rear,&rear_path);
+  g.Restore(saved);
  }
  return image;
 }

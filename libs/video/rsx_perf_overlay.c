@@ -1,7 +1,7 @@
 /* rsx_perf_overlay.c -- see rsx_perf_overlay.h.
  *
  * Twice a second the numbers are taken and the panel is drawn on the CPU (GDI
- * lettering, an antialiased rounded box) into a small image at the back
+ * lettering, a gradient panel with corner ticks) into a small image at the back
  * buffer's own pixels; the image goes to the GPU as runs of equal pixels, the
  * same flat quads the UI batch draws. GPU load comes from the "GPU Engine"
  * performance counters, read on a thread of its own since a read can take
@@ -212,17 +212,6 @@ static void put_quad(QuadList* l, float x, float y, float w, float h, uint32_t a
     q->x = x; q->y = y; q->w = w; q->h = h; q->argb = argb; q->corner_a = 0;
 }
 
-/* Coverage of a rounded rectangle (0,0)-(w,h), radius r, at pixel (x, y). */
-static float rr_cover(float x, float y, float w, float h, float r)
-{
-    const float px = x + 0.5f, py = y + 0.5f;
-    const float cx = px < r ? r : px > w - r ? w - r : px, cy = py < r ? r : py > h - r ? h - r : py;
-    const float d = sqrtf((px - cx) * (px - cx) + (py - cy) * (py - cy));
-    if (px >= r && px <= w - r) return fminf(1.0f, fmaxf(0.0f, fminf(py, h - py) + 0.5f));
-    if (py >= r && py <= h - r) return fminf(1.0f, fmaxf(0.0f, fminf(px, w - px) + 0.5f));
-    return fminf(1.0f, fmaxf(0.0f, r - d + 0.5f));
-}
-
 typedef struct { wchar_t label[16], value[24], extra[24]; } Seg;   /* extra: grey, after the value */
 
 static uint32_t px_argb(const Px* p)
@@ -293,28 +282,134 @@ static int overlay_box(void)
 static int s_panel_h;   /* the panel's height and margin in pixels, 0 when none */
 static void over(Px* p, float r, float g, float b, float a);
 
+/* ---- fonts ---------------------------------------------------------------
+ * Roboto is embedded in the exe (RCDATA "ROBOTO_REGULAR" / "ROBOTO_BOLD") and
+ * registered for GDI on first use; numbers use Bahnschrift. */
+static int s_roboto_ok;
+static void load_embedded_fonts(void)
+{
+    static int done;
+    static const char* const names[2] = { "ROBOTO_REGULAR", "ROBOTO_BOLD" };
+    if (done) return;
+    done = 1;
+    for (int i = 0; i < 2; i++) {
+        HRSRC r = FindResourceA(NULL, names[i], MAKEINTRESOURCEA(10));   /* RT_RCDATA */
+        HGLOBAL g = r ? LoadResource(NULL, r) : NULL;
+        const void* p = g ? LockResource(g) : NULL;
+        const DWORD sz = r ? SizeofResource(NULL, r) : 0;
+        DWORD n = 0;
+        if (p && sz && AddFontMemResourceEx((PVOID)p, sz, NULL, &n) && n) s_roboto_ok = 1;
+    }
+}
+
+/* The first candidate (NULL-terminated) GDI really gives; the last one is
+ * taken whatever it resolves to. The caller deletes the font. */
+static HFONT make_font(int px, int weight, const wchar_t* const* candidates)
+{
+    HDC dc = CreateCompatibleDC(NULL);
+    HFONT best = NULL;
+    for (int i = 0; candidates[i]; i++) {
+        HFONT f = CreateFontW(-px, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                              CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, candidates[i]);
+        if (!f) continue;
+        int ok = !dc;
+        if (dc) {
+            wchar_t face[LF_FACESIZE];
+            HGDIOBJ old = SelectObject(dc, f);
+            face[0] = 0;
+            if (GetTextFaceW(dc, LF_FACESIZE, face) > 0) ok = !_wcsicmp(face, candidates[i]);
+            SelectObject(dc, old);
+        }
+        if (ok || !candidates[i + 1]) { best = f; break; }
+        DeleteObject(f);
+    }
+    if (dc) DeleteDC(dc);
+    return best;
+}
+static HFONT font_label(int px)   /* labels and running text: Roboto regular */
+{
+    static const wchar_t* const with_roboto[] = { L"Roboto", L"Segoe UI", NULL };
+    static const wchar_t* const without[] = { L"Segoe UI", NULL };
+    load_embedded_fonts();
+    return make_font(px, FW_NORMAL, s_roboto_ok ? with_roboto : without);
+}
+static HFONT font_num(int px)   /* numbers: Bahnschrift semibold */
+{
+    static const wchar_t* const faces[] = { L"Bahnschrift SemiCondensed", L"Bahnschrift", L"Segoe UI", NULL };
+    return make_font(px, FW_SEMIBOLD, faces);
+}
+static int text_w(HDC dc, const wchar_t* t)
+{
+    SIZE sz = { 0, 0 };
+    GetTextExtentPoint32W(dc, t, (int)wcslen(t), &sz);
+    return sz.cx;
+}
+
+/* Style A: a sharp rectangle with a horizontal gradient (wine red to charcoal
+ * by u = x/(W-1)) and a 1 px L-shaped tick on each corner. */
+static void style_panel(Px* img, int W, int H, float s)
+{
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            const float u = W > 1 ? (float)x / (float)(W - 1) : 0.0f;
+            const float t = u >= 0.45f ? 1.0f : u / 0.45f;
+            const float a = 0.84f + (0.88f - 0.84f) * t;
+            Px* p = &img[(size_t)y * W + x];
+            p->r = (90.0f + (34.0f - 90.0f) * t) * a;
+            p->g = (20.0f + (28.0f - 20.0f) * t) * a;
+            p->b = (30.0f + (30.0f - 30.0f) * t) * a;
+            p->a = a;
+        }
+    int tick = (int)lroundf(9 * s);
+    if (tick < 6) tick = 6;
+    if (tick > W) tick = W;
+    if (tick > H) tick = H;
+    for (int i = 0; i < tick; i++) {   /* the corner pixel belongs to the horizontal arm only */
+        over(&img[i], 225, 214, 200, 0.8f);
+        over(&img[(size_t)(H - 1) * W + i], 225, 214, 200, 0.8f);
+        over(&img[W - 1 - i], 225, 214, 200, 0.8f);
+        over(&img[(size_t)(H - 1) * W + (W - 1 - i)], 225, 214, 200, 0.8f);
+        if (i > 0 && i < H - 1) {
+            over(&img[(size_t)i * W], 225, 214, 200, 0.8f);
+            over(&img[(size_t)i * W + (W - 1)], 225, 214, 200, 0.8f);
+            over(&img[(size_t)(H - 1 - i) * W], 225, 214, 200, 0.8f);
+            over(&img[(size_t)(H - 1 - i) * W + (W - 1)], 225, 214, 200, 0.8f);
+        }
+    }
+}
+
 static void build(uint32_t bw, uint32_t bh, int corner, int column, float scale, int box, const Seg* segs, int nseg)
 {
     s_panel.n = 0; s_panel_h = 0;
     const float s = (bh / 720.0f < 0.75f ? 0.75f : bh / 720.0f) * scale;
-    const int font_px = (int)lroundf(16 * s), pad = (int)lroundf(12 * s), gap = (int)lroundf(16 * s), lgap = (int)lroundf(5 * s);
-    const int row_h = (int)lroundf(24 * s), vpad = (int)lroundf(6 * s), margin = (int)lroundf(14 * s);
+    const int font_px = (int)lroundf(16 * s), gap = (int)lroundf(16 * s), lgap = (int)lroundf(5 * s);
+    const int pad = (int)lroundf((box ? 14 : 12) * s), vpad = (int)lroundf((box ? 8 : 6) * s);
+    const int row_h = (int)lroundf(24 * s), margin = (int)lroundf(14 * s);
+    const int fps_px = (int)lroundf(font_px * 1.15f);
     const int H = column ? 2 * vpad + nseg * row_h : (int)lroundf(32 * s);
 
     HDC dc = CreateCompatibleDC(NULL);
-    HFONT font = CreateFontW(-font_px, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                             CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-    HGDIOBJ old_font = SelectObject(dc, font);
+    HFONT font_l = font_label(font_px);   /* labels and the grey extras */
+    HFONT font_v = font_num(font_px);     /* values */
+    HFONT font_f = font_num(fps_px);      /* the FPS value */
+    HGDIOBJ old_font = SelectObject(dc, font_l);
+    TEXTMETRICW tm_l, tm_v, tm_f;
+    memset(&tm_l, 0, sizeof tm_l); memset(&tm_v, 0, sizeof tm_v); memset(&tm_f, 0, sizeof tm_f);
+    GetTextMetricsW(dc, &tm_l);
+    SelectObject(dc, font_v); GetTextMetricsW(dc, &tm_v);
+    SelectObject(dc, font_f); GetTextMetricsW(dc, &tm_f);
     /* where each piece goes: a row of label/value pairs, or a column with the
      * names on the left and the numbers lined up on the right */
     int lx[10], vx[10], ex[10], ly[10], W = pad;
-    int vws[10], ews[10];
+    int vws[10], ews[10], is_fps[10];
     for (int i = 0; i < nseg; i++) {
-        SIZE sz;
-        GetTextExtentPoint32W(dc, segs[i].value, (int)wcslen(segs[i].value), &sz); vws[i] = sz.cx;
+        is_fps[i] = !wcscmp(segs[i].label, L"FPS");
+        SelectObject(dc, is_fps[i] ? font_f : font_v);
+        vws[i] = text_w(dc, segs[i].value);
         ews[i] = 0;
-        if (segs[i].extra[0]) { GetTextExtentPoint32W(dc, segs[i].extra, (int)wcslen(segs[i].extra), &sz); ews[i] = lgap + sz.cx; }
+        if (segs[i].extra[0]) { SelectObject(dc, font_l); ews[i] = lgap + text_w(dc, segs[i].extra); }
     }
+    SelectObject(dc, font_l);
     if (column) {
         int lw = 0, vw = 0;
         for (int i = 0; i < nseg; i++) {
@@ -337,38 +432,38 @@ static void build(uint32_t bw, uint32_t bh, int corner, int column, float scale,
     }
     const int line_h = column ? row_h : H;
 
-    /* two masks: names (grey) and numbers (white) */
+    /* four masks, each its own colour: names, numbers, the grey extras, the
+     * FPS number */
+    enum { P_LABEL, P_VALUE, P_EXTRA, P_FPS, NPASS };
     BITMAPINFO bi = { { sizeof(BITMAPINFOHEADER), W, -H, 1, 32, BI_RGB } };
     Px* img = (Px*)calloc((size_t)W * H, sizeof(Px));
-    float* cover[2] = { (float*)calloc((size_t)W * H, sizeof(float)), (float*)calloc((size_t)W * H, sizeof(float)) };
-    if (!cover[0] || !cover[1]) { free(img); img = NULL; }
-    for (int pass = 0; pass < 2 && img; pass++) {
+    float* cover[NPASS];
+    for (int pass = 0; pass < NPASS; pass++) cover[pass] = (float*)calloc((size_t)W * H, sizeof(float));
+    for (int pass = 0; pass < NPASS; pass++) if (!cover[pass]) { free(img); img = NULL; break; }
+    if (img && box) style_panel(img, W, H, s);   /* the panel first: gradient and corner ticks */
+    for (int pass = 0; pass < NPASS && img; pass++) {
         void* bits = NULL;
         HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
         if (!bmp) continue;
         HGDIOBJ old_bmp = SelectObject(dc, bmp);
         memset(bits, 0, (size_t)W * H * 4);
         SetBkMode(dc, TRANSPARENT); SetTextColor(dc, RGB(255, 255, 255));
-        TEXTMETRICW tm; GetTextMetricsW(dc, &tm);
-        const int ty = (line_h - tm.tmHeight) / 2;
         for (int i = 0; i < nseg; i++) {
-            if (pass == 0 && lx[i] >= 0) TextOutW(dc, lx[i], ly[i] + ty, segs[i].label, (int)wcslen(segs[i].label));
-            if (pass == 0 && segs[i].extra[0]) TextOutW(dc, ex[i], ly[i] + ty, segs[i].extra, (int)wcslen(segs[i].extra));
-            if (pass == 1) TextOutW(dc, vx[i], ly[i] + ty, segs[i].value, (int)wcslen(segs[i].value));
+            /* the label and extra sit on the value's baseline */
+            const TEXTMETRICW* tv = is_fps[i] ? &tm_f : &tm_v;
+            const int vtop = (line_h - tv->tmHeight) / 2, ltop = vtop + tv->tmAscent - tm_l.tmAscent;
+            if (pass == P_LABEL && lx[i] >= 0) {
+                SelectObject(dc, font_l); TextOutW(dc, lx[i], ly[i] + ltop, segs[i].label, (int)wcslen(segs[i].label));
+            }
+            if (pass == P_EXTRA && segs[i].extra[0]) {
+                SelectObject(dc, font_l); TextOutW(dc, ex[i], ly[i] + ltop, segs[i].extra, (int)wcslen(segs[i].extra));
+            }
+            if (pass == (is_fps[i] ? P_FPS : P_VALUE)) {
+                SelectObject(dc, is_fps[i] ? font_f : font_v);
+                TextOutW(dc, vx[i], ly[i] + vtop, segs[i].value, (int)wcslen(segs[i].value));
+            }
         }
         GdiFlush();
-        if (pass == 0 && box) {   /* the box first: dark, translucent, a faint rim */
-            const float r = 8 * s;
-            for (int y = 0; y < H; y++)
-                for (int x = 0; x < W; x++) {
-                    const float outer = rr_cover((float)x, (float)y, (float)W, (float)H, r);
-                    const float inner = rr_cover((float)x - 1, (float)y - 1, (float)W - 2, (float)H - 2, r - 1);
-                    const float rim = outer - inner, fill = inner;
-                    Px* p = &img[(size_t)y * W + x];
-                    const float af = fill * 0.74f, ar = rim * 0.30f;
-                    p->r = 16 * af + 255 * ar; p->g = 17 * af + 255 * ar; p->b = 20 * af + 255 * ar; p->a = af + ar;
-                }
-        }
         const unsigned char* m = (const unsigned char*)bits;
         for (int i = 0; i < W * H; i++) cover[pass][i] = m[i * 4 + 1] / 255.0f;   /* grey text: any channel is the coverage */
         SelectObject(dc, old_bmp);
@@ -387,19 +482,19 @@ static void build(uint32_t bw, uint32_t bh, int corner, int column, float scale,
                             const int xx = x + dx, yy = y + dy;
                             if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
                             const size_t j = (size_t)yy * W + xx;
-                            a = fmaxf(a, fmaxf(cover[0][j], cover[1][j]));
+                            for (int pass = 0; pass < NPASS; pass++) a = fmaxf(a, cover[pass][j]);
                         }
                     if (a > 0) over(&img[(size_t)y * W + x], 0, 0, 0, a * 0.85f);
                 }
         }
-        const float col[2][3] = { { 175, 179, 188 }, { 255, 255, 255 } };
-        for (int pass = 0; pass < 2; pass++)
+        const float col[NPASS][3] = { { 194, 184, 171 }, { 236, 229, 216 }, { 154, 145, 132 }, { 159, 211, 164 } };
+        for (int pass = 0; pass < NPASS; pass++)
             for (int i = 0; i < W * H; i++)
                 if (cover[pass][i] > 0) over(&img[i], col[pass][0], col[pass][1], col[pass][2], cover[pass][i]);
     }
-    free(cover[0]); free(cover[1]);
+    for (int pass = 0; pass < NPASS; pass++) free(cover[pass]);
     SelectObject(dc, old_font);
-    DeleteObject(font);
+    DeleteObject(font_l); DeleteObject(font_v); DeleteObject(font_f);
     DeleteDC(dc);
     if (!img) return;
 
@@ -420,19 +515,19 @@ static void build(uint32_t bw, uint32_t bh, int corner, int column, float scale,
  * language. Redrawn every frame while it shows: it moves. */
 extern int rsx_shader_preload_state(int* done, int* total, unsigned long long* finished_ms);
 
-typedef struct { wchar_t text[96]; int font_px, h, w; float* a; } TextMask;
+typedef struct { wchar_t text[96]; int font_px, h, w, kind; float* a; } TextMask;
 
-/* GDI lettering as coverage, kept until the text or size changes. */
-static void text_mask(TextMask* m, const wchar_t* t, int font_px, int h)
+/* GDI lettering as coverage, kept until the text, size or font changes.
+ * kind: 0 Roboto regular, 1 Bahnschrift semibold. */
+static void text_mask(TextMask* m, const wchar_t* t, int font_px, int h, int kind)
 {
-    if (m->a && m->font_px == font_px && m->h == h && !wcscmp(m->text, t)) return;
+    if (m->a && m->font_px == font_px && m->h == h && m->kind == kind && !wcscmp(m->text, t)) return;
     free(m->a); m->a = NULL; m->w = 0;
     wcsncpy(m->text, t, 95); m->text[95] = 0;
-    m->font_px = font_px; m->h = h;
+    m->font_px = font_px; m->h = h; m->kind = kind;
     const int len = (int)wcslen(m->text);
     HDC dc = CreateCompatibleDC(NULL);
-    HFONT font = CreateFontW(-font_px, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                             CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    HFONT font = kind == 1 ? font_num(font_px) : font_label(font_px);
     HGDIOBJ old_font = SelectObject(dc, font);
     SIZE sz = { 0, 0 };
     GetTextExtentPoint32W(dc, m->text, len, &sz);
@@ -489,59 +584,87 @@ static void note_texts(wchar_t* loading, wchar_t* loaded)
     wcscpy(loading, a); wcscpy(loaded, b);
 }
 
-/* One pill, bottom right, raised by `up` pixels: the dark box, an icon, a
- * label and an optional value. Icons: 0 a spinning ring, 1 a closed green
- * ring, 2 a green dot (on), 3 a grey ring (off). Returns its height. */
+/* One pill, bottom right, raised by `up` pixels: the gradient panel with an
+ * accent bar, an icon, a label and an optional value; with a value and
+ * pct >= 0 a progress bar runs along the bottom (pct -1: none). Icons (all
+ * diamonds): 0 loading, 1 done (tick), 2 on, 3 off. Returns its height. */
 enum { ICON_SPIN, ICON_DONE, ICON_ON, ICON_OFF };
 static int draw_pill(QuadList* l, uint32_t bw, uint32_t bh, int up, int icon, TextMask* ml, const wchar_t* label,
-                     TextMask* mv, const wchar_t* value, float alpha, ULONGLONG now)
+                     TextMask* mv, const wchar_t* value, int pct, float alpha, ULONGLONG now)
 {
     const float s = bh / 720.0f < 0.75f ? 0.75f : bh / 720.0f;
     const int font_px = (int)lroundf(15 * s), H = (int)lroundf(40 * s), pad = (int)lroundf(14 * s);
     const int d = (int)lroundf(18 * s), gap = (int)lroundf(10 * s), space = (int)lroundf(8 * s);
     const int margin = (int)lroundf(18 * s);
-    text_mask(ml, label, font_px, H);
-    if (value) text_mask(mv, value, font_px, H);
+    text_mask(ml, label, font_px, H, 0);
+    if (value) text_mask(mv, value, font_px, H, 1);
     const int lx = pad + d + gap, vx = lx + ml->w + space;
     const int W = (value ? vx + mv->w : lx + ml->w) + pad;
     Px* img = (Px*)calloc((size_t)W * H, sizeof(Px));
     if (!img) return H;
-    /* the box: dark, translucent, a faint rim (the panel's look) */
-    const float rr = 8 * s;
-    for (int y = 0; y < H; y++)
-        for (int x = 0; x < W; x++) {
-            const float outer = rr_cover((float)x, (float)y, (float)W, (float)H, rr);
-            const float inner = rr_cover((float)x - 1, (float)y - 1, (float)W - 2, (float)H - 2, rr - 1);
-            const float rim = outer - inner, af = inner * 0.78f, ar = rim * 0.30f;
-            Px* p = &img[(size_t)y * W + x];
-            p->r = 16 * af + 255 * ar; p->g = 17 * af + 255 * ar; p->b = 20 * af + 255 * ar; p->a = af + ar;
-        }
-    /* the icon */
-    const float cx = pad + d * 0.5f, cy = H * 0.5f, th = fmaxf(2.0f, 2.6f * s), R = d * 0.5f - th * 0.5f;
+    style_panel(img, W, H, s);
+    {   /* the accent bar on the far left, over the corner ticks */
+        int bar_w = (int)lroundf(3 * s);
+        if (bar_w < 2) bar_w = 2;
+        if (bar_w > W) bar_w = W;
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < bar_w; x++) over(&img[(size_t)y * W + x], 214, 8, 46, 1.0f);
+    }
+    if (value && pct >= 0) {   /* the progress bar: a faint track, a red fill */
+        int bar_h = (int)lroundf(2 * s);
+        if (bar_h < 1) bar_h = 1;
+        const int y0 = H - (int)lroundf(7 * s), x0 = pad, x1 = W - pad;
+        const int fill = (int)((long long)(x1 - x0) * (pct > 100 ? 100 : pct) / 100);
+        for (int y = y0; y < y0 + bar_h && y < H; y++)
+            for (int x = x0; x < x1; x++) {
+                if (y < 0 || x < 0 || x >= W) continue;
+                over(&img[(size_t)y * W + x], 255, 255, 255, 0.12f);
+                if (x < x0 + fill) over(&img[(size_t)y * W + x], 214, 8, 46, 1.0f);
+            }
+    }
+    /* the icon: a diamond, like the notice's. Loading: a faint outline, a red
+     * stroke running round it with a fading tail, a red core. Done: a green
+     * outline with a tick. On: a green core; off: a grey outline. */
+    const float cx = pad + d * 0.5f, cy = H * 0.5f, th = fmaxf(1.4f, 1.8f * s), R = d * 0.56f;
     const float head = (float)fmod((double)now * 0.0069, 6.283185307);
+    const float ck[3][2] = { { -0.34f, 0.02f }, { -0.11f, 0.25f }, { 0.33f, -0.21f } };
     for (int y = (int)(cy - d); y <= (int)(cy + d); y++)
         for (int x = (int)(cx - d); x <= (int)(cx + d); x++) {
             if (x < 0 || y < 0 || x >= W || y >= H) continue;
-            const float dx = x + 0.5f - cx, dy = y + 0.5f - cy, r = sqrtf(dx * dx + dy * dy);
+            const float dx = x + 0.5f - cx, dy = y + 0.5f - cy, l1 = fabsf(dx) + fabsf(dy);
             Px* p = &img[(size_t)y * W + x];
-            if (icon == ICON_ON) {   /* a filled dot */
-                const float cov = fminf(1.0f, fmaxf(0.0f, d * 0.36f - r + 0.5f));
-                if (cov > 0) over(p, 120, 196, 112, cov);
+            /* coverage of the outline (distance to the diamond's edge) and of a core diamond */
+            const float cov = fminf(1.0f, fmaxf(0.0f, th * 0.5f - fabsf(l1 - R) * 0.70710678f + 0.5f));
+            const float core = fminf(1.0f, fmaxf(0.0f, (R * 0.36f - l1) * 0.70710678f + 0.5f));
+            if (icon == ICON_ON) { if (core > 0) over(p, 159, 211, 164, core); continue; }
+            if (icon == ICON_OFF) { if (cov > 0) over(p, 150, 150, 156, cov); continue; }
+            if (icon == ICON_DONE) {
+                if (cov > 0) over(p, 159, 211, 164, cov);
+                float best = 1e9f;   /* the tick: two strokes */
+                for (int k = 0; k < 2; k++) {
+                    const float ax = ck[k][0] * R * 1.25f, ay = ck[k][1] * R * 1.25f;
+                    const float bx = ck[k + 1][0] * R * 1.25f, by = ck[k + 1][1] * R * 1.25f;
+                    const float ex = bx - ax, ey = by - ay, px = dx - ax, py = dy - ay;
+                    float t = (px * ex + py * ey) / (ex * ex + ey * ey);
+                    t = t < 0 ? 0 : t > 1 ? 1 : t;
+                    const float qx = px - ex * t, qy = py - ey * t, dist = sqrtf(qx * qx + qy * qy);
+                    if (dist < best) best = dist;
+                }
+                const float tc = fminf(1.0f, fmaxf(0.0f, th * 0.6f - best + 0.5f));
+                if (tc > 0) over(p, 159, 211, 164, tc);
                 continue;
             }
-            const float cov = fminf(1.0f, fmaxf(0.0f, th * 0.5f - fabsf(r - R) + 0.5f));
+            if (core > 0) over(p, 214, 8, 46, core);
             if (cov <= 0) continue;
-            if (icon == ICON_DONE) { over(p, 120, 196, 112, cov); continue; }
-            if (icon == ICON_OFF) { over(p, 150, 150, 156, cov); continue; }
-            over(p, 255, 255, 255, cov * 0.18f);   /* the spinner: a faint track, a red arc with a fading tail */
+            over(p, 255, 255, 255, cov * 0.18f);
             float delta = head - atan2f(dy, dx);
             delta = fmodf(delta, 6.283185307f);
             if (delta < 0) delta += 6.283185307f;
             const float tail = 4.712389f;   /* three quarters of a turn */
-            if (delta < tail) over(p, 226, 52, 60, cov * (1.0f - delta / tail));
+            if (delta < tail) over(p, 214, 8, 46, cov * (1.0f - delta / tail));
         }
-    put_mask(img, W, H, ml, lx, 214, 217, 224);
-    if (value) put_mask(img, W, H, mv, vx, 255, 255, 255);
+    put_mask(img, W, H, ml, lx, 236, 229, 216);
+    if (value) put_mask(img, W, H, mv, vx, 236, 229, 216);
     if (alpha < 1.0f)
         for (int i = 0; i < W * H; i++) { img[i].r *= alpha; img[i].g *= alpha; img[i].b *= alpha; img[i].a *= alpha; }
     emit_image(l, img, W, H, (float)bw - margin - W, (float)bh - margin - H - up);
@@ -582,7 +705,7 @@ static int shader_note(uint32_t bw, uint32_t bh, int up, ULONGLONG now)
     note_texts(loading_t, loaded_t);
     swprintf(pct_t, 16, L"%d%%", pct);
     return draw_pill(&s_note, bw, bh, up, loaded ? ICON_DONE : ICON_SPIN, &m_label, loaded ? loaded_t : loading_t,
-                     &m_pct, loaded ? NULL : pct_t, alpha, now);
+                     &m_pct, loaded ? NULL : pct_t, loaded ? -1 : pct, alpha, now);
 }
 
 /* A short notice (perf_overlay_toast): above the shader note when both show. */
@@ -609,7 +732,7 @@ static void toast_note(uint32_t bw, uint32_t bh, int up, ULONGLONG now)
     const ULONGLONG t = now - t0;
     float alpha = fminf(1.0f, (float)t / FADE_IN);
     if (t > FADE_IN + HOLD) alpha = 1.0f - (float)(t - FADE_IN - HOLD) / FADE;
-    draw_pill(&s_note, bw, bh, up, on ? ICON_ON : ICON_OFF, &m_label, text, NULL, NULL, alpha, now);
+    draw_pill(&s_note, bw, bh, up, on ? ICON_ON : ICON_OFF, &m_label, text, NULL, NULL, -1, alpha, now);
 }
 
 static const rsx_ui_quad* note_quads(uint32_t bw, uint32_t bh, int base, uint32_t* count)

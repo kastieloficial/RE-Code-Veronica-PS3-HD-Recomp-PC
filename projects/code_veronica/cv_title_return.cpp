@@ -20,6 +20,7 @@ extern "C" PPU_THREAD_LOCAL ppu_context* g_active_ctx;
 extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
 extern "C" void* rsx_d3d12_window(void);
 extern "C" void perf_overlay_toast(const wchar_t*,int);
+extern "C" void cv_stats_reset_confirmed(void);   // launcher.cpp: the play-time statistics count returns to the title
 void CV_FN_STOP_BANK(ppu_context*);           // (sound manager, bank): stops that bank's voices
 namespace {
 namespace rules=cv_title_return;
@@ -146,7 +147,7 @@ void confirm() {
     if(view.selected!=ui::CHOICE_YES){close_box();return;}
     const int lang=view.language;
     close_box();
-    request_language=lang;request=true;
+    request_language=lang;request=true;cv_stats_reset_confirmed();
     perf_overlay_toast(text(lang,tr::RETURNING),1);
     std::fprintf(stderr,"[TITLE-RETURN] confirmed in the box: request filed for the game thread\n");
 }

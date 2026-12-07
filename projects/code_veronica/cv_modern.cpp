@@ -31,38 +31,66 @@ float real(uint32_t a){uint32_t w=vm_read32(a);float f;memcpy(&f,&w,4);return f;
 bool focused(){return !g_pad_block&&GetForegroundWindow()==static_cast<HWND>(rsx_d3d12_window());}
 void reset(){held.reset();steer=false;}
 std::wstring ini(){wchar_t path[32768];GetModuleFileNameW(nullptr,path,32768);return (std::filesystem::path(path).parent_path()/L"cv_launcher.ini").wstring();}
-// Optional responsive inventory navigation (opt-in, off by default):
-// 0-frame tap latency (immediate cooldown clear on release or direction switch),
-// native 11-frame initial hold (~367 ms) so firm taps never double-step, and a
-// fast repeat while deliberately holding (e.g. scrolling the item box).
-void fast_inventory_tick(uint32_t pad){
- static uint32_t prev_dir=0;
- if(!cv_options::enabled("CV_FAST_INVENTORY"))return;
+// Optional inventory improvements (both opt-in, off by default, independent):
+// - CV_INVENTORY_EDGES: RE3-style side edges on the item grid (+0x5E==1),
+//   stopping Left/Right at the left/right columns and on wide 2-cell items
+//   instead of wrapping to the adjacent row.
+// - CV_FAST_INVENTORY: zero-delay taps on release, 3-frame (~100 ms) debounce
+//   on direction switches / diagonal combos, 9-frame initial hold (~300 ms),
+//   and fast repeat while holding.
+uint32_t fast_inventory_tick(uint32_t pad){
+ static uint32_t last_dir=0;
+ static uint8_t switch_cd=0;
+ const bool fast_inv=cv_options::enabled("CV_FAST_INVENTORY");
+ const bool edge_stop=cv_options::enabled("CV_INVENTORY_EDGES");
+ if(!fast_inv&&!edge_stop)return pad;
  const uint32_t state=vm_read32(CV_SCENE_SYSTEM);
- if(!readable(state,0x78)||!readable(CV_SCENE_INVENTORY+0x98,2)){prev_dir=0;return;}
+ if(!readable(state,0x78)||!readable(CV_SCENE_INVENTORY+0x98,2)||!readable(CV_SCENE_INVENTORY+0x5E,0x10)){last_dir=0;switch_cd=0;return pad;}
  const uint32_t tasks=vm_read32(state+0x64)&~vm_read32(state+0x68);
- if(!(tasks&0x200)||!(vm_read32(state+0x70)&8)){prev_dir=0;return;}
+ if(!(tasks&0x200)||!(vm_read32(state+0x70)&8)){last_dir=0;switch_cd=0;return pad;}
+ if(switch_cd)--switch_cd;
+ if(edge_stop&&vm_read16(CV_SCENE_INVENTORY+0x5E)==1){
+  /* +0x6C is the grid cell (even = left column, odd = right), which stays
+   * accurate even with 2-cell weapons (Ingram pair, launcher) in the grid. */
+  const uint32_t cell=vm_read32(CV_SCENE_INVENTORY+0x6C);
+  if((pad&8u)&&(cell&1u))pad&=~8u;      // right column: no wrap to the next row
+  if((pad&4u)&&!(cell&1u))pad&=~4u;     // left column: no wrap to the row above
+  /* A wide weapon fills its whole row, so Left/Right both stay on that row. */
+  if((pad&0xCu)&&cell>=2){
+   const auto inv=cv_items::read();
+   if(inv.valid){
+    const int row=int(cell-2)/2;
+    for(const auto& c:cv_items::layout(inv))
+     if(c.kind==cv_items::Cell::ITEM&&c.span==2&&c.row==row){pad&=~0xCu;break;}
+   }
+  }
+ }
+ if(!fast_inv)return pad;
  const uint32_t dir=pad&0xFu;
  if(!dir){
-  if(prev_dir){
+  if(last_dir){
    vm_write8(CV_SCENE_INVENTORY+0x98,0);
    vm_write8(CV_SCENE_INVENTORY+0x99,0);
   }
-  prev_dir=0;
-  return;
+  last_dir=0;
+  return pad;
  }
- if(prev_dir&&dir!=prev_dir){
+ const uint32_t added=dir&~last_dir;
+ if(last_dir&&added&&!switch_cd){
   vm_write8(CV_SCENE_INVENTORY+0x98,0);
   vm_write8(CV_SCENE_INVENTORY+0x99,0);
-  prev_dir=dir;
-  return;
+  switch_cd=3;
  }
+ last_dir=dir;
  const uint8_t init=vm_read8(CV_SCENE_INVENTORY+0x98);
  const uint8_t rep=vm_read8(CV_SCENE_INVENTORY+0x99);
- if(init>=11&&rep>=2&&rep<3){
+ if(init>=9&&init<11){
+  vm_write8(CV_SCENE_INVENTORY+0x98,11);
+  vm_write8(CV_SCENE_INVENTORY+0x99,3);
+ }else if(init>=11&&rep>=2&&rep<3){
   vm_write8(CV_SCENE_INVENTORY+0x99,3);   // fast repeat while deliberately holding
  }
- prev_dir=dir;
+ return pad;
 }
 void audio_diag_tick(){
  if(!ps3_audio_log_enabled())return;
@@ -122,7 +150,7 @@ extern "C" uint32_t cv_controls_previous(uint32_t previous){
 extern "C" std::atomic<int> g_hold_door_release_frames;
 extern "C" uint32_t cv_controls_input(uint32_t pad){
  if(g_hold_door_release_frames.exchange(0,std::memory_order_relaxed)>0)pad&=~0x0200u;
- fast_inventory_tick(pad);
+ pad=fast_inventory_tick(pad);
 #ifndef CV_DISTRIBUTION
  audio_diag_tick();   // dev: CV_AUDIO_LOG room/sound states and F9 marks
 #endif

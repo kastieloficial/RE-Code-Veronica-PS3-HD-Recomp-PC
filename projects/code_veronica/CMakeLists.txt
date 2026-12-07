@@ -432,7 +432,8 @@ if(WIN32)
             "$<TARGET_FILE_DIR:${PROJECT_NAME}>/SAVE-LIBRARY-NOTICES.txt")
     file(GLOB LAUNCHER_ART CONFIGURE_DEPENDS
          "${CMAKE_CURRENT_SOURCE_DIR}/launcher_art/*.png"
-         "${CMAKE_CURRENT_SOURCE_DIR}/launcher_art/*.jpg")
+         "${CMAKE_CURRENT_SOURCE_DIR}/launcher_art/*.jpg"
+         "${CMAKE_CURRENT_SOURCE_DIR}/launcher_art/*.ttf")
     set(_launcher_rc "")
     foreach(_f IN LISTS LAUNCHER_ART)
         get_filename_component(_n "${_f}" NAME_WE)

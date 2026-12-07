@@ -42,6 +42,10 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstdint>
+#include <cstring>
+#include <cerrno>
+#include <mutex>
 #include "pad_phys.h"
 #include "../../libs/video/rsx_render_optimizations.h"
 #include "pad_map.h"
@@ -52,6 +56,8 @@
 #include "cv_original_language.h"
 #include "cv_native_language_overlay.h"
 #include "launcher_design_i18n.h"
+#include "launcher_stats_i18n.h"
+#include "launcher_buttons_i18n.h"
 #include "launcher_maps_i18n.h"
 #include "launcher_discord_i18n.h"
 #include "cv_trophies.h"
@@ -124,10 +130,13 @@ static bool opt30_comparison() {return rsx_opt30_parse(std::getenv("CV30_OPTIMIZ
 
 
 /* ---------------------------------------------------------------- palette */
-const Color C_BG(255,16,16,18),C_SIDE(255,11,11,13),C_PANEL(255,24,23,25),
- C_LINE(255,98,77,52),C_TEXT(255,235,226,210),C_DIM(255,163,154,143),
- C_RED(255,133,26,40),C_RED_HI(255,192,42,55),C_HOVER(255,36,29,31),
- C_FIELD(255,25,24,26),C_FIELD_BD(255,74,64,51),C_OK(255,120,192,140);
+/* The redesign: accent red #d6082e, ivory text, dim #8f877c, hairlines at
+ * rgba(225,214,200,.14). The fills are semi-opaque: the UI is drawn on a
+ * transparent layer over the background plate and its drifting letters. */
+const Color C_BG(255,16,16,18),C_SIDE(235,10,8,9),C_PANEL(235,14,10,11),
+ C_LINE(36,225,214,200),C_TEXT(255,236,229,216),C_DIM(255,194,184,171),C_LABEL(255,194,184,171),
+ C_RED(255,214,8,46),C_RED_HI(255,240,70,92),C_HOVER(20,255,255,255),
+ C_FIELD(9,255,255,255),C_FIELD_BD(97,225,214,200),C_OK(255,120,192,140);
 
 /* The versions this port is built for, one executable each, side by side
  * (cv_version.h, build-release-jp.cmd). The launcher of either accepts both:
@@ -180,7 +189,7 @@ int g_lang = LANG_PT;        /* the language shown */
 int g_lang_pick = -1;        /* the choice: -1 = Sistema (follow Windows), else a Lang */
 const wchar_t* T(int id) {
     /* Controller hints name every pad, whatever is connected: "R1+R2+L1+L2+□"
-     * becomes "PS: R1+R2+L1+L2+□ · Xbox: RB+RT+LB+LT+X · Switch: R+ZR+L+ZL+Y". */
+     * becomes "PlayStation: R1+R2+L1+L2+□ · Xbox: RB+RT+LB+LT+X · Switch: R+ZR+L+ZL+Y". */
     const wchar_t* original=k_str[g_lang][id];
     if(!wcsstr(original,L"R1+R2+L1+L2+")&&!wcsstr(original,L"L1/R1")&&!wcsstr(original,L"/A")&&!wcsstr(original,L"/X"))return original;
     static std::wstring hints[LANG_COUNT][S_COUNT];
@@ -192,7 +201,7 @@ const wchar_t* T(int id) {
         const wchar_t* sw[]={L"R+ZR+L+ZL+LS",L"R+ZR+L+ZL+RS",L"R+ZR+L+ZL+X",L"R+ZR+L+ZL+A",L"R+ZR+L+ZL+B",L"R+ZR+L+ZL+Y",L"L/R",L"B",L"Y"};
         const wchar_t* ps_name[]={nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,L"✕",L"□"};
         for(int i=0;i<9;i++)for(size_t at=0;(at=hint.find(ps[i],at))!=std::wstring::npos;){
-            const std::wstring both=L"PS: "+std::wstring(ps_name[i]?ps_name[i]:ps[i])+L" · Xbox: "+xb[i]+L" · Switch: "+sw[i];
+            const std::wstring both=L"PlayStation: "+std::wstring(ps_name[i]?ps_name[i]:ps[i])+L" · Xbox: "+xb[i]+L" · Switch: "+sw[i];
             hint.replace(at,wcslen(ps[i]),both);at+=both.size();
         }
     }
@@ -226,6 +235,53 @@ std::wstring Tf(int id, int n)                   /* a text with one %d */
 /* Font families for a language. Georgia and Segoe UI cover Latin and
  * Cyrillic; Segoe UI also Arabic; Japanese, Chinese and Korean use the
  * system's faces for them (the first one installed wins). */
+/* Roboto (Regular and Bold) ships inside the exe as RCDATA (launcher_art/roboto_*.ttf, Apache 2.0)
+ * and is the interface face for the Latin and Cyrillic languages. It lives in a private collection:
+ * a FontFamily for it must be built with ui_fc(name). Missing glyphs (the arrows) fall back to the
+ * system's fonts as usual. */
+Gdiplus::PrivateFontCollection* ui_collection()
+{
+    static Gdiplus::PrivateFontCollection* pfc = []() -> Gdiplus::PrivateFontCollection* {
+        auto* c = new Gdiplus::PrivateFontCollection;
+        int added = 0;
+        for (const char* name : { "ROBOTO_REGULAR", "ROBOTO_BOLD" }) {
+            HRSRC r = FindResourceA(NULL, name, MAKEINTRESOURCEA(10));
+            if (!r) continue;
+            void* p = LockResource(LoadResource(NULL, r));
+            const DWORD sz = SizeofResource(NULL, r);
+            if (p && sz && c->AddMemoryFont(p, INT(sz)) == Gdiplus::Ok) added++;
+        }
+        if (!added || c->GetFamilyCount() < 1) { delete c; return nullptr; }
+        return c; }();
+    return pfc;
+}
+const wchar_t* const UI_SANS = L"Roboto";
+bool ui_sans_ok() { return ui_collection() != nullptr; }
+/* The collection a family name needs: the private one for Roboto, else the system's (null). */
+const Gdiplus::FontCollection* ui_fc(const wchar_t* name) { return name && wcscmp(name, UI_SANS) == 0 ? ui_collection() : nullptr; }
+/* A font's family, safely. Font::GetFamily hands out the family without a reference of its own, and
+ * the FontFamily's destructor then releases it: harmless for installed fonts, but it destroys a
+ * family of the private collection (Roboto), and the next font of it breaks the process. So the name
+ * is read through the flat API and the family comes from a cache of families that live forever. */
+struct FontPeek : Gdiplus::Font { static Gdiplus::GpFont* native(const Gdiplus::Font& f) { return static_cast<const FontPeek&>(f).nativeFont; } };
+std::wstring font_family_name(const Gdiplus::Font& f)
+{
+    Gdiplus::GpFontFamily* nf = nullptr; WCHAR nm[LF_FACESIZE] = {};
+    if (Gdiplus::DllExports::GdipGetFamily(FontPeek::native(f), &nf) == Gdiplus::Ok && nf)
+        Gdiplus::DllExports::GdipGetFamilyName(nf, nm, LANG_NEUTRAL);
+    return nm;
+}
+const Gdiplus::FontFamily& family_of(const Gdiplus::Font& f)
+{
+    static std::map<std::wstring, std::unique_ptr<Gdiplus::FontFamily>> cache;
+    const std::wstring name = font_family_name(f);
+    auto& slot = cache[name];
+    if (!slot) {
+        slot = std::make_unique<Gdiplus::FontFamily>(name.c_str(), ui_fc(name.c_str()));
+        if (slot->GetLastStatus() != Gdiplus::Ok) slot.reset(Gdiplus::FontFamily::GenericSansSerif()->Clone());
+    }
+    return *slot;
+}
 const wchar_t* family(bool serif, int lang)
 {
     static const wchar_t* const ja_sans[] = { L"Yu Gothic UI", L"Meiryo UI", L"Meiryo", L"MS UI Gothic", nullptr };
@@ -237,7 +293,7 @@ const wchar_t* family(bool serif, int lang)
     else if (lang == LANG_ZH) list = zh;
     else if (lang == LANG_KO) list = ko;
     else if (lang == LANG_AR) return L"Segoe UI";
-    else return serif ? L"Georgia" : L"Segoe UI";
+    else return serif ? L"Georgia" : (ui_sans_ok() ? UI_SANS : L"Segoe UI");
     for (int i = 0; list[i]; i++) { FontFamily f(list[i]); if (f.IsAvailable()) return list[i]; }
     return L"Segoe UI";
 }
@@ -283,7 +339,7 @@ struct Settings {
     int contrast = 100;   /* 50..180 percent */
     int saturation = 100; /* 0..200 percent */
     int sharpness = 0;    /* FSR 1 RCAS, 0..100 percent in steps of 10; 0 off */
-    bool enhancements[9] = {}; // opt-in; applied at the next game start
+    bool enhancements[10] = {}; // opt-in; applied at the next game start
     bool patch[8] = {};    /* k_patches on/off */
     int door_skip_mode = 0;/* 0 off, 1 classic, 2 fast, 3 supreme (mutually exclusive) */
     int layout = 2;        /* button icons: 0 PlayStation, 1 Xbox, 2 automatic, 3 keyboard, 4 Nintendo Switch */
@@ -312,6 +368,7 @@ struct Settings {
     bool items_menu=false; // F6 item menu in the game (cv_item_menu.cpp), off by default
     bool check_updates=true; // look for a newer GitHub release when the launcher opens (cv_updater.h)
     bool discord=true; // "Playing ..." on the player's Discord profile (cv_discord.cpp)
+    bool anim_bg=true; // the launcher background's drifting letters move (launcher only, never while the game runs)
     bool srt=false;
     bool srt_parts[6]={true,true,true,true,false,false}; // name, health, time, stats, inventory, lrt
     bool srt_border=true;
@@ -359,13 +416,13 @@ const PatchOpt k_patches[] = {
     { "cv_one_hit_kill", S_CHEAT_OHK_T, S_CHEAT_OHK_D, S_PATCH_LOGO_C },
 };
 const int NPATCHES = sizeof k_patches / sizeof k_patches[0];
-enum Enhancement { E_SMOOTH, E_INPUT, E_NOTICES, E_DOF, E_AMMO, E_HIDE, E_SKIP_TRANSITIONS, E_FAST_INVENTORY, E_HOLD_DOOR, E_COUNT };
+enum Enhancement { E_SMOOTH, E_INPUT, E_NOTICES, E_DOF, E_AMMO, E_HIDE, E_SKIP_TRANSITIONS, E_FAST_INVENTORY, E_HOLD_DOOR, E_INVENTORY_EDGES, E_COUNT };
 static_assert(E_COUNT==sizeof(Settings::enhancements)/sizeof(bool),"one stored switch per enhancement");
 /* E_SKIP_TRANSITIONS: cv_test_tools.cpp elevator_skip (the area 7 elevator goes straight to the chosen floor) and
  * submarine_skip (the area 1 / area 4 voyage is not played; the character is inside, at the panel) and lift_skip
  * (the area 8 lift, up and down) and cave_lift_skip (the area 7 cave lift: its call and its ride). */
-const char* const enhancement_env[E_COUNT]={"CV_SMOOTH_ANIMATION","CV_INPUT_COMFORT","CV_SKIP_START_NOTICES","CV_DISABLE_DOF","CV_AMMO_READOUT","CV_HIDE_LAUNCHER","CV_SKIP_EVENTS","CV_FAST_INVENTORY","CV_HOLD_DOOR"};
-const wchar_t* const enhancement_keys[E_COUNT]={L"smooth_animation",L"input_comfort",L"skip_start_notices",L"disable_dof",L"ammo_readout",L"hide_launcher",L"skip_transitions",L"fast_inventory",L"hold_door"};
+const char* const enhancement_env[E_COUNT]={"CV_SMOOTH_ANIMATION","CV_INPUT_COMFORT","CV_SKIP_START_NOTICES","CV_DISABLE_DOF","CV_AMMO_READOUT","CV_HIDE_LAUNCHER","CV_SKIP_EVENTS","CV_FAST_INVENTORY","CV_HOLD_DOOR","CV_INVENTORY_EDGES"};
+const wchar_t* const enhancement_keys[E_COUNT]={L"smooth_animation",L"input_comfort",L"skip_start_notices",L"disable_dof",L"ammo_readout",L"hide_launcher",L"skip_transitions",L"fast_inventory",L"hold_door",L"inventory_edges"};
 
 /* Infinite health and ammunition: shown on the Inventario page, beside the
  * item menu, rather than with the game patches. */
@@ -407,16 +464,19 @@ const wchar_t* k_pb_name[3][PB_COUNT] = {
       L"Back", L"Start", L"D-pad cima", L"D-pad baixo", L"D-pad esquerda", L"D-pad direita", L"Guide", L"-" },
     { L"B", L"A", L"Y", L"X", L"L", L"R", L"ZL", L"ZR", L"LS", L"RS",
       L"Minus", L"Plus", L"D-pad cima", L"D-pad baixo", L"D-pad esquerda", L"D-pad direita", L"Home", L"Capture" } };
-/* The d-pad's names are translated; the rest are the buttons' own names. */
+/* The d-pad's and the PlayStation face buttons' names are translated; the rest are the buttons' own names. */
+std::wstring face_name(int i){return cv_button_names::texts[std::clamp(int(g_lang),0,12)][i];}
 std::wstring action_name(int a)
 {
     if(a>=PA_LS_UP&&a<PA_COUNT)return cv_axis_name(g_lang,a-PA_LS_UP);
+    if(a>=PA_CROSS&&a<=PA_TRIANGLE)return face_name(a-PA_CROSS);
     return (a >= PA_UP && a <= PA_RIGHT) ? T(S_DPAD_UP + (a - PA_UP)) : k_action_name[a];
 }
 std::wstring pb_name(int layout, int pb)
 {
     if (pb < 0) return L"-";
     if(pb>=CV_AXIS_FIRST&&pb<CV_BINDING_COUNT)return cv_axis_name(g_lang,pb-CV_AXIS_FIRST);
+    if(layout==0&&pb>=PB_SOUTH&&pb<=PB_NORTH)return face_name(pb-PB_SOUTH);   /* table order: Cross, Circle, Square, Triangle */
     return (pb >= PB_UP && pb <= PB_RIGHT) ? T(S_DPAD_UP + (pb - PB_UP)) : k_pb_name[layout][pb];
 }
 
@@ -657,6 +717,7 @@ Settings load_settings()
     s.focus_pause=_wtoi(ini_get(L"jogo",L"pausar_sem_foco",L"1").c_str())!=0;
     s.check_updates=_wtoi(ini_get(L"launcher",L"procurar_atualizacoes",L"1").c_str())!=0;
     s.discord=_wtoi(ini_get(L"launcher",L"discord",L"1").c_str())!=0;
+    s.anim_bg=_wtoi(ini_get(L"launcher",L"fundo_animado",L"1").c_str())!=0;
     s.srt_opacity=std::clamp(_wtoi(ini_get(L"srt",L"opacidade",L"70").c_str()),0,100);
     s.srt_inventory_below=std::clamp(_wtoi(ini_get(L"srt",L"inventario_embaixo",L"0").c_str()),0,1);
     s.srt_window=std::clamp(_wtoi(ini_get(L"srt",L"janela",L"0").c_str()),0,1);
@@ -761,6 +822,7 @@ void save_settings(const Settings& s)
     ini_set(L"jogo",L"pausar_sem_foco",s.focus_pause?L"1":L"0");
     ini_set(L"launcher",L"procurar_atualizacoes",s.check_updates?L"1":L"0");
     ini_set(L"launcher",L"discord",s.discord?L"1":L"0");
+    ini_set(L"launcher",L"fundo_animado",s.anim_bg?L"1":L"0");
     ini_set(L"srt", L"mostrar",s.srt?L"1":L"0");
     { const wchar_t* keys[]={L"nome",L"vida",L"tempo",L"contadores",L"inventario",L"lrt"};
       for(int i=0;i<6;i++)ini_set(L"srt",keys[i],s.srt_parts[i]?L"1":L"0"); }
@@ -997,7 +1059,7 @@ enum {
     ID_DD_OV_CORNER = 2450, ID_DD_OV_LAYOUT, ID_DD_SRT_INVPOS, ID_DD_SRT_WINDOW, ID_DD_SRT_BOSSBAR, ID_DD_OV_SIZE, ID_DD_OV_BG,
     ID_TEX_BROWSE = 2300, ID_TEX_OPEN, ID_TEX_REPLACE, ID_TEX_DUMP, ID_TEX_DUMP_BROWSE, ID_TEX_DUMP_OPEN, ID_TEX_ALL, ID_TEX_ALL_RUN, ID_TEX_FORMAT_PNG, ID_TEX_FORMAT_DDS,
     ID_SOCIAL_GITHUB=2580, ID_SOCIAL_YOUTUBE,
-    ID_DISCORD=2589, ID_UPD_TOGGLE=2590, ID_UPD_CHECK, ID_UPD_INSTALL, ID_UPD_LATER, ID_UPD_CANCEL, ID_UPD_CLOSE, ID_UPD_NOTES_THUMB, ID_UPD_NOTES_TRACK,
+    ID_ANIM_BG=2588,ID_DISCORD=2589, ID_UPD_TOGGLE=2590, ID_UPD_CHECK, ID_UPD_INSTALL, ID_UPD_LATER, ID_UPD_CANCEL, ID_UPD_CLOSE, ID_UPD_NOTES_THUMB, ID_UPD_NOTES_TRACK,
     ID_TROPHY_ENABLE=2800,ID_TROPHY_NOTIFY,ID_TROPHY_RESET,ID_TROPHY_REFRESH,ID_DD_TROPHY_FILTER,ID_DD_TROPHY_CORNER,
     ID_QUICK_ON=3000,ID_QUICK_KEY,ID_QUICK_BUTTON,ID_QUICK_KEY_CLEAR,ID_QUICK_BUTTON_CLEAR,ID_QUICK_RESET,ID_QUICK_DIR=3010,ID_QUICK_DIR_CLEAR=3020,ID_QUICK_SLOT=3030,ID_QUICK_EDIT_KEY=3040,ID_QUICK_EDIT_BUTTON,ID_QUICK_EDIT_KEY_CLEAR,ID_QUICK_EDIT_BUTTON_CLEAR,ID_QUICK_CONFIRM_KEY,ID_QUICK_CONFIRM_BUTTON,ID_QUICK_CONFIRM_KEY_CLEAR,ID_QUICK_CONFIRM_BUTTON_CLEAR,
     ID_HUD_ENABLED=2900,ID_HUD_RELOAD,ID_HUD_RELOAD_KEY,ID_HUD_RELOAD_BUTTON,ID_HUD_RELOAD_KEY_CLEAR,ID_HUD_RELOAD_BUTTON_CLEAR,ID_HUD_RELOAD_RESET,
@@ -1031,10 +1093,56 @@ using cv_port_glyphs::round_rect;
 using cv_port_glyphs::G_LINE;using cv_port_glyphs::G_FILL;using cv_port_glyphs::G_INK;using cv_port_glyphs::G_DIM;
 using cv_port_glyphs::g_label;using cv_port_glyphs::key_glyph;using cv_port_glyphs::btn_glyph;
 
+/* Optical vertical centring. A line box centred in a rectangle puts the CAPITALS off-centre when the
+ * font's ascent and descent are not balanced around its cap height (Bahnschrift's are not). For each
+ * font the capital H is drawn once, the way text() and draw_label() draw, and its ink is measured:
+ *   dy   how far text() must move a LineAlignmentCenter line so the caps sit on the box's centre
+ *   capc where the caps' centre is below a typographic line's top (draw_label places the line by it)
+ * Cached per family, style and size; Arabic and CJK keep the plain line centring. */
+struct FontOpt { float dy = 0, capc = -1; };
+FontOpt font_opt(const Font& f)
+{
+    if (g_lang == LANG_AR || g_lang == LANG_JA || g_lang == LANG_ZH || g_lang == LANG_KO) return FontOpt{};
+    static std::map<std::wstring, FontOpt> cache;
+    const std::wstring nm = font_family_name(f);
+    wchar_t key[200]; swprintf(key, 200, L"%ls|%d|%.2f", nm.c_str(), (int)f.GetStyle(), f.GetSize());
+    auto it = cache.find(key); if (it != cache.end()) return it->second;
+    FontOpt o;
+    const float sz = f.GetSize();
+    const int N = int(sz * 2) + 16, Hb = std::max(40, int(sz * 1.6f)), CH = Hb + 12;
+    auto ink = [&](Bitmap& bm, float& top, float& bot) {
+        BitmapData bd{}; Rect lr(0, 0, N, CH); top = bot = -1;
+        if (bm.LockBits(&lr, ImageLockModeRead, PixelFormat32bppPARGB, &bd) != Ok) return false;
+        for (int j = 0; j < CH; j++) {
+            const uint32_t* row = (const uint32_t*)((const BYTE*)bd.Scan0 + j * bd.Stride);
+            for (int i = 0; i < N; i++) if ((row[i] >> 24) >= 110) { if (top < 0) top = float(j); bot = float(j); break; }
+        }
+        bm.UnlockBits(&bd);
+        return top >= 0;
+    };
+    SolidBrush white(Color(255, 255, 255, 255));
+    {   /* as text(): the line centred in a rectangle */
+        Bitmap bm(N, CH, PixelFormat32bppPARGB); Graphics g2(&bm); g2.Clear(Color(0, 0, 0, 0)); g2.SetTextRenderingHint(TextRenderingHintAntiAlias);
+        StringFormat sf; sf.SetAlignment(StringAlignmentNear); sf.SetLineAlignment(StringAlignmentCenter);
+        sf.SetTrimming(StringTrimmingEllipsisPath); sf.SetFormatFlags(StringFormatFlagsNoWrap);
+        g2.DrawString(L"H", 1, &f, RectF(4, 6, float(N - 8), float(Hb)), &sf, &white);
+        float t, b; if (ink(bm, t, b)) o.dy = std::round(6 + Hb / 2.f - (t + b + 1) / 2.f);
+    }
+    {   /* as draw_label(): a typographic line at a point */
+        Bitmap bm(N, CH, PixelFormat32bppPARGB); Graphics g2(&bm); g2.Clear(Color(0, 0, 0, 0)); g2.SetTextRenderingHint(TextRenderingHintAntiAlias);
+        StringFormat tf(StringFormat::GenericTypographic()); tf.SetFormatFlags(StringFormatFlagsNoWrap | StringFormatFlagsMeasureTrailingSpaces);
+        g2.DrawString(L"H", 1, &f, PointF(4, 6), &tf, &white);
+        float t, b; if (ink(bm, t, b)) o.capc = (t + b + 1) / 2.f - 6;
+    }
+    cache[key] = o;
+    return o;
+}
+
 void text(Graphics& gr, const std::wstring& t, float x, float y, const Font& f, const Color& c,
           StringAlignment h = StringAlignmentNear, float w = 0, float hh = 0)
 {
     if (g_in_page) g_page_end = std::max(g_page_end, y + (hh > 0 ? hh : f.GetHeight(&gr)));
+    if (w > 0 && hh > 0) y += font_opt(f).dy;   /* caps on the box's centre */
     SolidBrush b(c);
     /* Arabic reads right to left: embed each text as a right-to-left run so
      * mixed text like "(720p)" and the final full stop land where they belong. */
@@ -1074,24 +1182,220 @@ void text(Graphics& gr, const std::wstring& t, float x, float y, const Font& f, 
     else { StringFormat s2; gr.DrawString(t.c_str(), -1, &f, PointF(x, y), &s2, &b); }
 }
 
-void field(Graphics& gr, RectF r, bool hot, bool active)
+/* ---------------------------------------------------------------- redesign helpers
+ * The launcher draws its UI on a transparent layer (paint()) over the
+ * background plate and its drifting letters; these are the shared pieces of
+ * the look: condensed display font, letter-spaced labels, panels with corner
+ * ticks and the PLAY button's wipe. */
+const wchar_t* sx(cv_launcher_stats::Id id) { return cv_launcher_stats::texts[g_lang][id]; }
+
+/* Scripts without letter case or with joined letters get no uppercase and no
+ * letter spacing (and Arabic never gets a per-character layout). */
+bool spaced_ok() { return g_lang != LANG_AR && g_lang != LANG_JA && g_lang != LANG_ZH && g_lang != LANG_KO; }
+const wchar_t* locale_of(int lang)
 {
-    SolidBrush bg(active ? Color(255, 48, 20, 20) : (hot ? Color(255, 36, 30, 30) : C_FIELD));
-    gr.FillRectangle(&bg, r);
-    Pen pen(active ? C_RED : C_FIELD_BD, 1);
-    gr.DrawRectangle(&pen, r.X, r.Y, r.Width - 1, r.Height - 1);
+    static const wchar_t* const n[LANG_COUNT] = { L"pt-BR", L"en-US", L"es-ES", L"ja-JP", L"fr-FR", L"de-DE", L"it-IT",
+                                                  L"pl-PL", L"tr-TR", L"ar-SA", L"zh-CN", L"ko-KR", L"ru-RU" };
+    return n[lang >= 0 && lang < LANG_COUNT ? lang : LANG_EN];
+}
+std::wstring upper(const std::wstring& t)
+{
+    if (!spaced_ok() || t.empty()) return t;
+    const wchar_t* ln = locale_of(g_lang);
+    const int n = LCMapStringEx(ln, LCMAP_UPPERCASE | LCMAP_LINGUISTIC_CASING, t.c_str(), (int)t.size(), nullptr, 0, nullptr, nullptr, 0);
+    if (n <= 0) return t;
+    std::wstring o((size_t)n, L'\0');
+    if (LCMapStringEx(ln, LCMAP_UPPERCASE | LCMAP_LINGUISTIC_CASING, t.c_str(), (int)t.size(), &o[0], n, nullptr, nullptr, 0) <= 0) return t;
+    return o;
+}
+
+/* Bahnschrift SemiCondensed (Windows 10+), else Bahnschrift, else the plain face. */
+const wchar_t* cond_family_name()
+{
+    static const wchar_t* const name = []() -> const wchar_t* {
+        for (const wchar_t* c : { L"Bahnschrift SemiCondensed", L"Bahnschrift" }) { FontFamily f(c); if (f.IsAvailable()) return c; }
+        return nullptr; }();
+    return name;
+}
+struct UiFonts {
+    int lang = -1;
+    std::unique_ptr<Font> sec, btn, play, idx, hero_k, hero, tile, chip, panel_hd;
+};
+UiFonts g_uf;
+std::map<std::pair<const Font*, wchar_t>, float> g_adv_cache;   /* advance widths of the letter-spaced fonts above */
+void ui_fonts_build()
+{
+    if (g_uf.lang == g_lang && g_uf.sec) return;
+    g_uf = UiFonts{}; g_adv_cache.clear();
+    g_uf.lang = g_lang;
+    const wchar_t* cn = spaced_ok() ? cond_family_name() : nullptr;
+    const wchar_t* sn = family(false, g_lang); const wchar_t* cnn = cn ? cn : sn;
+    FontFamily sans(sn, ui_fc(sn)), cond(cnn, ui_fc(cnn)), georgia(family(true, LANG_EN));
+    auto mk = [&](const FontFamily& f, float px, int style) {
+        if (!f.IsStyleAvailable(style)) style = FontStyleRegular;
+        auto font = std::make_unique<Font>(&f, px, style, UnitPixel);
+        if (font->GetLastStatus() != Ok) font = std::make_unique<Font>(&sans, px, FontStyleRegular, UnitPixel);
+        return font;
+    };
+    g_uf.sec = mk(cond, 15, FontStyleBold);      g_uf.btn = mk(cond, 15, FontStyleBold);
+    g_uf.play = mk(cond, 22, FontStyleBold);     g_uf.idx = mk(cond, 13, FontStyleBold);
+    g_uf.hero_k = mk(cond, 13, FontStyleBold);   g_uf.panel_hd = mk(cond, 17, FontStyleBold);
+    g_uf.hero = mk(georgia, 44, FontStyleBold);
+    g_uf.tile = mk(sans, 12, FontStyleRegular);  g_uf.chip = mk(sans, 13, FontStyleRegular);
+}
+float spaced_advance(Graphics& gr, wchar_t ch, const Font& f, const StringFormat& tf)
+{
+    const auto key = std::make_pair(&f, ch);
+    auto hit_it = g_adv_cache.find(key);
+    if (hit_it != g_adv_cache.end()) return hit_it->second;
+    RectF m; gr.MeasureString(&ch, 1, &f, PointF(0, 0), &tf, &m);
+    g_adv_cache[key] = m.Width;
+    return m.Width;
+}
+/* A label in the condensed font: uppercase, letters spaced by sp pixels. Where the
+ * script cannot take it, or the text does not fit, the plain text() draws it. */
+void draw_label(Graphics& gr, const std::wstring& raw, float x, float y, float w, float h, const Font& cond, const Font& plain,
+                const Color& c, StringAlignment al, float sp, bool up = true)
+{
+    if (!spaced_ok() || w <= 0 || h <= 0) { text(gr, raw, x, y, plain, c, al, w, h); return; }
+    const std::wstring t = up ? upper(raw) : raw;
+    StringFormat tf(StringFormat::GenericTypographic());
+    tf.SetFormatFlags(StringFormatFlagsNoWrap | StringFormatFlagsMeasureTrailingSpaces);
+    auto width_of = [&](float spacing) {
+        float tw = 0; for (wchar_t ch : t) tw += spaced_advance(gr, ch, cond, tf);
+        return tw + spacing * (t.empty() ? 0.f : float(t.size() - 1));
+    };
+    float total = width_of(sp);
+    if (total > w) { sp = 0; total = width_of(0); }
+    if (total > w) {   /* no spacing is not enough: the same face a little smaller, then the plain text */
+        const FontFamily& fam = family_of(cond);
+        for (float k : { 0.92f, 0.85f }) {
+            Font fs(&fam, cond.GetSize() * k, cond.GetStyle(), UnitPixel); RectF m;
+            gr.MeasureString(t.c_str(), -1, &fs, PointF(0, 0), &tf, &m);
+            if (m.Width > w) continue;
+            if (g_in_page) g_page_end = std::max(g_page_end, y + h);
+            const float sx0 = al == StringAlignmentCenter ? x + (w - m.Width) / 2 : al == StringAlignmentFar ? x + w - m.Width : x;
+            const FontOpt fo2 = font_opt(fs);
+            const float ly2 = fo2.capc > 0 ? floorf(y + h / 2 - fo2.capc + .5f) : y + (h - fs.GetHeight(&gr)) / 2;
+            SolidBrush b2(c); gr.DrawString(t.c_str(), -1, &fs, PointF(sx0, ly2), &tf, &b2);
+            return;
+        }
+        text(gr, raw, x, y, plain, c, al, w, h); return;
+    }
+    if (g_in_page) g_page_end = std::max(g_page_end, y + h);
+    float cx = al == StringAlignmentCenter ? x + (w - total) / 2 : al == StringAlignmentFar ? x + w - total : x;
+    const FontOpt fo = font_opt(cond);
+    const float ly = fo.capc > 0 ? floorf(y + h / 2 - fo.capc + .5f) : y + (h - cond.GetHeight(&gr)) / 2;   /* caps on the centre */
+    SolidBrush b(c);
+    for (wchar_t ch : t) { gr.DrawString(&ch, 1, &cond, PointF(cx, ly), &tf, &b); cx += spaced_advance(gr, ch, cond, tf) + sp; }
+}
+/* The same label's width, for things placed after it. */
+float label_width(Graphics& gr, const std::wstring& raw, const Font& cond, float sp, bool up = true)
+{
+    const std::wstring t = up ? upper(raw) : raw;
+    StringFormat tf(StringFormat::GenericTypographic());
+    tf.SetFormatFlags(StringFormatFlagsNoWrap | StringFormatFlagsMeasureTrailingSpaces);
+    float tw = 0; for (wchar_t ch : t) tw += spaced_advance(gr, ch, cond, tf);
+    return tw + sp * (t.empty() ? 0.f : float(t.size() - 1));
+}
+
+/* A panel: square corners, semi-opaque fill, no outline, 10 px ticks at the
+ * four corners; "on" adds a 2 px accent bar on the left. */
+void corner_ticks(Graphics& gr, float x0, float y0, float x1, float y1)
+{
+    SolidBrush t(Color(115, 225, 214, 200));
+    const float L = 10;
+    gr.FillRectangle(&t, x0, y0, L, 1.f);          gr.FillRectangle(&t, x0, y0, 1.f, L);
+    gr.FillRectangle(&t, x1 - L, y0, L, 1.f);      gr.FillRectangle(&t, x1 - 1, y0, 1.f, L);
+    gr.FillRectangle(&t, x0, y1 - 1, L, 1.f);      gr.FillRectangle(&t, x0, y1 - L, 1.f, L);
+    gr.FillRectangle(&t, x1 - L, y1 - 1, L, 1.f); gr.FillRectangle(&t, x1 - 1, y1 - L, 1.f, L);
+}
+void panel(Graphics& gr, RectF r, bool on = false, bool hot = false, Color accent = C_RED, int alpha = 230, bool ticks = true)
+{
+    const float x0 = floorf(r.X + .5f), y0 = floorf(r.Y + .5f), x1 = floorf(r.X + r.Width + .5f), y1 = floorf(r.Y + r.Height + .5f);
+    /* wine -> graphite: rgba(90,20,30,.55) at the left edge, rgba(40,34,35,.62) from 45% of the width on */
+    const float k = std::min(1.2f, alpha / 230.f); const int up = hot ? 20 : 0;
+    const int a0 = std::min(255, int(140 * k) + up), a1 = std::min(255, int(158 * k) + up);
+    LinearGradientBrush fill(PointF(x0, y0), PointF(std::max(x1, x0 + 1), y0), Color(a0, 90, 20, 30), Color(a1, 40, 34, 35));
+    const Color cols[3] = { Color(a0, 90, 20, 30), Color(a1, 40, 34, 35), Color(a1, 40, 34, 35) };
+    const REAL pos[3] = { 0.f, .45f, 1.f };
+    fill.SetInterpolationColors(cols, pos, 3);
+    gr.FillRectangle(&fill, x0, y0, x1 - x0, y1 - y0);
+    if (on) { SolidBrush bar(accent); gr.FillRectangle(&bar, x0, y0, 2.f, y1 - y0); }
+    if (ticks) corner_ticks(gr, x0, y0, x1, y1);
+}
+
+/* PLAY / RESUME: a flat red rectangle; under the pointer a light grey wipes in
+ * from the left in 300 ms (ease-out), and wipes back to red the same way. The
+ * face is composed over the cached UI layer (compose_frame), so the wipe does
+ * not repaint the page. */
+struct PlayFace { bool valid = false, dynamic = false; RectF r; std::wstring label; };
+PlayFace g_play;
+Bitmap* g_hud_prev = nullptr;   /* HUD_PREVIEW: in-game screenshot for the HUD page; null hides the preview */
+Bitmap* g_plate = nullptr;   /* LAUNCHER_BG: the background plate; null falls back to the castle */
+struct Wipe { bool gray = false, active = false; ULONGLONG t0 = 0; float q = 1; };
+Wipe g_wipe;
+bool g_play_static = false;   /* a modal or an open list is over the button: it is drawn into the UI layer */
+const Color C_PLAY_GRAY(255, 216, 214, 207), C_PLAY_INK(255, 21, 18, 19);
+bool play_hot() { return g_play.valid && g_play.dynamic && (g.hover == ID_PLAY || g.hover == ID_RESUME); }
+void wipe_sync(ULONGLONG now)
+{
+    const bool want = play_hot();
+    if (want != g_wipe.gray) { g_wipe.gray = want; g_wipe.t0 = now; g_wipe.q = 0; g_wipe.active = true; }
+    if (g_wipe.active) {
+        const double u = std::min(1.0, double(now - g_wipe.t0) / 300.0);
+        g_wipe.q = float(1.0 - std::pow(1.0 - u, 3.0));
+        if (u >= 1.0) { g_wipe.q = 1; g_wipe.active = false; }
+    }
+}
+void play_face_draw(Graphics& gr, RectF r, const std::wstring& label, bool enabled)
+{
+    const float x0 = floorf(r.X + .5f), y0 = floorf(r.Y + .5f), w = floorf(r.Width + .5f), h = floorf(r.Height + .5f);
+    if (!enabled) {
+        SolidBrush dim(Color(110, 214, 8, 46)); gr.FillRectangle(&dim, x0, y0, w, h);
+    } else {
+        const float split = floorf(w * g_wipe.q + .5f);
+        const Color left = g_wipe.gray ? C_PLAY_GRAY : C_RED, right = g_wipe.gray ? C_RED : C_PLAY_GRAY;
+        SolidBrush bl(left), br(right);
+        if (split > 0) gr.FillRectangle(&bl, x0, y0, split, h);
+        if (split < w) gr.FillRectangle(&br, x0 + split, y0, w - split, h);
+    }
+    draw_label(gr, label, x0, y0, w, h, *g_uf.play, *g_uf.play, enabled ? C_PLAY_INK : C_DIM, StringAlignmentCenter, 4.0f);
+}
+
+void field(Graphics& gr, RectF r, bool hot, bool active, bool light = false)
+{
+    const float x0 = floorf(r.X + .5f), y0 = floorf(r.Y + .5f), x1 = floorf(r.X + r.Width + .5f), y1 = floorf(r.Y + r.Height + .5f);
+    SolidBrush bg(light ? Color(13, 255, 255, 255) : Color(56, 0, 0, 0));   /* rgba(0,0,0,.22) inside a panel; the light one (tables) rgba(255,255,255,.05) */
+    gr.FillRectangle(&bg, x0, y0, x1 - x0, y1 - y0);
+    if (hot || active) { SolidBrush lift(Color(15, 255, 255, 255)); gr.FillRectangle(&lift, x0, y0, x1 - x0, y1 - y0); }   /* +rgba(255,255,255,.06) */
+    SolidBrush line((hot || active) ? C_RED : Color(64, 225, 214, 200));
+    gr.FillRectangle(&line, x0, y1 - 1, x1 - x0, 1.f);
+    if (hot) { SolidBrush bar(C_RED); gr.FillRectangle(&bar, x0, y0, 2.f, y1 - y0); }
 }
 
 void button(Graphics& gr, RectF r, const std::wstring& label, int id, const Font& f, bool primary = false,
             bool enabled = true)
 {
     bool hot = g.hover == id && enabled;
-    GraphicsPath* p = round_rect(r, 3);
-    SolidBrush bg(primary ? (hot ? C_RED_HI : C_RED) : (hot ? C_HOVER : C_FIELD));
-    gr.FillPath(&bg, p);
-    Pen pen(primary ? C_RED_HI : C_FIELD_BD, 1); gr.DrawPath(&pen, p);
-    delete p;
-    text(gr, label, r.X, r.Y, f, enabled ? C_TEXT : C_DIM, StringAlignmentCenter, r.Width, r.Height);
+    if (primary && (id == ID_PLAY || id == ID_RESUME)) {
+        g_play.valid = true; g_play.r = r; g_play.label = label; g_play.dynamic = enabled && !g_play_static;
+        if (!g_play.dynamic) play_face_draw(gr, r, label, enabled);   /* else compose_frame draws it */
+        if (enabled) hit(r.X, r.Y, r.Width, r.Height, id);
+        return;
+    }
+    const float x0 = floorf(r.X + .5f), y0 = floorf(r.Y + .5f), x1 = floorf(r.X + r.Width + .5f), y1 = floorf(r.Y + r.Height + .5f);
+    if (primary) {
+        SolidBrush bg(!enabled ? Color(110, 214, 8, 46) : hot ? Color(255, 236, 34, 68) : C_RED);
+        gr.FillRectangle(&bg, x0, y0, x1 - x0, y1 - y0);
+    } else {
+        SolidBrush bg(hot ? Color(38, 214, 8, 46) : Color(8, 255, 255, 255));
+        gr.FillRectangle(&bg, x0, y0, x1 - x0, y1 - y0);
+        Pen pen(hot ? C_RED : enabled ? C_FIELD_BD : Color(38, 225, 214, 200), 1);
+        gr.DrawRectangle(&pen, x0 + .5f, y0 + .5f, x1 - x0 - 1, y1 - y0 - 1);
+    }
+    const Color ink = !enabled ? C_DIM : primary ? C_PLAY_INK : C_TEXT;
+    draw_label(gr, label, r.X, r.Y, r.Width, r.Height, *g_uf.btn, f, ink, StringAlignmentCenter, 1.5f);
     if (enabled) hit(r.X, r.Y, r.Width, r.Height, id);
 }
 
@@ -1102,28 +1406,31 @@ const int ID_DD_LIST = 392;   /* the list's background: clicks there do nothing 
 void dropdown(Graphics& gr, RectF r, const std::wstring& value, int id, const Font& f, bool enabled = true)
 {
     bool hot = g.hover == id && enabled;
-    field(gr, r, hot, id >= 0 && g.open_dd == id);
-    text(gr, value, r.X + 8, r.Y, f, enabled ? C_TEXT : C_DIM, StringAlignmentNear, r.Width - 30, r.Height);
-    /* arrow */
-    SolidBrush ab(enabled ? C_DIM : Color(255, 80, 72, 70));
-    PointF tri[3] = { PointF(r.X + r.Width - 18, r.Y + r.Height / 2 - 3),
-                      PointF(r.X + r.Width - 8, r.Y + r.Height / 2 - 3),
-                      PointF(r.X + r.Width - 13, r.Y + r.Height / 2 + 3) };
-    gr.FillPolygon(&ab, tri, 3);
+    const bool open = id >= 0 && g.open_dd == id;
+    field(gr, r, hot, open);
+    text(gr, value, r.X + 12, r.Y, f, enabled ? C_TEXT : C_DIM, StringAlignmentNear, r.Width - 36, r.Height);
+    /* a thin chevron (two lines), up while the list is open */
+    Pen ap(enabled ? Color(255, 163, 155, 143) : Color(255, 80, 72, 70), 1.5f);
+    ap.SetStartCap(LineCapRound); ap.SetEndCap(LineCapRound); ap.SetLineJoin(LineJoinRound);
+    const float acx = r.X + r.Width - 16, acy = r.Y + r.Height / 2 + (open ? 1.5f : -1.5f), d = open ? -1.f : 1.f;
+    PointF chev[3] = { PointF(acx - 4, acy - 2 * d), PointF(acx, acy + 2 * d), PointF(acx + 4, acy - 2 * d) };
+    gr.DrawLines(&ap, chev, 3);
     if (enabled) hit(r.X, r.Y, r.Width, r.Height, id);
     if (id >= 0 && id == g.open_dd) { g_dd_anchor = r; g_dd_anchor.Y -= g_page_dy; }
 }
 
 void section(Graphics& gr, const std::wstring& t, float x, float y, float w, const Font& f)
 {
-    text(gr, t, x, y, f, C_RED);
-    Pen pen(C_LINE, 1);
-    gr.DrawLine(&pen, x, y + 26, x + w, y + 26);
+    draw_label(gr, t, x, y + 3, w, 20, *g_uf.sec, f, C_TEXT, StringAlignmentNear, 3.0f);
+    const float ry = floorf(y + 26), rx = floorf(x);
+    SolidBrush line(C_LINE), red(C_RED);
+    gr.FillRectangle(&line, rx, ry, w, 1.f);       /* hairline to the end ... */
+    gr.FillRectangle(&red, rx, ry, 30.f, 2.f);     /* ... 30 px of accent at its start */
 }
 
 
 /* Release shown under the sidebar, beside the credit. Bump it per release. */
-const wchar_t* const k_launcher_version = L"v2.4.10";
+const wchar_t* const k_launcher_version = L"v2.4.11";
 extern "C" const wchar_t* cv_launcher_version(void) { return k_launcher_version; }   /* cv_discord.cpp */
 
 /* ---------------------------------------------------------------- updates
@@ -1265,9 +1572,7 @@ void draw_update_card(Graphics& gr, const Font& body, const Font& fsm)
     if (!upd_busy()) return;
     const bool installing = g_upd.step == UPD_INSTALLING;   /* no numbers and no Cancel then */
     const float x = 12, w = SIDE - 24.0f, h = installing ? 82.0f : 138.0f, y = H - 12 - h, px = x + 12, pw = w - 24;
-    GraphicsPath* p = round_rect(RectF(x, y, w, h), 6);
-    SolidBrush bg(C_PANEL); gr.FillPath(&bg, p);
-    Pen bd(C_RED, 1); gr.DrawPath(&bd, p); delete p;
+    panel(gr, RectF(x, y, w, h), true, false, C_RED, 244);
     {   /* "Instalando… o launcher vai reabrir sozinho." takes two lines here */
         StringFormat wrap; wrap.SetTrimming(StringTrimmingEllipsisWord);
         if (g_lang == LANG_AR) wrap.SetFormatFlags(StringFormatFlagsDirectionRightToLeft);
@@ -1318,7 +1623,7 @@ void draw_update_notes(Graphics& gr,RectF box,const Font& font)
     }
     g_upd.notes_max=std::max(0.f,g_upd.notes_height-view.Height);
     g_upd.notes_scroll=std::clamp(g_upd.notes_scroll,0.f,g_upd.notes_max);
-    SolidBrush bg(C_FIELD);gr.FillRectangle(&bg,box);Pen border(C_FIELD_BD,1);gr.DrawRectangle(&border,box);
+    SolidBrush bg(Color(60,0,0,0));gr.FillRectangle(&bg,box);Pen border(C_LINE,1);gr.DrawRectangle(&border,box);
     GraphicsState saved=gr.Save();gr.SetClip(view,CombineModeIntersect);
     SolidBrush ink(g_upd.notes.empty()?C_DIM:C_TEXT);
     gr.DrawString(value.c_str(),-1,&font,RectF(view.X,view.Y-g_upd.notes_scroll,view.Width,std::max(view.Height,g_upd.notes_height)),&wrap,&ink);
@@ -1343,9 +1648,7 @@ void draw_update_dialog(Graphics& gr, const Font& title, const Font& body, const
     g.hits.clear();
     SolidBrush dim(Color(210, 8, 8, 10)); gr.FillRectangle(&dim, 0, 0, W, H);
     const float bw = 620, bh = 440, x = (W - bw) / 2, y = (H - bh) / 2, px = x + 30, pw = bw - 60;
-    GraphicsPath* p = round_rect(RectF(x, y, bw, bh), 8);
-    SolidBrush bg(C_PANEL); gr.FillPath(&bg, p);
-    Pen bd(C_RED, 1.5f); gr.DrawPath(&bd, p); delete p;
+    panel(gr, RectF(x, y, bw, bh), true, false, C_RED, 248);
     const bool failed = g_upd.step == UPD_FAILED;
     float cy = y + 26;
     text(gr, ux(failed ? upd_text::FAILED : upd_text::TITLE), px, cy, title, failed ? C_RED_HI : C_TEXT, StringAlignmentNear, pw, 32);
@@ -1548,32 +1851,54 @@ void draw_social_links(Graphics& gr,const Font& font)
     }
 }
 void draw_sidebar(Graphics& gr,const Font&,const Font&,const Font& nav,const Font& footer_font){
- SolidBrush side(C_SIDE);gr.FillRectangle(&side,0,0,SIDE,H);Pen line(C_FIELD_BD);gr.DrawLine(&line,float(SIDE-1),0.f,float(SIDE-1),float(H));brand(gr,20,22,SIDE-38.f);
- for(int slot=0;slot<P_COUNT;slot++){const int i=k_nav_order[slot];float y=128.f+slot*45;bool active=g.page==i,hot=g.hover==ID_NAV+i;if(active||hot){LinearGradientBrush b(PointF(0,y),PointF(float(SIDE),y),active?Color(255,68,20,28):C_HOVER,C_SIDE);gr.FillRectangle(&b,0.f,y,float(SIDE),41.f);}if(active){SolidBrush b(C_RED);gr.FillRectangle(&b,0.f,y,3.f,41.f);}nav_icon(gr,i,22,y+10,active?C_TEXT:C_DIM);text(gr,i==P_HUD?std::wstring(L"HUD"):i==P_INICIO?lx(design::GRAPHICS):i==P_JOGO?lx(design::GAMES):i==P_SAVES?lx(design::SAVES):i==P_TROPHIES?cv_trophy_text::get(g_lang,cv_trophy_text::Title):T(k_nav[i]),62,y,nav,active?C_TEXT:C_DIM,StringAlignmentNear,SIDE-72.f,45);hit(0,y,SIDE,41,ID_NAV+i);}
+ {LinearGradientBrush side(PointF(0,0),PointF(float(SIDE),0),Color(242,8,6,7),Color(219,12,9,10));gr.FillRectangle(&side,0.f,0.f,float(SIDE),float(H));}
+ {SolidBrush edge(C_LINE);gr.FillRectangle(&edge,float(SIDE-1),0.f,1.f,float(H));}
+ brand(gr,20,22,SIDE-38.f);
+ for(int slot=0;slot<P_COUNT;slot++){const int i=k_nav_order[slot];float y=128.f+slot*45;bool active=g.page==i,hot=g.hover==ID_NAV+i;if(active||hot){LinearGradientBrush b(PointF(0,y),PointF(float(SIDE),y),active?Color(71,214,8,46):Color(26,255,255,255),active?Color(0,214,8,46):Color(0,255,255,255));gr.FillRectangle(&b,0.f,y,float(SIDE),41.f);}if(active){SolidBrush b(C_RED);gr.FillRectangle(&b,0.f,y+8,3.f,25.f);}const Color nav_ink=active||hot?C_TEXT:Color(255,169,161,150);nav_icon(gr,i,22,y+10,nav_ink);text(gr,i==P_HUD?std::wstring(L"HUD"):i==P_INICIO?lx(design::GRAPHICS):i==P_JOGO?lx(design::GAMES):i==P_SAVES?lx(design::SAVES):i==P_TROPHIES?cv_trophy_text::get(g_lang,cv_trophy_text::Title):T(k_nav[i]),62,y,nav,nav_ink,StringAlignmentNear,SIDE-72.f,45);hit(0,y,SIDE,41,ID_NAV+i);}
  if(upd_busy())return;   /* the update card takes the foot of the sidebar */
  draw_social_links(gr,footer_font);
  text(gr,T(S_CREDIT_KASTIEL),22,H-62.f,footer_font,C_DIM,StringAlignmentNear,SIDE-38.f,22);text(gr,k_launcher_version,22,H-38.f,footer_font,C_DIM);
 }
 void draw_play(Graphics& gr,const Font& big,const Font& hint_font){
- SolidBrush bg(Color(250,16,15,17));gr.FillRectangle(&bg,float(SIDE),PAGE_BOTTOM,float(W-SIDE),float(H)-PAGE_BOTTOM);Pen line(Color(255,104,80,53));gr.DrawLine(&line,float(SIDE),PAGE_BOTTOM,float(W),PAGE_BOTTOM);
+ {SolidBrush bg(Color(235,8,6,7));gr.FillRectangle(&bg,float(SIDE),PAGE_BOTTOM,float(W-SIDE),float(H)-PAGE_BOTTOM);SolidBrush line(C_LINE);gr.FillRectangle(&line,float(SIDE),PAGE_BOTTOM,float(W-SIDE),1.f);}
  if(g.running){button(gr,RectF(W-310.f,H-72.f,280,50),T(S_RESUME),ID_RESUME,big,true);button(gr,RectF(W-460.f,H-64.f,135,36),T(S_QUIT),ID_QUIT,hint_font);return;}
  int installed=0;for(const auto& path:g.s.region_game)installed+=!path.empty();
- text(gr,std::to_wstring(installed)+L" / 3  "+lx(design::CONFIGURED),SIDE+30.f,H-72.f,hint_font,C_TEXT,StringAlignmentNear,430,25);
+ {   /* "3 / 3" in the accent, the rest in ivory, both in the condensed font */
+  const std::wstring count=std::to_wstring(installed)+L" / 3";const float fx=SIDE+30.f,fy=H-72.f;
+  const float cw=spaced_ok()?label_width(gr,count,*g_uf.btn,2.f,false):0;
+  if(spaced_ok()){draw_label(gr,count,fx,fy,cw+2,25,*g_uf.btn,hint_font,C_RED,StringAlignmentNear,2.f,false);
+   draw_label(gr,lx(design::CONFIGURED),fx+cw+10,fy,430-cw-10,25,*g_uf.btn,hint_font,C_TEXT,StringAlignmentNear,2.f);}
+  else if(g_lang==LANG_AR)text(gr,count+L"  "+lx(design::CONFIGURED),fx,fy,hint_font,C_TEXT,StringAlignmentNear,430,25);   /* one right-to-left run, as before */
+  else{RectF m;StringFormat tf(StringFormat::GenericTypographic());tf.SetFormatFlags(StringFormatFlagsNoWrap|StringFormatFlagsMeasureTrailingSpaces);gr.MeasureString(count.c_str(),-1,&hint_font,PointF(0,0),&tf,&m);
+   text(gr,count,fx,fy,hint_font,C_RED,StringAlignmentNear,m.Width+4,25);text(gr,lx(design::CONFIGURED),fx+m.Width+12,fy,hint_font,C_TEXT,StringAlignmentNear,430-m.Width-12,25);}
+ }
  text(gr,g.play_msg.empty()?lx(design::SELECT_HINT):g.play_msg,SIDE+30.f,H-44.f,hint_font,g.play_msg.empty()?C_DIM:C_RED_HI,StringAlignmentNear,W-SIDE-400.f,25);
- button(gr,RectF(W-310.f,H-72.f,280,50),L"▶   "+std::wstring(T(S_PLAY)),ID_PLAY,big,true,!upd_busy());
+ button(gr,RectF(W-310.f,H-72.f,280,50),T(S_PLAY),ID_PLAY,big,true,!upd_busy());
 }
+bool region_ready(int i);   /* defined with the Jogo page */
 void draw_enhancement(Graphics& gr,float x,float& y,float w,int option,const Font& body,const Font& fsm);
 void draw_inicio(Graphics& gr,const Font& head,const Font& body,const Font&,const Font& hint_font){
- const float x=SIDE+30.f,w=W-SIDE-60.f,bh=308;
- if(g.banner){const float iw=float(g.banner->GetWidth()),ih=float(g.banner->GetHeight()),sc=std::max(float(W-SIDE)/iw,bh/ih);GraphicsState save=gr.Save();gr.SetClip(RectF(float(SIDE),0,float(W-SIDE),bh),CombineModeIntersect);gr.DrawImage(g.banner,RectF(float(SIDE)+(W-SIDE-iw*sc)/2,0,iw*sc,ih*sc));gr.Restore(save);}
- LinearGradientBrush fade(PointF(float(SIDE),0),PointF(float(W),0),Color(240,12,13,16),Color(20,12,13,16));gr.FillRectangle(&fade,float(SIDE),0.f,float(W-SIDE),bh);
- LinearGradientBrush bottom(PointF(0,bh-130),PointF(0,bh),Color(0,16,16,18),C_BG);gr.FillRectangle(&bottom,float(SIDE),bh-130,float(W-SIDE),131.f);
- FontFamily serif(family(true,g_lang));Font title(&serif,37,FontStyleBold,UnitPixel);text(gr,L"RESIDENT EVIL",x,64,head,C_TEXT);text(gr,L"CODE: VERONICA X",x,100,title,C_TEXT,StringAlignmentNear,w-20,55);
- text(gr,lx(design::GRAPHICS),x,170,body,C_DIM);bool ok=false;check_game(g.s.game,&ok);text(gr,(ok?L"●  ":L"○  ")+std::wstring(ok?lx(design::READY):T(S_SET_FOLDER_TAB)),x,234,body,ok?C_OK:C_DIM,StringAlignmentNear,w-40,30);
- text(gr,lx(design::GRAPHICS),x,320,head,C_TEXT);
+ const float x=SIDE+30.f,w=W-SIDE-60.f,bh=396;
+ if(g.banner&&!g_plate){   /* the old look, only when the background plate could not be loaded */
+  {const float iw=float(g.banner->GetWidth()),ih=float(g.banner->GetHeight()),sc=std::max(float(W-SIDE)/iw,bh/ih);GraphicsState save=gr.Save();gr.SetClip(RectF(float(SIDE),0,float(W-SIDE),bh),CombineModeIntersect);gr.DrawImage(g.banner,RectF(float(SIDE)+(W-SIDE-iw*sc)/2,0,iw*sc,ih*sc));gr.Restore(save);}
+  LinearGradientBrush fade(PointF(float(SIDE),0),PointF(float(W),0),Color(145,12,13,16),Color(15,12,13,16));gr.FillRectangle(&fade,float(SIDE),0.f,float(W-SIDE),bh);
+  LinearGradientBrush bottom(PointF(0,bh-210),PointF(0,bh+1),Color(0,16,15,17),C_BG);gr.FillRectangle(&bottom,float(SIDE),bh-210,float(W-SIDE),212.f);
+ }
+ {   /* header: RESIDENT EVIL (accent, spaced), CODE: VERONICA X (serif) and the version's region */
+  const int sel=g.s.region_selected;
+  draw_label(gr,L"RESIDENT EVIL",x,236,420,20,*g_uf.hero_k,*g_uf.hero_k,C_RED,StringAlignmentNear,6.f,false);
+  draw_label(gr,L"CODE: VERONICA X",x,254,w-300,58,*g_uf.hero,*g_uf.hero,C_TEXT,StringAlignmentNear,3.f,false);
+  text(gr,std::wstring(region_name(sel))+L"  ·  "+k_versions[sel].code,x,320,hint_font,C_DIM,StringAlignmentNear,w-300,24);
+ }
  const float gap=16,cw=(w-2*gap)/3,cy=362,ch=311;
  const wchar_t* titles[]={lx(design::DISPLAY),lx(design::QUALITY),lx(design::PERFORMANCE)};
- for(int i=0;i<3;i++){float xx=x+i*(cw+gap);SolidBrush b(Color(245,22,21,23));gr.FillRectangle(&b,xx,cy,cw,ch);Pen p(Color(255,96,78,54));gr.DrawRectangle(&p,xx,cy,cw,ch);text(gr,titles[i],xx+17,cy+12,head,C_TEXT,StringAlignmentNear,cw-34,34);}
+ for(int i=0;i<3;i++){
+  const float xx=x+i*(cw+gap);panel(gr,RectF(xx,cy,cw,ch));
+  const std::wstring idx=L"0"+std::to_wstring(i+1);
+  draw_label(gr,idx,xx+17,cy+13,26,24,*g_uf.idx,*g_uf.idx,C_RED,StringAlignmentNear,1.f,false);
+  draw_label(gr,titles[i],xx+17+28,cy+13,cw-34-28,24,*g_uf.panel_hd,head,C_TEXT,StringAlignmentNear,3.f);
+  SolidBrush hair(C_LINE),acc(C_RED);gr.FillRectangle(&hair,floorf(xx+17),cy+46,floorf(cw-34),1.f);gr.FillRectangle(&acc,floorf(xx+17),cy+46,30.f,2.f);
+ }
  auto setting=[&](int card,int row,const wchar_t* name,const std::wstring& value,int id,bool enabled=true){float xx=x+card*(cw+gap)+16,yy=cy+60+row*61; text(gr,name,xx,yy,hint_font,C_DIM,StringAlignmentNear,cw-32,21);dropdown(gr,RectF(xx,yy+22,cw-32,29),value,id,body,enabled);};
  auto toggle=[&](int card,int row,const std::wstring& label,bool on,int id,bool enabled=true){
   const float xx=x+card*(cw+gap)+16,yy=cy+60+row*61;
@@ -1675,6 +2000,11 @@ int ready_count() { int n = 0; for (int i = 0; i < 3; i++) n += region_ready(i);
 bool g_version_picked = false;   /* a card was clicked this session (needed with 2+ ready versions) */
 
 /* A shortcut on all four: keyboard, PlayStation, Xbox and Switch controllers. */
+/* Draws a line with button combos as the port's icons (defined with the Cheats page). */
+float combo_line(Graphics& gr, const std::wstring& t, float x, float y, float w, float h, const Font& f, const Color& c,
+                 float gs, int layout = -1);
+float shortcut_block(Graphics& gr, float x, float y, float w, const std::wstring& title, const std::wstring& desc,
+                     const wchar_t* key, const wchar_t* ps, const wchar_t* xb, const wchar_t* sw, const Font& body, const Font& fsm);
 std::wstring shortcut_text(const wchar_t* key, const wchar_t* ps, const wchar_t* xbox, const wchar_t* sw)
 {
     return std::wstring(T(S_SC_COL_KEY)) + L": " + key + L"   ·   PlayStation: " + ps + L"   ·   Xbox: " + xbox +
@@ -1686,6 +2016,9 @@ RectF g_audio_slider[3];   // music, effects, voices
 static int audio_slider_slot(int id){return id==ID_AUDIO_VOICE?2:id-ID_AUDIO_MUSIC;}
 static bool is_audio_slider(int id){return id==ID_AUDIO_MUSIC||id==ID_AUDIO_SFX||id==ID_AUDIO_VOICE;}
 void srt_slider(Graphics&,int,RectF,int,int,int,const Font&,bool);
+float draw_stats(Graphics& gr, float x, float y, float w, const Font& fsm);
+uint64_t stats_region_seconds(int region);
+std::wstring fmt_duration(uint64_t secs);
 void draw_jogo(Graphics& gr, const Font& head, const Font& body, const Font& fsm)
 {
     library_art();
@@ -1702,14 +2035,14 @@ void draw_jogo(Graphics& gr, const Font& head, const Font& body, const Font& fsm
     if(ready_count()>1)
         text(gr,lx(design::PICK_VERSION),x,116,body,g_version_picked?C_DIM:gold,StringAlignmentNear,w,22);
 
-    const float yy=146,hh=388;
+    const float sy=140,yy=sy+draw_stats(gr,x,sy,w,fsm)+12,hh=328;   /* compact: the whole page fits without scrolling */
     /* Only added versions get a card; the next slot offers to add another. */
     int shown[3],n=0;for(int r:region_order)if(!g.s.region_game[r].empty())shown[n++]=r;
     /* Several-line hint, centered in a box (text() is one line). */
     auto wrap=[&](const wchar_t* t,RectF r){const std::wstring s=g_lang==LANG_AR?L"‫"+std::wstring(t)+L"‬":std::wstring(t);
         StringFormat sf;sf.SetAlignment(StringAlignmentCenter);sf.SetLineAlignment(StringAlignmentNear);SolidBrush b(C_DIM);gr.DrawString(s.c_str(),-1,&fsm,r,&sf,&b);};
     if(!n){   /* nothing added yet: one big Add version in the middle */
-        SolidBrush bg(Color(200,18,18,20));gr.FillRectangle(&bg,x,yy,w,hh);Pen edge(C_FIELD_BD);gr.DrawRectangle(&edge,x,yy,w,hh);
+        panel(gr,RectF(x,yy,w,hh));
         FontFamily face2(family(true,g_lang));Font big(&face2,22,FontStyleBold,UnitPixel);
         button(gr,RectF(x+w/2-200,yy+120,400,64),L"+   "+std::wstring(lx(design::ADD)),2710,big,true,!g.running);
         wrap(lx(design::ADD_HINT),RectF(x+60,yy+204,w-120,22));
@@ -1718,10 +2051,10 @@ void draw_jogo(Graphics& gr, const Font& head, const Font& body, const Font& fsm
         const int i=shown[slot];const float xx=x+slot*(card_w+gap);
         /* With several ready versions nothing looks chosen until a card is clicked. */
         const bool added=!g.s.region_game[i].empty(),active=added&&g.s.region_selected==i&&(g_version_picked||ready_count()<=1);
-        SolidBrush bg(Color(240,18,18,20));gr.FillRectangle(&bg,xx,yy,card_w,hh);
+        panel(gr,RectF(xx,yy,card_w,hh),false,!g.running&&!active&&g.hover==2700+i,C_RED,236);
         if(!g.running)hit(xx,yy,card_w,hh,added?2700+i:2710);   /* inner buttons are added later and win */
         /* art */
-        const RectF art(xx+8,yy+8,card_w-16,150);
+        const RectF art(xx+8,yy+8,card_w-16,100);
         SolidBrush art_bg(Color(255,12,12,14));gr.FillRectangle(&art_bg,art);
         image_fit(gr,g.cover_bg[i],art,true);
         SolidBrush dim(Color(120,9,10,12));gr.FillRectangle(&dim,art);
@@ -1729,78 +2062,246 @@ void draw_jogo(Graphics& gr, const Font& head, const Font& body, const Font& fsm
         else text(gr,lx(design::NO_ART),art.X+10,art.Y+50,fsm,C_DIM,StringAlignmentCenter,art.Width-20,40);
         /* name, code, state */
         const float tx=xx+14,tw=card_w-28;
-        text(gr,region_name(i),tx,yy+166,head,C_TEXT,StringAlignmentNear,tw,26);
+        text(gr,region_name(i),tx,yy+116,head,C_TEXT,StringAlignmentNear,tw,26);
         {   /* the region's flag beside its name */
             RectF m;StringFormat sf(StringFormat::GenericTypographic());const std::wstring nm=region_name(i);
             gr.MeasureString(nm.c_str(),-1,&head,PointF(0,0),&sf,&m);
-            flag(gr,i,tx+m.Width+12,yy+172,22,15);
+            flag(gr,i,tx+m.Width+12,yy+122,22,15);
         }
-        text(gr,k_versions[i].code,tx,yy+192,fsm,C_DIM,StringAlignmentNear,tw,18);
+        {   /* the code, and this version's play time beside it */
+            std::wstring code=k_versions[i].code;const uint64_t played=stats_region_seconds(i);
+            if(played)code+=L"  ·  "+std::wstring(sx(cv_launcher_stats::SECTION))+L": "+fmt_duration(played);
+            text(gr,code,tx,yy+142,fsm,C_DIM,StringAlignmentNear,tw,18);
+        }
         bool valid=false;if(added)check_game(g.s.region_game[i],&valid);
         std::error_code ec;const bool needs_rap=region_needs_rap(i),rap_ok=!needs_rap||(!g.s.region_rap[i].empty()&&fs::is_regular_file(g.s.region_rap[i],ec));
         const wchar_t* status=!added?lx(design::MISSING):!valid?T(S_CHK_GAME_BAD):!rap_ok?lx(design::RAP_PENDING):lx(design::READY);
         const Color sc=!added?C_DIM:!valid?C_RED_HI:!rap_ok?amber:C_OK;
-        {SolidBrush dot(sc);gr.FillEllipse(&dot,tx,yy+219,9.f,9.f);}
-        text(gr,status,tx+16,yy+212,body,sc,StringAlignmentNear,tw-16,22);
+        {SolidBrush dot(sc);gr.FillEllipse(&dot,tx,yy+167,9.f,9.f);}
+        text(gr,status,tx+16,yy+160,body,sc,StringAlignmentNear,tw-16,22);
         {
             /* game folder (set by Add version), then the license */
-            text(gr,T(S_GAME_FOLDER),tx,yy+244,fsm,C_DIM,StringAlignmentNear,tw,18);
-            field(gr,RectF(tx,yy+264,tw,30),false,false);
-            text(gr,g.s.region_game[i],tx+8,yy+264,fsm,C_TEXT,StringAlignmentNear,tw-16,30);
-            text(gr,T(S_LICENSE),tx,yy+300,fsm,C_DIM,StringAlignmentNear,tw,18);
+            text(gr,T(S_GAME_FOLDER),tx,yy+186,fsm,C_LABEL,StringAlignmentNear,tw,18);
+            field(gr,RectF(tx,yy+204,tw,30),false,false);
+            text(gr,g.s.region_game[i],tx+8,yy+204,fsm,C_TEXT,StringAlignmentNear,tw-16,30);
+            text(gr,T(S_LICENSE),tx,yy+238,fsm,C_LABEL,StringAlignmentNear,tw,18);
             if(!needs_rap){
-                field(gr,RectF(tx,yy+320,tw,30),false,false);
-                text(gr,lx(design::RAP_NOT_NEEDED),tx+8,yy+320,fsm,C_DIM,StringAlignmentNear,tw-16,30);
+                field(gr,RectF(tx,yy+256,tw,30),false,false);
+                text(gr,lx(design::RAP_NOT_NEEDED),tx+8,yy+256,fsm,C_DIM,StringAlignmentNear,tw-16,30);
             } else {
-                const RectF rf(tx,yy+320,tw-40,30);field(gr,rf,false,false);
+                const RectF rf(tx,yy+256,tw-40,30);field(gr,rf,false,false);
                 if(!rap_ok&&g.play_msg==lx(design::RAP_REQUIRED)&&g.s.region_selected==i){Pen need(amber,2.f);gr.DrawRectangle(&need,rf);}   /* where to fix it */
                 const bool has=!g.s.region_rap[i].empty();
-                text(gr,has?fs::path(g.s.region_rap[i]).filename().wstring():std::wstring(lx(design::RAP_PICK)),tx+8,yy+320,fsm,has&&rap_ok?C_TEXT:C_DIM,StringAlignmentNear,rf.Width-16,30);
-                button(gr,RectF(tx+tw-34,yy+320,34,30),L"…",2720+i,body,false,!g.running);
+                text(gr,has?fs::path(g.s.region_rap[i]).filename().wstring():std::wstring(lx(design::RAP_PICK)),tx+8,yy+256,fsm,has&&rap_ok?C_TEXT:C_DIM,StringAlignmentNear,rf.Width-16,30);
+                button(gr,RectF(tx+tw-34,yy+256,34,30),L"…",2720+i,body,false,!g.running);
             }
             /* actions */
             const float ay=yy+hh-34,half=(tw-10)/2;
             button(gr,RectF(tx,ay,half,26),lx(design::OPEN_FOLDER),2730+i,fsm);
             button(gr,RectF(tx+half+10,ay,half,26),lx(design::REMOVE),2740+i,fsm,false,!g.running);
         }
-        Pen edge(active?gold:g.hover==2700+i?C_TEXT:C_FIELD_BD,active?2.f:1.f);gr.DrawRectangle(&edge,xx,yy,card_w,hh);
-        if(active){Pen tick(gold,2.f);tick.SetStartCap(LineCapRound);tick.SetEndCap(LineCapRound);tick.SetLineJoin(LineJoinRound);
-            PointF v[3]={PointF(xx+card_w-32,yy+178),PointF(xx+card_w-26,yy+184),PointF(xx+card_w-16,yy+172)};gr.DrawLines(&tick,v,3);}
+        if(active){Pen edge(C_RED,1.f);gr.DrawRectangle(&edge,xx+.5f,yy+.5f,card_w-1,hh-1);}
+        if(active){Pen tick(C_RED,2.f);tick.SetStartCap(LineCapRound);tick.SetEndCap(LineCapRound);tick.SetLineJoin(LineJoinRound);
+            PointF v[3]={PointF(xx+card_w-32,yy+128),PointF(xx+card_w-26,yy+134),PointF(xx+card_w-16,yy+122)};gr.DrawLines(&tick,v,3);}
     }
     if(n&&n<3){   /* beside the last card: add another version */
         const float xx=x+n*(card_w+gap);const bool hot=g.hover==2710;
-        SolidBrush bg(Color(hot?230:160,22,20,22));gr.FillRectangle(&bg,xx,yy,card_w,hh);
-        Pen edge(hot?C_TEXT:C_FIELD_BD,1.f);edge.SetDashStyle(DashStyleDash);gr.DrawRectangle(&edge,xx,yy,card_w,hh);
-        Pen plus(hot?C_TEXT:C_DIM,2.f);const float cx=xx+card_w/2,cy=yy+150;
+        panel(gr,RectF(xx,yy,card_w,hh),false,hot,C_RED,176,false);
+        Pen edge(hot?C_TEXT:C_FIELD_BD,1.f);edge.SetDashStyle(DashStyleDash);gr.DrawRectangle(&edge,xx+.5f,yy+.5f,card_w-1,hh-1);
+        Pen plus(hot?C_TEXT:C_DIM,2.f);const float cx=xx+card_w/2,cy=yy+110;
         gr.DrawEllipse(&plus,cx-28,cy-28,56.f,56.f);gr.DrawLine(&plus,cx-12,cy,cx+12,cy);gr.DrawLine(&plus,cx,cy-12,cx,cy+12);
         text(gr,lx(design::ADD_ANOTHER),xx+14,cy+44,head,hot?C_TEXT:C_DIM,StringAlignmentCenter,card_w-28,28);
         wrap(lx(design::ADD_HINT),RectF(xx+20,cy+84,card_w-40,40));
         if(!g.running)hit(xx,yy,card_w,hh,2710);
     }
     /* Always visible: which versions need a license. */
-    text(gr,L"ⓘ  "+std::wstring(lx(design::RAP_HINT)),x,yy+hh+10,fsm,C_DIM,StringAlignmentNear,w,20);
-    if(n)text(gr,L"ⓘ  "+std::wstring(lx(design::REMOVE_NOTE)),x,yy+hh+30,fsm,C_DIM,StringAlignmentNear,w,20);
-    option_card(gr,x,yy+hh+60,w,84,g.s.focus_pause,ID_FOCUS_PAUSE,
+    /* The info mark is drawn, not typed: the UI face has no U+24D8 and the fallback glyph came out blocky. */
+    auto info=[&](const wchar_t* t,float ty){
+        const float cx=x+7.5f,cy=ty+9.f;Pen ring(C_DIM,1.2f);gr.DrawEllipse(&ring,cx-6.5f,cy-6.5f,13.f,13.f);
+        SolidBrush ib(C_DIM);gr.FillEllipse(&ib,cx-1.f,cy-4.2f,2.f,2.f);gr.FillRectangle(&ib,cx-.8f,cy-1.2f,1.6f,5.5f);
+        text(gr,t,x+22,ty,fsm,C_DIM,StringAlignmentNear,w-22,18);};
+    info(lx(design::RAP_HINT),yy+hh+8);
+    if(n)info(lx(design::REMOVE_NOTE),yy+hh+26);
+    option_card(gr,x,yy+hh+50,w,70,g.s.focus_pause,ID_FOCUS_PAUSE,
                 T(S_FOCUS_PAUSE_T),T(S_FOCUS_PAUSE_D),body,fsm);
     using namespace cv_enhanced_text;
-    const float ty=yy+hh+170;
+    const float ty=yy+hh+130;
     text(gr,ptbr_ui(0),x,ty,body,C_TEXT,StringAlignmentNear,240,32);
     const auto text_choices=g.s.region_selected==2?std::vector<std::wstring>{k_lang_name[LANG_JA]}:game_text_choices(true);
     const int text_choice=g.s.region_selected==2?0:cv_original_language::text_entry(g.s.original_language,g.s.game_text_ptbr,true);
     dropdown(gr,RectF(x+250,ty,w-250,32),text_choices[text_choice].c_str(),ID_DD_GAME_TEXT,body,!g.running&&g.s.region_selected!=2);
-    text(gr,ptbr_ui(3),x,ty+39,fsm,C_DIM,StringAlignmentNear,w,28);
-    const float ay=yy+hh+280,col=(w-56)/3;
-    text(gr,get(g_lang,Audio),x,ay,head,C_TEXT);
-    for(int i=0;i<3;i++){
-        const float xx=x+i*(col+28);
-        const int sid=i==0?ID_AUDIO_MUSIC:i==1?ID_AUDIO_VOICE:ID_AUDIO_SFX;
-        text(gr,get(g_lang,i==0?Music:i==1?Voices:Effects),xx,ay+42,body,C_TEXT);
-        srt_slider(gr,sid,RectF(xx,ay+72,col,32),i==0?g.s.music_volume:i==1?g.s.voice_volume:g.s.sfx_volume,0,100,body,true);
+    text(gr,ptbr_ui(3),x,ty+36,fsm,C_DIM,StringAlignmentNear,w,20);
+}
+
+/* ---------------------------------------------------------------- play-time statistics
+ * cv_stats.ini, beside cv_launcher.ini ([stats], plain decimal numbers):
+ *   total_seconds, sessions, longest_seconds, last_seconds, last_played (UTC unix time), resets,
+ *   total_seconds_<TITLE_ID> for each version (NPEB00553 / NPUB30467 / NPJB00135).
+ * The launcher and the game share one process (a crash ends both), so the running session is
+ * written every 60 s and on every clean stop: at most a minute is lost. All counters are
+ * unsigned 64-bit and saturate instead of wrapping. "Resets" are the returns to the title
+ * screen confirmed in the launcher's box (cv_title_return.cpp). */
+struct Stats { uint64_t total = 0, sessions = 0, longest = 0, last = 0, last_played = 0, resets = 0, region[3] = { 0, 0, 0 }; };
+Stats g_stats;
+struct StatsClock { bool active = false; uint64_t last_ms = 0, carry = 0, session = 0; int region = -1; };
+StatsClock g_sc;
+std::mutex g_stats_mx;   /* the launcher thread draws and ticks; the game's thread may stop the session at exit */
+uint64_t sat_add(uint64_t a, uint64_t b) { return a > UINT64_MAX - b ? UINT64_MAX : a + b; }
+uint64_t unbiased_ms() { ULONGLONG t = 0; QueryUnbiasedInterruptTime(&t); return uint64_t(t / 10000); }   /* sleep and hibernation do not count */
+uint64_t unix_now()
+{
+    FILETIME ft; GetSystemTimeAsFileTime(&ft);
+    ULARGE_INTEGER u; u.LowPart = ft.dwLowDateTime; u.HighPart = ft.dwHighDateTime;
+    return u.QuadPart >= 116444736000000000ULL ? (u.QuadPart - 116444736000000000ULL) / 10000000ULL : 0;
+}
+std::wstring stats_path() { return (fs::path(ini_path()).parent_path() / L"cv_stats.ini").wstring(); }
+uint64_t stats_u64(const std::wstring& path, const wchar_t* key)
+{
+    wchar_t b[64]; GetPrivateProfileStringW(L"stats", key, L"", b, 64, path.c_str());
+    const wchar_t* p = b; while (*p == L' ') ++p;
+    if (*p < L'0' || *p > L'9') return 0;
+    errno = 0; const unsigned long long v = wcstoull(p, nullptr, 10);
+    return errno == ERANGE ? UINT64_MAX : (uint64_t)v;
+}
+void stats_load()
+{
+    std::lock_guard<std::mutex> lock(g_stats_mx);
+    const std::wstring path = stats_path();
+    g_stats = Stats{};
+    g_stats.total = stats_u64(path, L"total_seconds");       g_stats.sessions = stats_u64(path, L"sessions");
+    g_stats.longest = stats_u64(path, L"longest_seconds");   g_stats.last = stats_u64(path, L"last_seconds");
+    g_stats.last_played = stats_u64(path, L"last_played");   g_stats.resets = stats_u64(path, L"resets");
+    for (int i = 0; i < 3; i++) g_stats.region[i] = stats_u64(path, (L"total_seconds_" + std::wstring(k_versions[i].code)).c_str());
+}
+void stats_save_locked()
+{
+    const std::wstring path = stats_path(), tmp = path + L".tmp";
+    FILE* f = _wfopen(tmp.c_str(), L"wb");
+    if (!f) return;
+    fprintf(f, "[stats]\r\ntotal_seconds=%llu\r\nsessions=%llu\r\nlongest_seconds=%llu\r\nlast_seconds=%llu\r\nlast_played=%llu\r\nresets=%llu\r\n",
+            (unsigned long long)g_stats.total, (unsigned long long)g_stats.sessions, (unsigned long long)g_stats.longest,
+            (unsigned long long)g_stats.last, (unsigned long long)g_stats.last_played, (unsigned long long)g_stats.resets);
+    for (int i = 0; i < 3; i++) fprintf(f, "total_seconds_%ls=%llu\r\n", k_versions[i].code, (unsigned long long)g_stats.region[i]);
+    const bool ok = fflush(f) == 0; fclose(f);
+    if (ok) MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    else DeleteFileW(tmp.c_str());
+}
+/* Adds the time since the last checkpoint (whole seconds) to the totals and writes the file. */
+void stats_checkpoint_locked(bool stop)
+{
+    if (!g_sc.active) return;
+    const uint64_t now = unbiased_ms();
+    g_sc.carry += now - g_sc.last_ms; g_sc.last_ms = now;
+    const uint64_t secs = g_sc.carry / 1000; g_sc.carry %= 1000;
+    g_stats.total = sat_add(g_stats.total, secs);
+    if (g_sc.region >= 0) g_stats.region[g_sc.region] = sat_add(g_stats.region[g_sc.region], secs);
+    g_sc.session = sat_add(g_sc.session, secs);
+    g_stats.last = g_sc.session; g_stats.longest = std::max(g_stats.longest, g_sc.session);
+    g_stats.last_played = unix_now();
+    stats_save_locked();
+    if (stop) g_sc.active = false;
+}
+void stats_stop() { std::lock_guard<std::mutex> lock(g_stats_mx); stats_checkpoint_locked(true); }
+void stats_start()   /* the game starts: one session */
+{
+    std::lock_guard<std::mutex> lock(g_stats_mx);
+    if (g_sc.active) return;
+    g_sc = StatsClock{}; g_sc.active = true; g_sc.last_ms = unbiased_ms(); g_sc.region = region_index(GAME_CODE);
+    g_stats.sessions = sat_add(g_stats.sessions, 1); g_stats.last = 0; g_stats.last_played = unix_now();
+    stats_save_locked();
+    static bool registered = false;
+    if (!registered) { registered = true; std::atexit([] { stats_stop(); }); }
+}
+void stats_tick()   /* the 30 ms timer, while the game runs */
+{
+    std::lock_guard<std::mutex> lock(g_stats_mx);
+    if (g_sc.active && unbiased_ms() - g_sc.last_ms >= 60000) stats_checkpoint_locked(false);
+}
+/* What the page shows: the file's totals plus the running session's time since its last checkpoint. */
+Stats stats_snapshot()
+{
+    std::lock_guard<std::mutex> lock(g_stats_mx);
+    Stats s = g_stats;
+    if (g_sc.active) {
+        const uint64_t extra = (g_sc.carry + (unbiased_ms() - g_sc.last_ms)) / 1000;
+        s.total = sat_add(s.total, extra);
+        if (g_sc.region >= 0) s.region[g_sc.region] = sat_add(s.region[g_sc.region], extra);
+        s.last = sat_add(g_sc.session, extra); s.longest = std::max(s.longest, s.last);
     }
-    g_page_end=std::max(g_page_end,ay+149);
-    text(gr,std::wstring(get(g_lang,MusicHelp))+L" "+get(g_lang,VoicesHelp),x,ay+119,fsm,C_DIM,StringAlignmentNear,w,30);
+    return s;
+}
 
-
+/* 1234567 -> "1,234,567" with the language's grouping mark (a space where the locale uses a no-break one). */
+std::wstring group_digits(uint64_t v)
+{
+    const std::wstring d = std::to_wstring(v);
+    if (d.size() <= 3) return d;
+    wchar_t mark[8] = {};
+    if (!GetLocaleInfoEx(locale_of(g_lang), LOCALE_STHOUSAND, mark, 8) || !mark[0]) { mark[0] = L','; mark[1] = 0; }
+    if (mark[0] == 0x00A0 || mark[0] == 0x202F || mark[0] == 0x2009) { mark[0] = L' '; mark[1] = 0; }
+    else if (mark[0] > 127) { mark[0] = L','; mark[1] = 0; }
+    std::wstring o;
+    for (size_t i = 0; i < d.size(); i++) { if (i && (d.size() - i) % 3 == 0) o += mark; o += d[i]; }
+    return o;
+}
+/* "2 h 41 m"; under an hour "41 m"; under a minute "0 m". */
+std::wstring fmt_duration(uint64_t secs)
+{
+    const uint64_t h = secs / 3600, m = (secs % 3600) / 60;
+    const std::wstring hu = sx(cv_launcher_stats::UNIT_H), mu = sx(cv_launcher_stats::UNIT_M);
+    if (h) return group_digits(h) + L" " + hu + L" " + std::to_wstring(m) + L" " + mu;
+    if (!m) return std::to_wstring(secs) + L" " + sx(cv_launcher_stats::UNIT_S);   /* under a minute: show the seconds, not "0 min" */
+    return std::to_wstring(m) + L" " + mu;
+}
+uint64_t stats_region_seconds(int region) { const Stats s = stats_snapshot(); return region >= 0 && region < 3 ? s.region[region] : 0; }
+std::wstring fmt_date(uint64_t unix_time)
+{
+    if (!unix_time || unix_time > 200000000000ULL) return L"-";
+    ULARGE_INTEGER u; u.QuadPart = unix_time * 10000000ULL + 116444736000000000ULL;
+    FILETIME ft; ft.dwLowDateTime = u.LowPart; ft.dwHighDateTime = u.HighPart;
+    SYSTEMTIME utc, loc;
+    if (!FileTimeToSystemTime(&ft, &utc) || !SystemTimeToTzSpecificLocalTime(nullptr, &utc, &loc)) return L"-";
+    wchar_t b[64];
+    if (g_lang != LANG_AR && GetDateFormatEx(locale_of(g_lang), DATE_SHORTDATE, &loc, nullptr, b, 64, nullptr) > 0) return b;
+    swprintf(b, 64, L"%04d-%02d-%02d", loc.wYear, loc.wMonth, loc.wDay);
+    return b;
+}
+/* A slim row of tiles (Games page) and the line under it; returns the height used. */
+float draw_stats(Graphics& gr, float x, float y, float w, const Font& fsm)
+{
+    namespace cs = cv_launcher_stats;
+    const Stats s = stats_snapshot();
+    const float gap = 10, tw = (w - 4 * gap) / 5, th = 46;
+    const cs::Id ids[5] = { cs::TOTAL, cs::SESSIONS, cs::LONGEST, cs::LAST, cs::RESETS };
+    const std::wstring values[5] = { fmt_duration(s.total), group_digits(s.sessions), fmt_duration(s.longest), fmt_duration(s.last), group_digits(s.resets) };
+    const FontFamily& fam = family_of(*g_uf.panel_hd);
+    const int style = g_uf.panel_hd->GetStyle();
+    const FontFamily& lfam = family_of(*g_uf.tile);
+    Font lab(&lfam, 11, FontStyleRegular, UnitPixel);
+    StringFormat tf(StringFormat::GenericTypographic()); tf.SetFormatFlags(StringFormatFlagsNoWrap | StringFormatFlagsMeasureTrailingSpaces);
+    for (int i = 0; i < 5; i++) {
+        const float tx = x + i * (tw + gap);
+        panel(gr, RectF(tx, y, tw, th), false, false, C_RED, 230, false);
+        { SolidBrush top(C_RED); gr.FillRectangle(&top, floorf(tx + .5f), floorf(y + .5f), floorf(tw + .5f), 2.f); }
+        float px = 18;   /* the largest size that fits the tile: a huge total shrinks instead of being cut */
+        for (; px > 11; px -= 1) {
+            Font f(&fam, px, style, UnitPixel); RectF m;
+            gr.MeasureString(values[i].c_str(), -1, &f, PointF(0, 0), &tf, &m);
+            if (m.Width <= tw - 24) break;
+        }
+        Font vf(&fam, px, style, UnitPixel);
+        text(gr, values[i], tx + 12, y + 5, vf, C_TEXT, StringAlignmentNear, tw - 24, 24);
+        draw_label(gr, sx(ids[i]), tx + 12, y + 28, tw - 24, 14, lab, lab, C_LABEL, StringAlignmentNear, 1.2f);
+    }
+    std::wstring line;
+    if (!s.sessions) line = sx(cs::NONE_YET);
+    else {
+        line = std::wstring(sx(cs::LAST_PLAYED)) + L":  " + fmt_date(s.last_played);   /* each version's time is on its card */
+    }
+    line += L"      ·      " + std::wstring(sx(cs::RESETS_HINT));   /* what "resets" counts: the port's return to the title screen only */
+    if (g_lang == LANG_AR) line = L"‫" + line + L"‬";
+    text(gr, line, x, y + th + 5, fsm, C_DIM, StringAlignmentNear, w, 18);
+    return th + 5 + 18;
 }
 
 void draw_saves(Graphics& gr, const Font& head, const Font& body, const Font& fsm)
@@ -1826,9 +2327,8 @@ void draw_saves(Graphics& gr, const Font& head, const Font& body, const Font& fs
     section(gr,lx(design::SHOT_TITLE),x,y,w,head);
     y+=44;
     text(gr,lx(design::SHOT_DESC),x,y,fsm,C_DIM,StringAlignmentNear,w,20);
-    text(gr,shortcut_text(L"F10",L"R1+R2+L1+L2+R3",L"RB+RT+LB+LT+RS",L"R+ZR+L+ZL+RS"),
-         x,y+24,body,C_TEXT,StringAlignmentNear,w,24);
-    button(gr,RectF(x,y+60,330,32),T(S_SHOT_OPEN),ID_SHOT_OPEN,body);
+    const float sh=shortcut_block(gr,x,y+26,w,L"",L"",L"F10",L"R1+R2+L1+L2+R3",L"RB+RT+LB+LT+RS",L"R+ZR+L+ZL+RS",body,fsm);
+    button(gr,RectF(x,y+24+sh+8,330,32),T(S_SHOT_OPEN),ID_SHOT_OPEN,body);
 }
 
 bool file_patch_on(const FilePatch& p)
@@ -1844,9 +2344,7 @@ void patch_card(Graphics& gr, float x, float y, float w, float h, bool on, bool 
 {
     const bool hot = usable && g.hover == id;
     RectF card(x, y, w, h);
-    GraphicsPath* cp = round_rect(card, 6);
-    SolidBrush cb(hot ? C_HOVER : C_PANEL); gr.FillPath(&cb, cp);
-    Pen cbd(on ? C_RED : C_FIELD_BD, 1); gr.DrawPath(&cbd, cp); delete cp;
+    panel(gr, card, on, hot);
     RectF sw(x + w - 56, y + (h - 22) / 2, 40, 22);
     GraphicsPath* sp = round_rect(sw, 11);
     SolidBrush sb(on ? C_RED : usable ? Color(255, 60, 52, 52) : Color(255, 40, 36, 36)); gr.FillPath(&sb, sp); delete sp;
@@ -1876,18 +2374,19 @@ void draw_enhancement(Graphics& gr,float x,float& y,float w,int option,const Fon
     y+=62;
 }
 /* Door skip 4-mode mutually-exclusive selector (Off / Classic / Fast / Supreme)
- * paired with the independent elevator/submarine skip toggle in the same card. */
+ * paired with the independent elevator/submarine skip and RE3 hold-to-open
+ * toggles in the same Transitions & Doors card. */
 void door_skip_card(Graphics& gr, float x, float y, float w, const Font& body, const Font& fsm)
 {
-    const float h = 152.0f;
+    const float h = 206.0f;
     const int mode = std::clamp(g.s.door_skip_mode, 0, 3);
     const bool skip_on = g.s.enhancements[E_SKIP_TRANSITIONS] != 0;
-    const bool skip_usable = !g.running;
+    const bool hold_on = g.s.enhancements[E_HOLD_DOOR] != 0;
+    const bool usable = !g.running;
     const int skip_id = ID_ENHANCEMENT + E_SKIP_TRANSITIONS;
+    const int hold_id = ID_ENHANCEMENT + E_HOLD_DOOR;
     RectF card(x, y, w, h);
-    GraphicsPath* cp = round_rect(card, 6);
-    SolidBrush cb(C_PANEL); gr.FillPath(&cb, cp);
-    Pen cbd((mode > 0 || skip_on) ? C_RED : C_FIELD_BD, 1); gr.DrawPath(&cbd, cp); delete cp;
+    panel(gr, card, mode > 0 || skip_on || hold_on);
 
     const Color foot_c(255, 120, 110, 104);
     text(gr, T(S_PATCH_DOOR_T), x + 14, y + 6, body, C_TEXT, StringAlignmentNear, w - 260, 22);
@@ -1898,21 +2397,16 @@ void door_skip_card(Graphics& gr, float x, float y, float w, const Font& body, c
         RectF r(x + 14.0f + m * (bw + gap), y + 32.0f, bw, 30.0f);
         const bool sel = (mode == m);
         const bool hot = (g.hover == ID_DOOR_MODE + m);
-        GraphicsPath* bp = round_rect(r, 4);
-        SolidBrush bb(sel ? (hot ? C_RED_HI : C_RED) : (hot ? C_HOVER : C_FIELD));
-        gr.FillPath(&bb, bp);
-        Pen bpen(sel ? C_RED_HI : C_FIELD_BD, 1);
-        gr.DrawPath(&bpen, bp);
-        delete bp;
+        {
+            SolidBrush bb(sel ? (hot ? Color(255, 236, 34, 68) : C_RED) : (hot ? Color(38, 214, 8, 46) : Color(8, 255, 255, 255)));
+            gr.FillRectangle(&bb, r);
+            if (!sel) { Pen bpen(hot ? C_RED : C_FIELD_BD, 1); gr.DrawRectangle(&bpen, r.X + .5f, r.Y + .5f, r.Width - 1, r.Height - 1); }
+        }
         text(gr, cv_door_skip_text::label(g_lang, m), r.X, r.Y, body,
-             (sel || hot) ? C_TEXT : C_DIM, StringAlignmentCenter, r.Width, r.Height);
+             sel ? C_PLAY_INK : hot ? C_TEXT : C_DIM, StringAlignmentCenter, r.Width, r.Height);
         hit(r.X, r.Y, r.Width, r.Height, ID_DOOR_MODE + m);
     }
 
-    /* Credits, always shown at the bottom right, by the modes' own names:
-     * Classic is Kapdap's RPCS3 patch; Fast and Supreme are Kastiel's
-     * (cv_fast_door.cpp). Built from the button labels, so every language
-     * reads it with no extra text to translate. */
     const std::wstring credit = std::wstring(cv_door_skip_text::label(g_lang, 1)) + L": Kapdap (RPCS3)  ·  " +
         cv_door_skip_text::label(g_lang, 2) + L" / " + cv_door_skip_text::label(g_lang, 3) + L": Kastiel";
     RectF credit_box;
@@ -1922,50 +2416,77 @@ void door_skip_card(Graphics& gr, float x, float y, float w, const Font& body, c
     text(gr, cv_door_skip_text::desc(g_lang, mode), x + 14, y + 68, fsm, C_DIM,
          StringAlignmentNear, w - 28 - credit_w - 12, 20);
 
-    /* Independent elevator & submarine animation skip toggle inside the same card */
-    const float ty = y + 96.0f, th = 50.0f;
-    const bool skip_hot = skip_usable && g.hover == skip_id;
-    if (skip_hot) {
-        RectF hr(x + 4.0f, ty, w - 8.0f, th);
-        GraphicsPath* hp = round_rect(hr, 4);
-        SolidBrush hb(C_HOVER); gr.FillPath(&hb, hp); delete hp;
-    }
-    RectF sw(x + w - 56, ty + (th - 22) / 2, 40, 22);
-    GraphicsPath* sp = round_rect(sw, 11);
-    SolidBrush sb(skip_on ? C_RED : skip_usable ? Color(255, 60, 52, 52) : Color(255, 40, 36, 36)); gr.FillPath(&sb, sp); delete sp;
-    SolidBrush knob(skip_usable ? C_TEXT : Color(255, 90, 84, 84));
-    gr.FillEllipse(&knob, skip_on ? sw.X + sw.Width - 19 : sw.X + 3, sw.Y + 3, 16.0f, 16.0f);
-    text(gr, enhancement_text(g_lang, E_SKIP_TRANSITIONS, false), x + 14, ty + 5, body,
-         skip_usable ? C_TEXT : C_DIM, StringAlignmentNear, w - 90, 22);
-    text(gr, enhancement_text(g_lang, E_SKIP_TRANSITIONS, true), x + 14, ty + 26, fsm, C_DIM,
-         StringAlignmentNear, w - 90, 20);
-    if (skip_usable) hit(x + 4.0f, ty, w - 8.0f, th, skip_id);
+    auto inner_toggle = [&](float ty, int opt_id, bool on, int enh, bool show_credit) {
+        const float th = 50.0f;
+        const bool hot = usable && g.hover == opt_id;
+        if (hot) {
+            RectF hr(x + 4.0f, ty, w - 8.0f, th);
+            SolidBrush hb(C_HOVER); gr.FillRectangle(&hb, hr);
+        }
+        RectF sw(x + w - 56, ty + (th - 22) / 2, 40, 22);
+        GraphicsPath* sp = round_rect(sw, 11);
+        SolidBrush sb(on ? C_RED : usable ? Color(255, 60, 52, 52) : Color(255, 40, 36, 36)); gr.FillPath(&sb, sp); delete sp;
+        SolidBrush knob(usable ? C_TEXT : Color(255, 90, 84, 84));
+        gr.FillEllipse(&knob, on ? sw.X + sw.Width - 19 : sw.X + 3, sw.Y + 3, 16.0f, 16.0f);
+        if (show_credit) {
+            text(gr, T(S_PATCH_LOGO_C), x + w - 220, ty + 6, fsm, foot_c, StringAlignmentFar, 154, 18);
+        }
+        text(gr, enhancement_text(g_lang, enh, false), x + 14, ty + 5, body,
+             usable ? C_TEXT : C_DIM, StringAlignmentNear, w - (show_credit ? 240 : 90), 22);
+        text(gr, enhancement_text(g_lang, enh, true), x + 14, ty + 26, fsm, C_DIM,
+             StringAlignmentNear, w - 90, 20);
+        if (usable) hit(x + 4.0f, ty, w - 8.0f, th, opt_id);
+    };
+
+    Pen sep(Color(255, 56, 46, 38), 1);
+    gr.DrawLine(&sep, x + 14.0f, y + 94.0f, x + w - 14.0f, y + 94.0f);
+    inner_toggle(y + 96.0f, skip_id, skip_on, E_SKIP_TRANSITIONS, false);
+    gr.DrawLine(&sep, x + 14.0f, y + 148.0f, x + w - 14.0f, y + 148.0f);
+    inner_toggle(y + 150.0f, hold_id, hold_on, E_HOLD_DOOR, true);
 }
 
 void draw_patches(Graphics& gr, const Font& head, const Font& body, const Font& fsm)
 {
-    float x = SIDE + 32.0f, y = 34;
+    float x = SIDE + 32.0f, y = 26;
     const float w = W - SIDE - 64.0f;
     section(gr, T(S_PATCHES_TITLE), x, y, w, head);
     text(gr, T(S_PATCHES_HINT),
          x, y + 32, fsm, C_DIM, StringAlignmentNear, w, 20);
-    y += 74;
-    /* the port's own patches: door skip uses a mutually-exclusive 4-mode card */
-    for (int i = 0; i < NPATCHES; i++) {
+    y += 62;
+
+    auto patch_cat = [&](int cat) {
+        const wchar_t* label = patch_category_text(g_lang, cat);
+        const Color gold(255, 196, 168, 118);
+        const Color line_c(255, 68, 54, 42);
+        RectF tb;
+        gr.MeasureString(label, -1, &fsm, PointF(0, 0), &tb);
+        text(gr, label, x, y, fsm, gold, StringAlignmentNear, w, 18);
+        Pen lp(line_c, 1);
+        const float lx = x + tb.Width + 10.0f;
+        if (lx < x + w - 8.0f) gr.DrawLine(&lp, lx, y + 9.0f, x + w, y + 9.0f);
+        y += 22.0f;
+    };
+
+    /* 1. Transitions & Doors */
+    patch_cat(0);
+    door_skip_card(gr, x, y, w, body, fsm);
+    y += 216;
+
+    /* 2. Inventory */
+    patch_cat(1);
+    patch_card(gr, x, y, w, 56, g.s.enhancements[E_FAST_INVENTORY], !g.running, ID_ENHANCEMENT + E_FAST_INVENTORY,
+               enhancement_text(g_lang, E_FAST_INVENTORY, false), enhancement_text(g_lang, E_FAST_INVENTORY, true),
+               T(S_PATCH_LOGO_C), false, body, fsm);
+    y += 62;
+    patch_card(gr, x, y, w, 56, g.s.enhancements[E_INVENTORY_EDGES], !g.running, ID_ENHANCEMENT + E_INVENTORY_EDGES,
+               enhancement_text(g_lang, E_INVENTORY_EDGES, false), enhancement_text(g_lang, E_INVENTORY_EDGES, true),
+               T(S_PATCH_LOGO_C), false, body, fsm);
+    y += 68;
+
+    /* 3. Startup */
+    patch_cat(2);
+    for (int i = 1; i < NPATCHES; i++) {
         if (is_cheat(i)) continue;   /* on the Cheats page */
-        if (i == 0) {
-            door_skip_card(gr, x, y, w, body, fsm);
-            y += 158;
-            patch_card(gr, x, y, w, 56, g.s.enhancements[E_FAST_INVENTORY], !g.running, ID_ENHANCEMENT + E_FAST_INVENTORY,
-                       enhancement_text(g_lang, E_FAST_INVENTORY, false), enhancement_text(g_lang, E_FAST_INVENTORY, true),
-                       T(S_PATCH_LOGO_C), false, body, fsm);
-            y += 62;
-            patch_card(gr, x, y, w, 56, g.s.enhancements[E_HOLD_DOOR], !g.running, ID_ENHANCEMENT + E_HOLD_DOOR,
-                       enhancement_text(g_lang, E_HOLD_DOOR, false), enhancement_text(g_lang, E_HOLD_DOOR, true),
-                       T(S_PATCH_LOGO_C), false, body, fsm);
-            y += 62;
-            continue;
-        }
         patch_card(gr, x, y, w, 50, g.s.patch[i], true, ID_PATCH + i, T(k_patches[i].title), T(k_patches[i].desc),
                    T(k_patches[i].credit), false, body, fsm);
         y += 56;
@@ -1973,9 +2494,8 @@ void draw_patches(Graphics& gr, const Font& head, const Font& body, const Font& 
     patch_card(gr, x, y, w, 56, g.s.enhancements[E_NOTICES], !g.running, ID_ENHANCEMENT + E_NOTICES,
                enhancement_text(g_lang, E_NOTICES, false), enhancement_text(g_lang, E_NOTICES, true),
                T(S_PATCH_LOGO_C), false, body, fsm);
-    y += 62;
+    y += 66;
     /* patches from files: made by the player or shared by others */
-    y += 10;
     section(gr, T(S_PATCH_CUSTOM_T), x, y, w, head);
     { StringFormat sf; sf.SetLineAlignment(StringAlignmentNear);   /* two lines, wrapped */
       if (g_lang == LANG_AR) sf.SetFormatFlags(StringFormatFlagsDirectionRightToLeft);
@@ -1995,30 +2515,23 @@ void draw_patches(Graphics& gr, const Font& head, const Font& body, const Font& 
     text(gr, T(S_PATCH_CLEAR_PATH_HINT), x + 419, y + 62, fsm, C_DIM,
          StringAlignmentNear, w - 419, 36);
     y += 108;
-    /* its patches, in a list that scrolls with the wheel */
-    const float top = y, bottom = H - 96.0f, ch = 76, gap = 8;
-    g.patch_scroll_max = std::max(0.0f, g.fpatches.size() * (ch + gap) - (bottom - top));
-    g.patch_scroll = std::min(std::max(g.patch_scroll, 0.0f), g.patch_scroll_max);
-    gr.SetClip(RectF(x - 2, top, w + 4, bottom - top));
+    g_page_end = std::max(g_page_end, y + 20.0f);
+    /* Custom .yml patches flow directly inside the page's vertical scroll */
+    g.patch_scroll_max = 0.0f;
+    g.patch_scroll = 0.0f;
+    const float ch = 76, gap = 8;
     for (size_t i = 0; i < g.fpatches.size(); i++) {
         const FilePatch& p = g.fpatches[i];
-        const float cy = top + i * (ch + gap) - g.patch_scroll;
-        if (cy + ch < top || cy > bottom) continue;
         std::wstring foot;
         wchar_t b[400];
         if (p.status == FilePatch::CODE) foot = T(S_PATCH_CODE);
         else if (p.status == FilePatch::TYPE) { swprintf(b, 400, T(S_PATCH_TYPE_FMT), p.bad_type.c_str()); foot = b; }
         else { swprintf(b, 400, T(S_PATCH_FROM_FMT), p.author.empty() ? L"?" : p.author.c_str(), p.file.c_str()); foot = b; }
-        const bool usable = p.status == FilePatch::OK && cy >= top && cy + ch <= bottom;
-        patch_card(gr, x, cy, w, ch, file_patch_on(p), usable, ID_FPATCH + (int)i, p.title, p.notes, foot,
+        patch_card(gr, x, y, w, ch, file_patch_on(p), p.status == FilePatch::OK, ID_FPATCH + (int)i, p.title, p.notes, foot,
                    p.status != FilePatch::OK, body, fsm);
+        y += ch + gap;
     }
-    gr.ResetClip();
-    if (g.patch_scroll_max > 0) {   /* where the list is */
-        const float track = bottom - top, bar = std::max(30.0f, track * track / (track + g.patch_scroll_max));
-        SolidBrush sb(Color(255, 70, 62, 62));
-        gr.FillRectangle(&sb, x + w + 8, top + (track - bar) * g.patch_scroll / g.patch_scroll_max, 4.0f, bar);
-    }
+    g_page_end = std::max(g_page_end, y + 20.0f);
 }
 
 void draw_radio(Graphics& gr, float x, float y, const std::wstring& t, bool on, int id, const Font& f)
@@ -2136,30 +2649,55 @@ void draw_controller(Graphics& gr, int kind, RectF r)
 
 /* Controller status: a card with the connected controller, a coloured dot
  * and the model; a struck-through generic pad when there is none. */
+/* No controller: a gamepad outline (body with two grips, d-pad, four buttons, two sticks, centre buttons) in a
+ * 100 x 68 design box, with a small red "disconnected" badge on the right grip. */
+void draw_pad_none(Graphics& gr, RectF r)
+{
+    GraphicsState st = gr.Save();
+    gr.TranslateTransform(r.X, r.Y); gr.ScaleTransform(r.Width / 100.f, r.Height / 68.f * 1.f);
+    const float lw = 1.6f / (r.Width / 100.f);   /* 1.6 px strokes */
+    Pen pen(C_DIM, lw); pen.SetLineJoin(LineJoinRound); pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);
+    GraphicsPath body;
+    body.AddLine(28.f, 8.f, 72.f, 8.f);
+    body.AddBezier(72.f, 8.f, 84.f, 8.f, 92.f, 16.f, 95.f, 30.f);
+    body.AddBezier(95.f, 30.f, 98.f, 44.f, 98.f, 56.f, 90.f, 60.f);
+    body.AddBezier(90.f, 60.f, 82.f, 64.f, 76.f, 56.f, 72.f, 48.f);
+    body.AddBezier(72.f, 48.f, 68.f, 46.f, 64.f, 44.f, 60.f, 44.f);
+    body.AddLine(60.f, 44.f, 40.f, 44.f);
+    body.AddBezier(40.f, 44.f, 36.f, 44.f, 32.f, 46.f, 28.f, 48.f);
+    body.AddBezier(28.f, 48.f, 24.f, 56.f, 18.f, 64.f, 10.f, 60.f);
+    body.AddBezier(10.f, 60.f, 2.f, 56.f, 2.f, 44.f, 5.f, 30.f);
+    body.AddBezier(5.f, 30.f, 8.f, 16.f, 16.f, 8.f, 28.f, 8.f);
+    body.CloseFigure();
+    gr.DrawPath(&pen, &body);
+    {   /* d-pad: a plus */
+        const float cx = 24, cy = 24, a = 2.9f, l = 7.f;
+        PointF p[12] = { PointF(cx - a, cy - l), PointF(cx + a, cy - l), PointF(cx + a, cy - a), PointF(cx + l, cy - a), PointF(cx + l, cy + a), PointF(cx + a, cy + a),
+                         PointF(cx + a, cy + l), PointF(cx - a, cy + l), PointF(cx - a, cy + a), PointF(cx - l, cy + a), PointF(cx - l, cy - a), PointF(cx - a, cy - a) };
+        gr.DrawPolygon(&pen, p, 12);
+    }
+    const float bx = 76, by = 24, d = 6.5f, br = 2.9f;   /* four face buttons */
+    for (const PointF& c : { PointF(bx, by - d), PointF(bx, by + d), PointF(bx - d, by), PointF(bx + d, by) }) gr.DrawEllipse(&pen, c.X - br, c.Y - br, 2 * br, 2 * br);
+    gr.DrawEllipse(&pen, 40.f - 5.5f, 35.f - 5.5f, 11.f, 11.f);   /* sticks */
+    gr.DrawEllipse(&pen, 60.f - 5.5f, 35.f - 5.5f, 11.f, 11.f);
+    { SolidBrush dot(C_DIM); gr.FillEllipse(&dot, 44.f, 20.f, 3.6f, 3.6f); gr.FillEllipse(&dot, 52.4f, 20.f, 3.6f, 3.6f); }   /* centre buttons */
+    {   /* the red badge, with a dark ring to lift it off the outline */
+        const float cx = 86, cy = 56;
+        SolidBrush ring(Color(255, 40, 30, 32)); gr.FillEllipse(&ring, cx - 13, cy - 13, 26.f, 26.f);
+        SolidBrush red(C_RED); gr.FillEllipse(&red, cx - 10, cy - 10, 20.f, 20.f);
+        Pen x(C_TEXT, lw * 1.2f); x.SetStartCap(LineCapRound); x.SetEndCap(LineCapRound);
+        gr.DrawLine(&x, cx - 4.f, cy - 4.f, cx + 4.f, cy + 4.f); gr.DrawLine(&x, cx - 4.f, cy + 4.f, cx + 4.f, cy - 4.f);
+    }
+    gr.Restore(st);
+}
 void draw_pad_card(Graphics& gr, float x, float y, float w, float h, const Font& body, const Font& fsm)
 {
     const bool on = !g.pad_status.empty();
     const Color accent = on ? Color(255, 110, 200, 100) : Color(255, 200, 70, 70);
-    GraphicsPath* card = round_rect(RectF(x, y, w, h), 6);
-    SolidBrush bg(on ? Color(255, 24, 34, 24) : Color(255, 36, 22, 22)); gr.FillPath(&bg, card);
-    Pen bd(on ? Color(255, 60, 110, 56) : Color(255, 110, 40, 40), 1); gr.DrawPath(&bd, card); delete card;
+    panel(gr, RectF(x, y, w, h), true, false, accent);
+    { SolidBrush tint(Color(on ? 26 : 34, accent.GetR(), accent.GetG(), accent.GetB())); gr.FillRectangle(&tint, RectF(x, y, w, h)); }
     if (on) draw_controller(gr, g.pad_kind, RectF(x + 10, y + (h - 40) / 2, 59, 40));
-    /* no controller: a generic gamepad, struck through */
-    const float gx = x + 22, gy = y + h / 2 - 11;
-    if (!on) {
-    SolidBrush pad(on ? accent : Color(255, 110, 100, 98));
-    GraphicsPath gp;
-    gp.AddEllipse(gx, gy + 4, 14.0f, 18.0f);
-    gp.AddEllipse(gx + 22, gy + 4, 14.0f, 18.0f);
-    gp.AddRectangle(RectF(gx + 6, gy + 2, 24, 12));
-    gp.SetFillMode(FillModeWinding);
-    gr.FillPath(&pad, &gp);
-    SolidBrush hole(on ? Color(255, 24, 34, 24) : Color(255, 36, 22, 22));
-    gr.FillEllipse(&hole, gx + 8, gy + 6, 5.0f, 5.0f);
-    gr.FillEllipse(&hole, gx + 23, gy + 6, 5.0f, 5.0f);
-        Pen slash(Color(255, 200, 70, 70), 2.2f); slash.SetStartCap(LineCapRound); slash.SetEndCap(LineCapRound);
-        gr.DrawLine(&slash, gx + 2, gy + 22, gx + 34, gy);
-    }
+    if (!on) draw_pad_none(gr, RectF(x + 12, y + (h - 38) / 2, 56, 38));
     /* model + hint */
     const std::wstring model = g.pad_kind == PAD_KIND_XINPUT ? std::wstring(T(S_PAD_XBOX)) : g.pad_status;
     std::wstring title = T(S_PAD_NONE);
@@ -2168,9 +2706,18 @@ void draw_pad_card(Graphics& gr, float x, float y, float w, float h, const Font&
     /* The card's colour and this dot carry the state, so the text gets the
      * whole width (the old CONECTADO pill left it ~100 px and cut it off). */
     SolidBrush dot(accent); gr.FillEllipse(&dot, x + 82, y + h / 2 - 15, 8.0f, 8.0f);
-    text(gr, title, x + 96, y + h / 2 - 22, body, on ? C_TEXT : C_RED_HI, StringAlignmentNear, w - 104, 22);
-    text(gr, T(on ? S_PAD_KB_TOO : S_PAD_PLUG),
-         x + 82, y + h / 2, fsm, C_DIM, StringAlignmentNear, w - 90, 20);
+    /* Long translations (or a long model name) shrink to fit instead of
+     * being cut with "...", down to 65% of the size. */
+    auto fit = [&](const std::wstring& t, const Font& f, float avail) -> std::unique_ptr<Font> {
+        RectF m; gr.MeasureString(t.c_str(), -1, &f, PointF(0, 0), &m);
+        if (m.Width <= avail) return nullptr;
+        const float sz = std::max(f.GetSize() * 0.65f, f.GetSize() * avail / m.Width);
+        return std::make_unique<Font>(&family_of(f), sz, f.GetStyle(), f.GetUnit());
+    };
+    const std::wstring hint = T(on ? S_PAD_KB_TOO : S_PAD_PLUG);
+    auto tf = fit(title, body, w - 108), hf = fit(hint, fsm, w - 94);
+    text(gr, title, x + 96, y + h / 2 - 22, tf ? *tf : body, on ? C_TEXT : C_RED_HI, StringAlignmentNear, w - 104, 22);
+    text(gr, hint, x + 82, y + h / 2, hf ? *hf : fsm, C_DIM, StringAlignmentNear, w - 90, 20);
 }
 
 /* The icon set in use: the chosen one, or the connected controller's. */
@@ -2198,7 +2745,20 @@ int shown_button(int pb) { return icon_layout() == 1 ? xbox_button(pb) : pb; }
 
 RectF srt_slider_rect(int id);
 void srt_slider(Graphics& gr, int id, RectF r, int value, int minimum, int maximum, const Font& body, bool enabled = true);
-float g_rumble_y = 0;   /* the vibration slider's top on the Controles page, in page coordinates */
+RectF g_rumble_rect;   /* the upright vibration slider on the Controles page (page coordinates) */
+void rumble_vslider(Graphics& gr, RectF r, int value)
+{
+    const float cx = r.X + r.Width / 2, top = r.Y + 10, bot = r.Y + r.Height - 10;
+    const float thumb = bot - (bot - top) * cv_launcher_controls::slider_fraction(value, 0, 200);
+    Pen track(C_FIELD_BD, 5); track.SetStartCap(LineCapRound); track.SetEndCap(LineCapRound);
+    gr.DrawLine(&track, cx, top, cx, bot);
+    Pen progress(C_RED, 5); progress.SetStartCap(LineCapRound); progress.SetEndCap(LineCapRound);
+    if (thumb < bot) gr.DrawLine(&progress, cx, bot, cx, thumb);
+    { Pen mark(Color(90, 225, 214, 200), 1); const float mid = bot - (bot - top) * .5f; gr.DrawLine(&mark, cx + 12, mid, cx + 18, mid); gr.DrawLine(&mark, cx - 18, mid, cx - 12, mid); }   /* 100% */
+    if (g.srt_drag == ID_RUMBLE || g.hover == ID_RUMBLE) { SolidBrush glow(Color(45, 230, 50, 50)); gr.FillEllipse(&glow, cx - 11, thumb - 11, 22.f, 22.f); }
+    SolidBrush fill(C_TEXT); Pen border(C_RED, 2);
+    gr.FillEllipse(&fill, cx - 7, thumb - 7, 14.f, 14.f); gr.DrawEllipse(&border, cx - 7, thumb - 7, 14.f, 14.f);
+}
 
 void draw_controles(Graphics& gr, const Font& head, const Font& body, const Font& fsm, const Font& col)
 {
@@ -2232,28 +2792,39 @@ void draw_controles(Graphics& gr, const Font& head, const Font& body, const Font
     /* Keyboard: PAD_KEY_SLOTS keys per action; controller: PAD_BTN_SLOTS
      * buttons. Each box has a cross to empty it; the first is what the
      * game's icons show. */
-    const float c1 = x, c2 = x + 176, c3 = x + 552, rowh = 28;
-    const float kw = 118, kgap = 5, bw = 134, bgap = 6;
+    const float c1 = x, c2 = x + 168, c3 = x + 578, rowh = 28;
+    const float kw = 130, kgap = 5, bw = 144, bgap = 6;
     const float kcol = PAD_KEY_SLOTS * kw + (PAD_KEY_SLOTS - 1) * kgap, bcol = PAD_BTN_SLOTS * bw + (PAD_BTN_SLOTS - 1) * bgap;
     /* The column whose icons the game shows is marked (red, underlined);
      * the other is dimmed. Automatic marks both. */
     const bool kb_on = g.s.layout == 2 || g.s.layout == 3, pad_on = g.s.layout != 3;
-    text(gr, T(S_COL_GAME), c1, y, col, C_RED);
-    text(gr, T(S_COL_KB), c2, y, col, kb_on ? C_RED : C_DIM);
-    text(gr, T(S_COL_PAD), c3, y, col, pad_on ? C_RED : C_DIM);
-    { SolidBrush ul(C_RED);
-      if (kb_on)  gr.FillRectangle(&ul, c2, y + 24, kcol, 2.0f);
-      if (pad_on) gr.FillRectangle(&ul, c3, y + 24, bcol, 2.0f); }
+    /* the table sits in a panel; the vibration panel takes the room on its right */
+    const float tpx = x - 10, tpy = y - 8, tpw = (c3 + bcol - x) + 20, tph = 8 + 30 + NROWS * rowh + 8;
+    panel(gr, RectF(tpx, tpy, tpw, tph));
+    /* headers like section(): condensed, spaced, ivory (dim when that column is off); a 30 px red segment, then a hairline */
+    draw_label(gr, T(S_COL_GAME), c1, y, 168, 22, *g_uf.sec, col, C_TEXT, StringAlignmentNear, 3.0f);
+    draw_label(gr, T(S_COL_KB), c2, y, kcol, 22, *g_uf.sec, col, kb_on ? C_TEXT : C_DIM, StringAlignmentNear, 3.0f);
+    draw_label(gr, T(S_COL_PAD), c3, y, bcol, 22, *g_uf.sec, col, pad_on ? C_TEXT : C_DIM, StringAlignmentNear, 3.0f);
+    { SolidBrush hair(C_LINE), red(C_RED);
+      const struct { float x, w; bool on; } cols_[3] = { { c1, 168, true }, { c2, kcol, kb_on }, { c3, bcol, pad_on } };
+      for (const auto& c : cols_) { gr.FillRectangle(&hair, c.x, y + 25, c.w, 1.f); if (c.on) gr.FillRectangle(&red, c.x, y + 24, 30.f, 2.f); } }
     y += 30;
     /* a box: the glyph, the name, and the cross when it holds something */
     auto slot_box = [&](RectF r, int id, int clear_id, bool active, bool empty, auto glyph, const std::wstring& name,
                         const std::wstring& prompt) {
-        field(gr, r, g.hover == id, active);
+        field(gr, r, g.hover == id, active, true);
         if (active) {
             text(gr, prompt, r.X + 6, r.Y, fsm, C_RED_HI, StringAlignmentNear, r.Width - 8, r.Height);
         } else if (!empty) {
-            glyph(r.X + 3, r.Y + 2, 21.0f);
-            text(gr, name, r.X + 27, r.Y, fsm, C_TEXT, StringAlignmentNear, r.Width - 27 - 12, r.Height);
+            glyph(r.X + 3, r.Y + 1, 24.0f);
+            {   /* the name shrinks (to 80%) rather than lose its end */
+                const float avail = r.Width - 30 - 13;
+                RectF m; gr.MeasureString(name.c_str(), -1, &fsm, PointF(0, 0), &m);
+                std::unique_ptr<Font> fit;
+                if (m.Width > avail && m.Width > 0)
+                    fit = std::make_unique<Font>(&family_of(fsm), fsm.GetSize() * std::max(0.8f, avail / m.Width), fsm.GetStyle(), fsm.GetUnit());
+                text(gr, name, r.X + 30, r.Y, fit ? *fit : fsm, C_TEXT, StringAlignmentNear, avail + 2, r.Height);
+            }
             const float cx = r.X + r.Width - 9, cy = r.Y + r.Height / 2;
             Pen xp(g.hover == clear_id ? C_RED_HI : C_DIM, 1.5f);
             gr.DrawLine(&xp, cx - 3.5f, cy - 3.5f, cx + 3.5f, cy + 3.5f);
@@ -2271,30 +2842,36 @@ void draw_controles(Graphics& gr, const Font& head, const Font& body, const Font
         text(gr, action_name(a), c1 + 38, ry, body, C_TEXT, StringAlignmentNear, c2 - c1 - 44, 28);
         for (int k = 0; k < PAD_KEY_SLOTS; k++) {
             const int vk = g.s.key[a][k], n = a * PAD_KEY_SLOTS + k;
-            slot_box(RectF(c2 + k * (kw + kgap), ry + 1, kw, 25), ID_KEY + n, ID_KEY_CLEAR + n,
+            slot_box(RectF(c2 + k * (kw + kgap), ry + 1, kw, 26), ID_KEY + n, ID_KEY_CLEAR + n,
                      g.cap == CAP_KEY && g.cap_action == a && g.cap_slot == k, vk <= 0,
                      [&](float gx, float gy, float sz) { key_glyph(gr, vk, gx, gy, sz); }, key_name(vk), T(S_PRESS_KEY));
         }
         for (int k = 0; k < PAD_BTN_SLOTS; k++) {
             const int pb = g.s.btn[a][k], n = a * PAD_BTN_SLOTS + k;
-            slot_box(RectF(c3 + k * (bw + bgap), ry + 1, bw, 25), ID_BTN + n, ID_BTN_CLEAR + n,
+            slot_box(RectF(c3 + k * (bw + bgap), ry + 1, bw, 26), ID_BTN + n, ID_BTN_CLEAR + n,
                      g.cap == CAP_BTN && g.cap_action == a && g.cap_slot == k, pb < 0,
                      [&](float gx, float gy, float sz) { btn_glyph(gr, icon_layout(), shown_button(pb), gx, gy, sz); },
                      pb_name(icon_layout(), shown_button(pb)), T(S_PRESS_BTN));
         }
+        { SolidBrush sep(Color(22, 225, 214, 200)); gr.FillRectangle(&sep, c1, ry + rowh - 1, c3 + bcol - c1, 1.f); }
     }
-    float by = y + NROWS * rowh + 8;
+    float by = y + NROWS * rowh + 20;
     button(gr, RectF(x, by, 160, 32), T(S_RESTORE), ID_RESTORE, body);
     text(gr, T(S_CONTROLS_FOOT), x + 175, by, fsm, C_DIM, StringAlignmentNear, W - 280.0f - (x + 175), 32);
-    /* Vibration strength: applied at once (PAD_RUMBLE_SCALE); letting go of
-     * the slider gives a short test pulse. */
-    by += 48;
-    text(gr, std::wstring(lx(design::RUMBLE)) + L"  (0–200%)", x, by, body, C_TEXT, StringAlignmentNear, 300, 32);
-    g_rumble_y = by;
-    srt_slider(gr, ID_RUMBLE, srt_slider_rect(ID_RUMBLE), g.s.rumble, 0, 200, body);
-    text(gr, lx(design::RUMBLE_HINT), x, by + 34, fsm, C_DIM, StringAlignmentNear, W - SIDE - 64.0f, 20);
-    text(gr, cv_axis_hints[g_lang], x, by + 64, fsm, C_DIM, StringAlignmentNear, W - SIDE - 64.0f, 52);
-    by += 134;   /* "Improved confirmation" follows 60 FPS on its own (launch env) */
+    /* Vibration strength: applied at once (PAD_RUMBLE_SCALE); letting go of the slider gives a short test
+     * pulse. A compact panel to the right of the table, the slider upright (drag and wheel as before). */
+    {
+        const float px = tpx + tpw + 10, pw = x + (W - SIDE - 64.0f) - px, py = tpy;
+        panel(gr, RectF(px, py, pw, tph));
+        draw_label(gr, sx(cv_launcher_stats::VIBRATION), px + 14, py + 12, pw - 28, 22, *g_uf.sec, col, C_TEXT, StringAlignmentNear, 3.0f);
+        { SolidBrush hair(C_LINE), red(C_RED); gr.FillRectangle(&hair, px + 14, py + 37, pw - 28, 1.f); gr.FillRectangle(&red, px + 14, py + 36, 30.f, 2.f); }
+        g_rumble_rect = RectF(px + pw / 2 - 18, py + 52, 36, 170);
+        rumble_vslider(gr, g_rumble_rect, g.s.rumble);
+        hit(px + 6, py + 46, pw - 12, 182, ID_RUMBLE);
+        text(gr, std::to_wstring(g.s.rumble) + L"%", px + 8, py + 228, body, C_TEXT, StringAlignmentCenter, pw - 16, 26);
+    }
+    text(gr, cv_axis_hints[g_lang], x, by + 46, fsm, C_DIM, StringAlignmentNear, tpw - 20, 52);
+    g_page_end = std::max(g_page_end, by + 100);
 }
 
 /* Resolve the port independently of how a shortcut/editor launched it.
@@ -2326,82 +2903,94 @@ void draw_avancado(Graphics& gr, const Font& head, const Font& body, const Font&
     section(gr, T(S_ADV_LAUNCHER), x, y, w, head);
     text(gr, T(S_ADV_HINT), x, y + 32, fsm, C_DIM, StringAlignmentNear, w, 20);
     y += 60;
-    text(gr, T(S_LANG), x, y, body, C_TEXT, StringAlignmentNear, 240, 30);
-    dropdown(gr, RectF(x + 250, y, 260, 30), lang_choice_name(), ID_DD_LANG, body);
-    text(gr, T(S_LANG_HINT), x, y + 28, fsm, C_DIM, StringAlignmentNear, 240, 20);
-    y += 54;
+    {   /* language */
+        panel(gr, RectF(x, y, w, 76));
+        text(gr, T(S_LANG), x + 14, y + 10, body, C_LABEL, StringAlignmentNear, 226, 32);
+        dropdown(gr, RectF(x + 250, y + 10, 270, 32), lang_choice_name(), ID_DD_LANG, body);
+        text(gr, T(S_LANG_HINT), x + 14, y + 48, fsm, C_DIM, StringAlignmentNear, w - 28, 20);
+        y += 88;
+    }
     /* Updates from the GitHub releases (cv_updater.h) */
-    option_card(gr, x, y, w, 52, g.s.check_updates, ID_UPD_TOGGLE, ux(upd_text::OPTION), ux(upd_text::OPTION_DESC), body, fsm);
-    y += 58;
+    option_card(gr, x, y, w, 56, g.s.check_updates, ID_UPD_TOGGLE, ux(upd_text::OPTION), ux(upd_text::OPTION_DESC), body, fsm);
+    y += 62;
     {
         const bool busy = g_upd.step != UPD_NONE;
-        button(gr, RectF(x, y, 220, 30), ux(upd_text::CHECK_NOW), ID_UPD_CHECK, body, false, !g.running && !busy);
+        panel(gr, RectF(x, y, w, 52));
+        button(gr, RectF(x + 14, y + 10, 230, 32), ux(upd_text::CHECK_NOW), ID_UPD_CHECK, body, false, !g.running && !busy);
         const std::wstring st = g_upd.step == UPD_CHECKING && g_upd.manual ? ux(upd_text::CHECKING) : g_upd.status;
-        text(gr, st, x + 236, y, body, C_DIM, StringAlignmentNear, w - 236, 30);
+        text(gr, st, x + 262, y + 10, body, C_DIM, StringAlignmentNear, w - 276, 32);
     }
-    y += 44;
+    y += 64;
     /* "Playing ..." on Discord (cv_discord.cpp) */
-    option_card(gr, x, y, w, 52, g.s.discord, ID_DISCORD, cv_discord_text::texts[g_lang][cv_discord_text::OPTION],
+    option_card(gr, x, y, w, 56, g.s.discord, ID_DISCORD, cv_discord_text::texts[g_lang][cv_discord_text::OPTION],
                 cv_discord_text::texts[g_lang][cv_discord_text::OPTION_DESC], body, fsm);
-    y += 58;
+    y += 62;
+    /* The background's drifting letters (launcher only) */
+    option_card(gr, x, y, w, 56, g.s.anim_bg, ID_ANIM_BG, sx(cv_launcher_stats::ANIM_BG), sx(cv_launcher_stats::ANIM_BG_DESC), body, fsm);
+    y += 62;
     draw_enhancement(gr,x,y,w,E_HIDE,body,fsm);
     section(gr, T(S_ADV_FILES), x, y, w, head);
-    y += 36;
-    button(gr, RectF(x, y, 280, 30), T(S_CLEAR_CACHE), ID_CACHE_CLEAR, body, false, !g.running);
-    button(gr, RectF(x + 292, y, 150, 30), T(S_OPEN_FOLDER), ID_CACHE_OPEN, body);
-    y += 38;
-    std::wstring st = g.cache_msg;
-    if (g.running) st = T(S_CACHE_RUNNING);
-    else if (st.empty()) st = L"shader_cache"; // stable folder name, no automatic count
-    text(gr, st, x, y, body, g.running ? C_RED_HI : C_TEXT, StringAlignmentNear, w, 24);
-    text(gr, cache_dir().wstring(), x, y + 22, fsm, C_DIM, StringAlignmentNear, w, 20);
-    text(gr, T(S_CACHE_HINT), x, y + 40, fsm, C_DIM, StringAlignmentNear, w, 20);
-    y += 68;
+    y += 40;
+    {   /* the shader cache: two buttons, its state, its folder and what it does */
+        panel(gr, RectF(x, y, w, 124));
+        button(gr, RectF(x + 14, y + 12, 290, 32), T(S_CLEAR_CACHE), ID_CACHE_CLEAR, body, false, !g.running);
+        button(gr, RectF(x + 316, y + 12, 170, 32), T(S_OPEN_FOLDER), ID_CACHE_OPEN, body);
+        std::wstring st = g.cache_msg;
+        if (g.running) st = T(S_CACHE_RUNNING);
+        else if (st.empty()) st = L"shader_cache"; // stable folder name, no automatic count
+        text(gr, st, x + 14, y + 52, body, g.running ? C_RED_HI : C_TEXT, StringAlignmentNear, w - 28, 24);
+        text(gr, cache_dir().wstring(), x + 14, y + 76, fsm, C_DIM, StringAlignmentNear, w - 28, 20);
+        text(gr, T(S_CACHE_HINT), x + 14, y + 96, fsm, C_DIM, StringAlignmentNear, w - 28, 22);
+    }
+    y += 140;
     /* The performance overlay: a switch, then what it shows */
     section(gr, T(S_OV_TITLE), x, y, w, head);
-    y += 36;
+    y += 40;
     {
         const bool on = g.s.overlay, hot = g.hover == ID_OVERLAY;
-        RectF card(x, y, w, 52);
-        GraphicsPath* cp = round_rect(card, 6);
-        SolidBrush cb(hot ? C_HOVER : C_PANEL); gr.FillPath(&cb, cp);
-        Pen cbd(on ? C_RED : C_FIELD_BD, 1); gr.DrawPath(&cbd, cp); delete cp;
-        RectF sw(x + w - 56, y + 15, 40, 22);
+        RectF card(x, y, w, 56);
+        panel(gr, card, on, hot);
+        RectF sw(x + w - 56, y + 17, 40, 22);
         GraphicsPath* sp = round_rect(sw, 11);
         SolidBrush sb(on ? C_RED : Color(255, 60, 52, 52)); gr.FillPath(&sb, sp); delete sp;
         SolidBrush knob(C_TEXT);
         gr.FillEllipse(&knob, on ? sw.X + sw.Width - 19 : sw.X + 3, sw.Y + 3, 16.0f, 16.0f);
-        text(gr, T(S_OV_SHOW), x + 14, y + 5, body, C_TEXT, StringAlignmentNear, w - 90, 22);
-        text(gr, T(S_OV_DESC), x + 14, y + 26, fsm, C_DIM, StringAlignmentNear, w - 90, 20);
-        hit(x, y, w, 52, ID_OVERLAY);
+        text(gr, T(S_OV_SHOW), x + 14, y + 6, body, C_TEXT, StringAlignmentNear, w - 90, 22);
+        text(gr, T(S_OV_DESC), x + 14, y + 29, fsm, C_DIM, StringAlignmentNear, w - 90, 20);
+        hit(x, y, w, 56, ID_OVERLAY);
     }
-    y += 60;
-    /* one tick box per item, dimmed while the overlay is off */
+    y += 68;
+    /* what it shows (one box per item, dimmed while the overlay is off), where it sits and how, in one panel */
+    panel(gr, RectF(x, y, w, 152));
     StringFormat sf(StringFormat::GenericTypographic());
-    float cx = x + 4;
+    float cx = x + 16;
     for (int i = 0; i < NOVERLAY; i++) {
         if (!k_overlay_items[i].name) continue;   /* ms: shown with FPS */
         const std::wstring name = k_overlay_items[i].name;
         const bool ticked = (g.s.overlay_items >> i) & 1, hot = g.hover == ID_OVERLAY_ITEM + i;
-        const Color ink = !g.s.overlay ? C_DIM : C_TEXT;
-        RectF box(cx, y + 6, 16, 16);
-        SolidBrush bb(ticked && g.s.overlay ? C_RED : C_FIELD); gr.FillRectangle(&bb, box);
-        Pen bp(hot ? C_TEXT : (ticked && g.s.overlay ? C_RED : C_FIELD_BD), 1); gr.DrawRectangle(&bp, box);
-        if (ticked) {
-            Pen tick(ink, 2);
-            PointF pts[3] = { PointF(cx + 3.5f, y + 14), PointF(cx + 7, y + 17.5f), PointF(cx + 13, y + 10) };
+        const bool live = g.s.overlay;
+        const Color ink = !live ? C_DIM : C_TEXT;
+        const float ty = y + 10;
+        RectF box(floorf(cx), floorf(ty + 6), 18, 18);
+        if (ticked) {   /* on: red, ivory check; off: a hairline square */
+            SolidBrush bb(live ? C_RED : Color(110, 214, 8, 46)); gr.FillRectangle(&bb, box);
+            Pen tick(live ? C_TEXT : C_DIM, 2); tick.SetLineJoin(LineJoinRound); tick.SetStartCap(LineCapRound); tick.SetEndCap(LineCapRound);
+            PointF pts[3] = { PointF(box.X + 4.f, box.Y + 9.5f), PointF(box.X + 7.5f, box.Y + 13.f), PointF(box.X + 14.f, box.Y + 5.5f) };
             gr.DrawLines(&tick, pts, 3);
+        } else {
+            SolidBrush bb(Color(56, 0, 0, 0)); gr.FillRectangle(&bb, box);
+            Pen bp(hot && live ? C_TEXT : Color(120, 225, 214, 200), 1); gr.DrawRectangle(&bp, box.X + .5f, box.Y + .5f, box.Width - 1, box.Height - 1);
         }
         RectF m; gr.MeasureString(name.c_str(), -1, &body, PointF(0, 0), &sf, &m);
-        text(gr, name, cx + 24, y, body, ink, StringAlignmentNear, m.Width + 8, 28);
-        hit(cx, y, 24 + m.Width + 8, 28, ID_OVERLAY_ITEM + i);
-        cx += 24 + m.Width + 26;
+        text(gr, name, cx + 28, ty, body, ink, StringAlignmentNear, m.Width + 8, 30);
+        hit(cx, ty, 28 + m.Width + 8, 30, ID_OVERLAY_ITEM + i);
+        cx += 28 + m.Width + 26;
     }
-    y += 34;
+    y += 52;
     /* where it sits, and its numbers side by side or one under the other:
      * one row, each name followed by its list */
     {   /* then its size, and the box behind it or the numbers alone */
-        const float col = (w - 24) / 2;
+        const float col = (w - 28 - 24) / 2;
         const int layouts[] = { S_OV_ROW, S_OV_COLUMN };
         const design::Id sizes[] = { design::OV_SMALL, design::OV_MEDIUM, design::OV_LARGE };
         const std::wstring names[] = { T(S_OV_POSITION), T(S_OV_LAYOUT), lx(design::OV_SIZE), lx(design::OV_BG) };
@@ -2412,32 +3001,32 @@ void draw_avancado(Graphics& gr, const Font& head, const Font& body, const Font&
         float label_width[2]={};
         for(int i=0;i<4;i++){
             RectF measured;gr.MeasureString(names[i].c_str(),-1,&body,PointF(0,0),&sf,&measured);
-            label_width[i%2]=std::max(label_width[i%2],std::min(measured.Width+12,col*0.55f));
+            label_width[i%2]=std::max(label_width[i%2],std::min(measured.Width+14,col*0.55f));
         }
         for (int i = 0; i < 4; i++) {
-            if (i == 2) y += 38;
-            const float cx0 = x + (i % 2) * (col + 24);
+            const float cx0 = x + 14 + (i % 2) * (col + 24), ry = y + (i / 2) * 46;
             const float lw=label_width[i%2];
-            text(gr, names[i], cx0, y, body, C_TEXT, StringAlignmentNear, lw, 32);
-            dropdown(gr, RectF(cx0 + lw, y, col - lw, 32), values[i], ids[i], body);
+            text(gr, names[i], cx0, ry, body, C_LABEL, StringAlignmentNear, lw, 34);
+            dropdown(gr, RectF(cx0 + lw, ry, col - lw, 34), values[i], ids[i], body);
         }
     }
-    y += 46;
+    y += 78;
     /* The game's log: view it live, copy it, save a copy */
     section(gr, T(S_LOG_TITLE), x, y, w, head);
-    y += 36;
+    y += 40;
     static const std::wstring lp = log_file_path(); // stdout destination is stable for this process
-    button(gr, RectF(x, y, 150, 30), T(S_LOG_VIEW), ID_LOG_VIEW, body);
-    button(gr, RectF(x + 160, y, 150, 30), T(S_LOG_COPY), ID_LOG_COPY, body, false, !lp.empty());
-    button(gr, RectF(x + 320, y, 170, 30), T(S_LOG_SAVE), ID_LOG_SAVE, body, false, !lp.empty());
-    button(gr, RectF(x + 500, y, 150, 30), T(S_OPEN_FOLDER), ID_LOG_FOLDER, body, false, !lp.empty());
-    y += 38;
+    panel(gr, RectF(x, y, w, 100));
+    button(gr, RectF(x + 14, y + 14, 160, 34), T(S_LOG_VIEW), ID_LOG_VIEW, body);
+    button(gr, RectF(x + 184, y + 14, 160, 34), T(S_LOG_COPY), ID_LOG_COPY, body, false, !lp.empty());
+    button(gr, RectF(x + 354, y + 14, 190, 34), T(S_LOG_SAVE), ID_LOG_SAVE, body, false, !lp.empty());
+    button(gr, RectF(x + 554, y + 14, 160, 34), T(S_OPEN_FOLDER), ID_LOG_FOLDER, body, false, !lp.empty());
     std::wstring log_note = g.log_msg;
     if (log_note.empty()) {
         if (lp.empty()) log_note = T(log_to_console() ? S_LOG_CONSOLE : S_LOG_NONE);
         else log_note = lp; // do not flush the game log or query its size while painting
     }
-    text(gr, log_note, x, y, fsm, g.log_msg.empty() ? C_DIM : C_OK, StringAlignmentNear, w, 20);
+    text(gr, log_note, x + 14, y + 60, fsm, g.log_msg.empty() ? C_DIM : C_OK, StringAlignmentNear, w - 28, 28);
+    g_page_end = std::max(g_page_end, y + 116);
 }
 
 /* A switch card whose description wraps (the options' texts run to two
@@ -2447,9 +3036,10 @@ void option_card(Graphics& gr, float x, float y, float w, float h, bool on, int 
 {
     const bool hot = g.hover == id;
     RectF card(x, y, w, h);
-    GraphicsPath* cp = round_rect(card, 6);
-    SolidBrush cb(hot ? C_HOVER : C_PANEL); gr.FillPath(&cb, cp);
-    Pen cbd(on ? C_RED : C_FIELD_BD, 1); gr.DrawPath(&cbd, cp); delete cp;
+    if (h < 40) {   /* a switch inside a panel of its own page: no panel of its own */
+        SolidBrush nb(hot ? Color(26, 255, 255, 255) : Color(12, 255, 255, 255)); gr.FillRectangle(&nb, card);
+        if (on) { SolidBrush bar(C_RED); gr.FillRectangle(&bar, card.X, card.Y, 2.f, card.Height); }
+    } else panel(gr, card, on, hot);
     RectF sw(x + w - 56, y + (h - 22) / 2, 40, 22);
     GraphicsPath* sp = round_rect(sw, 11);
     SolidBrush sb(on ? C_RED : Color(255, 60, 52, 52)); gr.FillPath(&sb, sp); delete sp;
@@ -2463,7 +3053,19 @@ void option_card(Graphics& gr, float x, float y, float w, float h, bool on, int 
         StringFormat sf; sf.SetAlignment(StringAlignmentNear); sf.SetLineAlignment(StringAlignmentNear);
         sf.SetTrimming(StringTrimmingEllipsisWord);
         SolidBrush db(C_DIM);
-        gr.DrawString(t.c_str(), -1, &fsm, RectF(x + 14, y + 25, w - 90, h - 27), &sf, &db);
+        /* The description must fit the card whole: if its wrapped lines are taller than the room
+         * under the title, the same face is drawn a little smaller (down to 11 px) instead of
+         * being cut at the bottom. */
+        const RectF room(x + 14, y + 27, w - 90, h - 29);
+        const FontFamily& ff = family_of(fsm);
+        float size = fsm.GetSize();
+        for (; size > 11.f; size -= 0.5f) {
+            Font f(&ff, size, fsm.GetStyle(), UnitPixel); RectF need;
+            gr.MeasureString(t.c_str(), -1, &f, RectF(0, 0, room.Width, 10000.f), &sf, &need);
+            if (need.Height <= room.Height + 1.f) break;
+        }
+        Font df(&ff, size, fsm.GetStyle(), UnitPixel);
+        gr.DrawString(t.c_str(), -1, &df, room, &sf, &db);
     }
     hit(x, y, w, h, id);
 }
@@ -2474,17 +3076,18 @@ std::wstring srt_enemy_value(int n) {return n==0?T(S_AA_OFF):n==99?T(S_SRT_ALL):
 std::wstring srt_language_value() {return g.s.srt_language?k_lang_name[cv_srt_i18n::selection(g.s.srt_language,g_lang)]:T(S_SRT_FOLLOW);}
 /* Where draw_srt last put its sliders and the panel preview, in page coordinates. */
 RectF g_srt_slider[3];   /* ID_SRT_SCALE, ID_SRT_OPACITY, ID_SRT_INV_SCALE */
-float g_srt_preview_y = 0;
+RectF g_srt_preview_rect(SIDE + 32.f, 0.f, 440.f, 248.f);
 RectF srt_slider_rect(int id) {
     if(is_audio_slider(id))return g_audio_slider[audio_slider_slot(id)];
-    if(id==ID_RUMBLE)return RectF(SIDE+32.f+310,g_rumble_y,360,32);
+    if(id==ID_RUMBLE)return g_rumble_rect;
     return g_srt_slider[id==ID_SRT_SCALE?0:id==ID_SRT_OPACITY?1:2];
 }
-/* Draws the slider in r (the value goes in the last 72 pixels); a disabled
+/* Draws the slider in r (the value goes in the last 54 pixels); a disabled
  * one is dimmed and takes no clicks. */
 void srt_slider(Graphics& gr,int id,RectF r,int value,int minimum,int maximum,const Font& body,bool enabled) {
-    if(is_audio_slider(id)){r.Width-=72;g_audio_slider[audio_slider_slot(id)]=r;}
-    else if(id!=ID_RUMBLE){r.Width-=72;g_srt_slider[id==ID_SRT_SCALE?0:id==ID_SRT_OPACITY?1:2]=r;}
+    const float val_w = is_audio_slider(id) ? 72.f : 56.f;
+    if(is_audio_slider(id)){r.Width-=val_w;g_audio_slider[audio_slider_slot(id)]=r;}
+    else if(id!=ID_RUMBLE){r.Width-=val_w;g_srt_slider[id==ID_SRT_SCALE?0:id==ID_SRT_OPACITY?1:2]=r;}
     const float left=r.X+8,span=r.Width-16,cy=r.Y+16;
     const float thumb=left+span*cv_launcher_controls::slider_fraction(value,minimum,maximum);
     Pen track(C_FIELD_BD,5);track.SetStartCap(LineCapRound);track.SetEndCap(LineCapRound);
@@ -2494,11 +3097,11 @@ void srt_slider(Graphics& gr,int id,RectF r,int value,int minimum,int maximum,co
     if(enabled&&(g.srt_drag==id||g.hover==id)) {SolidBrush glow(Color(45,230,50,50));gr.FillEllipse(&glow,thumb-11,cy-11,22.f,22.f);}
     SolidBrush fill(enabled?C_TEXT:C_DIM);Pen border(enabled?C_RED:C_FIELD_BD,2);
     gr.FillEllipse(&fill,thumb-7,cy-7,14.f,14.f);gr.DrawEllipse(&border,thumb-7,cy-7,14.f,14.f);
-    text(gr,std::to_wstring(value)+L"%",r.X+r.Width+8,r.Y,body,enabled?C_TEXT:C_DIM,StringAlignmentFar,64,32);
+    text(gr,std::to_wstring(value)+L"%",r.X+r.Width+4,r.Y,body,enabled?C_TEXT:C_DIM,StringAlignmentFar,val_w-6,32);
     if(enabled)hit(r.X,r.Y,r.Width,r.Height,id);
 }
 const wchar_t* slt(cv_srt_layout_text::Id id){return cv_srt_layout_text::texts[g_lang][id];}
-RectF srt_layout_preview(){return RectF(SIDE+32.f,g_srt_preview_y,640.f,360.f);}
+RectF srt_layout_preview(){return g_srt_preview_rect;}
 RectF srt_layout_panel(int which){
     const auto area=srt_layout_preview();const bool split=g.s.srt_separate;
     const bool side=g.s.srt_parts[4]&&!split&&!g.s.srt_inventory_below;
@@ -2520,12 +3123,47 @@ std::wstring quick_item_label(int id){if(id==0)return quick_text::get(g_lang,qui
 void draw_hud_page(Graphics& gr,const Font& head,const Font& body,const Font& fsm){
  using namespace cv_enhanced_text;const float x=SIDE+32.f,w=W-SIDE-64.f,gap=20,cw=(w-gap)/2;
  section(gr,L"HUD",x,24,w,head);text(gr,get(g_lang,HUDPageHint),x,58,fsm,C_DIM,StringAlignmentNear,w,24);
- option_card(gr,x,90,w,56,g.s.combat_hud,ID_HUD_ENABLED,get(g_lang,CombatHUD),get(g_lang,HUDHelp),body,fsm);
- option_card(gr,x,152,w,56,g.s.manual_reload,ID_HUD_RELOAD,get(g_lang,ManualReload),get(g_lang,ReloadHelp),body,fsm);
- option_card(gr,x,214,w,56,g.s.quick.on,ID_QUICK_ON,quick_text::get(g_lang,quick_text::Title),quick_text::get(g_lang,quick_text::Help),body,fsm);
- float y=276;
- draw_enhancement(gr,x,y,w,E_AMMO,body,fsm);
- y+=10;
+ const float lw=430,rx=x+lw+gap,rw=w-lw-gap;
+ static int s_hud_prev=0;   /* 0 combat HUD, 1 manual reload, 2 quick: the last option hovered */
+ if(g.hover==ID_HUD_ENABLED)s_hud_prev=0;else if(g.hover==ID_HUD_RELOAD)s_hud_prev=1;else if(g.hover==ID_QUICK_ON)s_hud_prev=2;
+ const std::wstring titles[3]={get(g_lang,CombatHUD),get(g_lang,ManualReload),quick_text::get(g_lang,quick_text::Title)};
+ option_card(gr,x,90,lw,66,g.s.combat_hud,ID_HUD_ENABLED,titles[0],get(g_lang,HUDHelp),body,fsm);
+ option_card(gr,x,164,lw,66,g.s.manual_reload,ID_HUD_RELOAD,titles[1],get(g_lang,ReloadHelp),body,fsm);
+ option_card(gr,x,238,lw,66,g.s.quick.on,ID_QUICK_ON,titles[2],quick_text::get(g_lang,quick_text::Help),body,fsm);
+ {Pen sel(C_RED,1.f);gr.DrawRectangle(&sel,x+0.5f,90.5f+74.f*s_hud_prev,lw-1.f,65.f);}   /* the card the preview shows */
+ float ph=0;
+ if(g_hud_prev){
+  const float IMG_W=1100.f,IMG_H=730.f;
+  const float ix=rx+16,iy=90+40,iw=rw-32,ih=iw*IMG_H/IMG_W;ph=40+ih+16;
+  panel(gr,RectF(rx,90,rw,ph),false,false);
+  text(gr,sx(cv_launcher_stats::HUD_PREVIEW),rx+16,90+12,fsm,C_TEXT,StringAlignmentNear,rw-32,20);
+  text(gr,sx(cv_launcher_stats::HUD_PREVIEW_HINT),rx+16,90+12,fsm,C_DIM,StringAlignmentFar,rw-32,20);
+  const InterpolationMode oldim=gr.GetInterpolationMode();
+  gr.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+  gr.DrawImage(g_hud_prev,RectF(ix,iy,iw,ih));
+  gr.SetInterpolationMode(oldim);
+  static const float zr[3][4]={{908,578,165,134},{908,578,165,134},{642,482,267,178}};
+  const float k=iw/IMG_W;
+  const RectF r(ix+zr[s_hud_prev][0]*k,iy+zr[s_hud_prev][1]*k,zr[s_hud_prev][2]*k,zr[s_hud_prev][3]*k);
+  {SolidBrush dim(Color(115,0,0,0));
+   gr.FillRectangle(&dim,ix,iy,iw,r.Y-iy);
+   gr.FillRectangle(&dim,ix,r.GetBottom(),iw,iy+ih-r.GetBottom());
+   gr.FillRectangle(&dim,ix,r.Y,r.X-ix,r.Height);
+   gr.FillRectangle(&dim,r.GetRight(),r.Y,ix+iw-r.GetRight(),r.Height);}
+  {Pen ol(C_RED,2.f);gr.DrawRectangle(&ol,r.X,r.Y,r.Width,r.Height);}
+  {RectF tw;StringFormat tf;tf.SetFormatFlags(StringFormatFlagsNoWrap);
+   gr.MeasureString(titles[s_hud_prev].c_str(),-1,&fsm,PointF(0,0),&tf,&tw);
+   /* The tag sits flush on the outline's outer edge (the 2 px pen reaches 1 px outside r):
+    * as wide as the frame, or centred over it when the title is wider, kept inside the image. */
+   const float ox=r.X-1.f,ow=r.Width+2.f,th=20;
+   const float tg=std::max(tw.Width+16.f,ow);
+   float tx=ox+(ow-tg)*.5f,ty=r.Y-1.f-th;
+   if(ty<iy)ty=r.Y+1.f;
+   tx=std::clamp(tx,ix,std::max(ix,ix+iw-tg));
+   SolidBrush tb(C_RED);gr.FillRectangle(&tb,tx,ty,tg,th);
+   text(gr,titles[s_hud_prev],tx,ty,fsm,Color(255,255,255,255),StringAlignmentCenter,tg,th);}
+ }
+ float y=std::max(238.f+66.f,90.f+ph)+20;
  auto capture=[&](float bx,float by,float width,int id,int clear,bool active,int value,bool pad){
   RectF r(bx,by,width-34,32);field(gr,r,g.hover==id,active);const bool has=pad?value>=0:value>0;
   if(has&&!active){if(pad)btn_glyph(gr,icon_layout(),shown_button(value),r.X+7,r.Y+4,24);else key_glyph(gr,value,r.X+7,r.Y+4,24);}
@@ -2534,13 +3172,13 @@ void draw_hud_page(Graphics& gr,const Font& head,const Font& body,const Font& fs
  };
  if(g.s.manual_reload){
   section(gr,get(g_lang,ReloadBindings),x,y,w,body);y+=30;text(gr,get(g_lang,ReloadBindingsHint),x,y,fsm,C_DIM,StringAlignmentNear,w,34);y+=38;
-  text(gr,T(S_COL_KB),x,y,fsm,C_DIM,StringAlignmentNear,cw,20);text(gr,T(S_COL_PAD),x+cw+gap,y,fsm,C_DIM,StringAlignmentNear,cw,20);y+=22;
+  draw_label(gr,T(S_COL_KB),x,y,cw,20,*g_uf.idx,fsm,C_DIM,StringAlignmentNear,1.5f);draw_label(gr,T(S_COL_PAD),x+cw+gap,y,cw,20,*g_uf.idx,fsm,C_DIM,StringAlignmentNear,1.5f);y+=22;
   capture(x,y,cw,ID_HUD_RELOAD_KEY,ID_HUD_RELOAD_KEY_CLEAR,g.cap==CAP_RELOAD_KEY,g.s.reload_key,false);capture(x+cw+gap,y,cw,ID_HUD_RELOAD_BUTTON,ID_HUD_RELOAD_BUTTON_CLEAR,g.cap==CAP_RELOAD_BTN,g.s.reload_button,true);y+=40;
   button(gr,RectF(x,y,160,28),T(S_RESTORE),ID_HUD_RELOAD_RESET,body);y+=44;
  }
  if(g.s.quick.on){
   section(gr,quick_text::get(g_lang,quick_text::Open),x,y,w,body);y+=30;
-  text(gr,T(S_COL_KB),x,y,fsm,C_DIM,StringAlignmentNear,cw,20);text(gr,T(S_COL_PAD),x+cw+gap,y,fsm,C_DIM,StringAlignmentNear,cw,20);y+=22;
+  draw_label(gr,T(S_COL_KB),x,y,cw,20,*g_uf.idx,fsm,C_DIM,StringAlignmentNear,1.5f);draw_label(gr,T(S_COL_PAD),x+cw+gap,y,cw,20,*g_uf.idx,fsm,C_DIM,StringAlignmentNear,1.5f);y+=22;
   capture(x,y,cw,ID_QUICK_KEY,ID_QUICK_KEY_CLEAR,g.cap==CAP_QUICK_KEY,g.s.quick.key,false);capture(x+cw+gap,y,cw,ID_QUICK_BUTTON,ID_QUICK_BUTTON_CLEAR,g.cap==CAP_QUICK_BTN,g.s.quick.button,true);y+=42;
   section(gr,quick_edit_text::get(g_lang,quick_edit_text::Edit),x,y,w,body);y+=30;
   text(gr,quick_edit_text::get(g_lang,quick_edit_text::ChooseHelp),x,y,fsm,C_DIM,StringAlignmentNear,w,24);y+=26;
@@ -2563,85 +3201,380 @@ void draw_hud_page(Graphics& gr,const Font& head,const Font& body,const Font& fs
 void draw_srt(Graphics& gr,const Font& head,const Font& body,const Font& fsm)
 {
     namespace st=cv_srt_layout_text;
-    const float x=SIDE+32.f,w=W-SIDE-64.f,col=(w-24)/2,right=x+col+24;
-    /* Upper case like the other pages' section titles. */
-    auto heading=[&](const wchar_t* t,float top){std::wstring s=t;CharUpperBuffW(s.data(),(DWORD)s.size());section(gr,s,x,top,w,head);};
+    const float x=SIDE+32.f,w=W-SIDE-64.f;
+    const Color gold(255,196,168,118);
+    const Color line_c(255,68,54,42);
     StringFormat sf;sf.SetLineAlignment(StringAlignmentNear);SolidBrush brush(C_DIM);
-    auto note=[&](const wchar_t* t,RectF r){const std::wstring s=g_lang==LANG_AR?L"‫"+std::wstring(t)+L"‬":std::wstring(t);gr.DrawString(s.c_str(),-1,&fsm,r,&sf,&brush);};
-    section(gr,T(S_SRT_TITLE),x,24,w,head);
-    text(gr,T(S_SRT_INTRO),x,58,fsm,C_DIM,StringAlignmentNear,w,24);
-    option_card(gr,x,88,w,52,g.s.srt,ID_SRT,T(S_SRT_ENABLE),T(S_SRT_HOTKEY),body,fsm);
-    /* Three columns: what it shows, how it looks, where it goes. */
-    const float c3=(w-2*12)/3,x2=x+c3+12,x3=x2+c3+12;
-    const float cols3[3]={x,x2,x3};
-    auto label3=[&](const std::wstring& t,float left,float top){text(gr,t,left,top,fsm,C_DIM,StringAlignmentNear,c3,20);};
-    float y=156;
-    heading(slt(st::SEC_SHOW),y);y+=38;
+    auto note=[&](const wchar_t* t,RectF r){const std::wstring s=g_lang==LANG_AR?L"\u202B"+std::wstring(t)+L"\u202C":std::wstring(t);gr.DrawString(s.c_str(),-1,&fsm,r,&sf,&brush);};
+    auto cat_bar=[&](const wchar_t* t,float& yy,bool with_reset=false){
+        std::wstring s=t;CharUpperBuffW(s.data(),(DWORD)s.size());
+        RectF tb;gr.MeasureString(s.c_str(),-1,&fsm,PointF(0,0),&tb);
+        const float ty=with_reset?yy+3.f:yy;
+        text(gr,s,x,ty,fsm,gold,StringAlignmentNear,w-(with_reset?190.f:0.f),20);
+        Pen lp(line_c,1);
+        const float lx=x+tb.Width+10.f,rx=x+w-(with_reset?182.f:0.f);
+        if(lx<rx-8.f)gr.DrawLine(&lp,lx,ty+10.f,rx,ty+10.f);
+        if(with_reset)button(gr,RectF(x+w-170.f,yy,170.f,26.f),slt(st::RESET),ID_SRT_RESET,fsm);
+        yy+=with_reset?36.f:24.f;
+    };
+    auto draw_box=[&](float bx,float by,float bw,float bh){
+        panel(gr,RectF(bx,by,bw,bh));
+    };
+
+    section(gr,T(S_SRT_TITLE),x,22,w,head);
+    text(gr,T(S_SRT_INTRO),x,54,fsm,C_DIM,StringAlignmentNear,w,22);
+    option_card(gr,x,82,w,56,g.s.srt,ID_SRT,T(S_SRT_ENABLE),T(S_SRT_HOTKEY),body,fsm);
+
+    float y=150.f;
+
+    /* 1. Content: 3x2 switches + Enemies & Boss bar side by side */
+    cat_bar(slt(st::SEC_SHOW),y);
+    draw_box(x,y,w,164.f);
+    const float ix=x+14.f,iw=w-28.f;
+    const float c3=(iw-20.f)/3.f,half=(iw-16.f)/2.f;
     const int names[]={S_SRT_NAME,S_SRT_HEALTH,S_SRT_TIME,S_SRT_STATS,S_SRT_INVENTORY,S_SRT_LRT};
     const int order[]={0,1,2,5,3,4};
-    for(int k=0;k<6;k++){int i=order[k];option_card(gr,cols3[k%3],y+(k/3)*42.f,c3,36,g.s.srt_parts[i],ID_SRT_PART+i,T(names[i]),L"",body,fsm);}
-    {
-        const float top=y+84,dw=std::min(110.f,c3*0.4f);
-        RectF card(x,top,c3,36);GraphicsPath* cp=round_rect(card,6);
-        SolidBrush cb(C_PANEL);gr.FillPath(&cb,cp);Pen cbd(C_FIELD_BD,1);gr.DrawPath(&cbd,cp);delete cp;
-        text(gr,T(S_SRT_ENEMIES),x+14,top,body,C_TEXT,StringAlignmentNear,c3-dw-34,36);
-        dropdown(gr,RectF(x+c3-10-dw,top+3,dw,30),srt_enemy_value(g.s.srt_enemies),ID_DD_SRT_ENEMIES,body);
+    for(int k=0;k<6;k++){
+        int i=order[k];
+        option_card(gr,ix+(k%3)*(c3+10.f),y+12.f+(k/3)*40.f,c3,34.f,g.s.srt_parts[i],ID_SRT_PART+i,T(names[i]),L"",body,fsm);
     }
-    y+=134;
-    heading(slt(st::SEC_LOOK),y);y+=38;
-    label3(T(S_SRT_LANGUAGE),x,y);
-    dropdown(gr,RectF(x,y+21,c3,30),srt_language_value(),ID_DD_SRT_LANGUAGE,body);
-    label3(T(S_SRT_BOSS_BAR),x2,y);
-    dropdown(gr,RectF(x2,y+21,c3,30),T(S_SRT_BOSS_PANEL+g.s.srt_boss_bar),ID_DD_SRT_BOSSBAR,body);
-    label3(T(S_SRT_BORDER),x3,y);
-    option_card(gr,x3,y+21,c3,30,g.s.srt_border,ID_SRT_BORDER,slt(st::BORDER_DESC),L"",body,fsm);
-    y+=62;
-    label3((g.s.srt_free?slt(st::MAIN_SIZE):T(S_SRT_SCALE))+std::wstring(L"  (50–200%)"),x,y);
-    srt_slider(gr,ID_SRT_SCALE,RectF(x,y+19,col,32),g.s.srt_scale,50,200,body);
-    label3(T(S_SRT_OPACITY)+std::wstring(L"  (0–100%)"),right,y);
-    srt_slider(gr,ID_SRT_OPACITY,RectF(right,y+19,col,32),g.s.srt_opacity,0,100,body);
-    y+=60;
-    heading(slt(st::SEC_PLACE),y);y+=38;
-    label3(T(S_SRT_SHOW_IN),x,y);
-    dropdown(gr,RectF(x,y+21,c3,30),T(g.s.srt_window?S_SRT_IN_WINDOW:S_SRT_IN_GAME),ID_DD_SRT_WINDOW,body);
-    label3(T(S_SRT_CORNER),x2,y);
-    dropdown(gr,RectF(x2,y+21,c3,30),(g.s.srt_free?slt(st::FREE):T(S_SRT_TL+g.s.srt_corner)),ID_DD_SRT_CORNER,body,!g.s.srt_free);
-    label3(T(S_SRT_INV_POS),x3,y);
-    dropdown(gr,RectF(x3,y+21,c3,30),(g.s.srt_free&&g.s.srt_separate?slt(st::SEPARATE):T(g.s.srt_inventory_below?S_SRT_INV_BELOW:S_SRT_INV_SIDE)),ID_DD_SRT_INVPOS,body,!(g.s.srt_free&&g.s.srt_separate));
-    y+=58;
+    { Pen sep(line_c,1); gr.DrawLine(&sep,ix,y+98.f,ix+iw,y+98.f); }
+    text(gr,T(S_SRT_ENEMIES),ix,y+105.f,fsm,C_DIM,StringAlignmentNear,half,18);
+    dropdown(gr,RectF(ix,y+124.f,half,30.f),srt_enemy_value(g.s.srt_enemies),ID_DD_SRT_ENEMIES,body);
+    text(gr,T(S_SRT_BOSS_BAR),ix+half+16.f,y+105.f,fsm,C_DIM,StringAlignmentNear,half,18);
+    dropdown(gr,RectF(ix+half+16.f,y+124.f,half,30.f),T(S_SRT_BOSS_PANEL+g.s.srt_boss_bar),ID_DD_SRT_BOSSBAR,body);
+    y+=176.f;
+
+    /* 2. Appearance & Sizes: Language + Border (full width, no clipping) + all 3 sliders together */
+    cat_bar(slt(st::SEC_LOOK),y);
+    draw_box(x,y,w,138.f);
+    text(gr,T(S_SRT_LANGUAGE),ix,y+10.f,fsm,C_DIM,StringAlignmentNear,half,18);
+    dropdown(gr,RectF(ix,y+29.f,half,32.f),srt_language_value(),ID_DD_SRT_LANGUAGE,body);
+    text(gr,T(S_SRT_BORDER),ix+half+16.f,y+10.f,fsm,C_DIM,StringAlignmentNear,half,18);
+    option_card(gr,ix+half+16.f,y+29.f,half,32.f,g.s.srt_border,ID_SRT_BORDER,slt(st::BORDER_DESC),L"",fsm,fsm);
+    { Pen sep(line_c,1); gr.DrawLine(&sep,ix,y+72.f,ix+iw,y+72.f); }
+    const float s3=(iw-24.f)/3.f;
+    text(gr,(g.s.srt_free?slt(st::MAIN_SIZE):T(S_SRT_SCALE)),ix,y+80.f,fsm,C_DIM,StringAlignmentNear,s3,18);
+    srt_slider(gr,ID_SRT_SCALE,RectF(ix,y+99.f,s3,32.f),g.s.srt_scale,50,200,fsm);
+    text(gr,slt(st::INV_SIZE),ix+s3+12.f,y+80.f,fsm,g.s.srt_separate?C_DIM:Color(255,95,90,90),StringAlignmentNear,s3,18);
+    srt_slider(gr,ID_SRT_INV_SCALE,RectF(ix+s3+12.f,y+99.f,s3,32.f),g.s.srt_inventory_scale,50,200,fsm,g.s.srt_separate);
+    text(gr,T(S_SRT_OPACITY),ix+2*(s3+12.f),y+80.f,fsm,C_DIM,StringAlignmentNear,s3,18);
+    srt_slider(gr,ID_SRT_OPACITY,RectF(ix+2*(s3+12.f),y+99.f,s3,32.f),g.s.srt_opacity,0,100,fsm);
+    y+=154.f;
+
+    /* 3. Positioning & Interactive Preview side by side */
+    cat_bar(slt(st::SEC_PLACE),y,g.s.srt_free!=0);
+    const float lw=iw*0.48f,rx=ix+lw+18.f,rw=iw-lw-18.f;
+    float win_note_h=0.f;
     if(g.s.srt_window){
-        RectF used;gr.MeasureString(T(S_SRT_WINDOW_HINT),-1,&fsm,RectF(0,0,col,60),&sf,&used);
-        note(T(S_SRT_WINDOW_HINT),RectF(x,y,col,60));y+=4+used.Height;
+        RectF used;gr.MeasureString(T(S_SRT_WINDOW_HINT),-1,&fsm,RectF(0,0,lw,60),&sf,&used);
+        win_note_h=used.Height+8.f;
     }
-    option_card(gr,x,y,col,52,g.s.srt_free,ID_SRT_FREE,slt(st::FREE),slt(st::FREE_DESC),body,fsm);
-    option_card(gr,right,y,col,52,g.s.srt_separate,ID_SRT_SEPARATE,slt(st::SEPARATE),slt(st::SEPARATE_DESC),body,fsm);
-    y+=62;
-    label3(slt(st::INV_SIZE)+std::wstring(L"  (50–200%)"),x,y);
-    srt_slider(gr,ID_SRT_INV_SCALE,RectF(x,y+19,col,32),g.s.srt_inventory_scale,50,200,body,g.s.srt_separate);
-    y+=58;
+    const float prev_h=std::round(rw*9.f/16.f);
+    float hint_h=0.f;
     if(g.s.srt_free){
-        /* The preview, with its reset button and how to use it beside it. */
-        y+=8;
-        label3(slt(st::PREVIEW),x,y);y+=22;
-        g_srt_preview_y=y;
-        const auto area=srt_layout_preview();SolidBrush bg(C_FIELD);Pen edge(C_FIELD_BD);gr.FillRectangle(&bg,area);gr.DrawRectangle(&edge,area);
-        for(int i=0;i<(g.s.srt_separate?2:1);i++){
-            const auto panel=srt_layout_panel(i);SolidBrush fill(i?Color(235,58,47,24):Color(235,41,36,38));Pen border(i?C_DIM:C_RED_HI,1.5f);
-            gr.FillRectangle(&fill,panel);gr.DrawRectangle(&border,panel);
-            const std::wstring name=i?T(S_SRT_INVENTORY):T(S_SRT_HEALTH);
-            text(gr,name,panel.X+5,panel.Y+5,fsm,C_TEXT,StringAlignmentNear,panel.Width-10,24);
-            hit(panel.X,panel.Y,panel.Width,panel.Height,i?ID_SRT_INV_MOVE:ID_SRT_MAIN_MOVE);
-        }
-        const float side=area.X+area.Width+24,sw=x+w-side;
-        button(gr,RectF(side,y,sw,32),slt(st::RESET),ID_SRT_RESET,body);
-        note(slt(st::HINT),RectF(side,y+46,sw,120));
-        y+=area.Height;
+        RectF used;gr.MeasureString(slt(st::HINT),-1,&fsm,RectF(0,0,rw,80),&sf,&used);
+        hint_h=used.Height+6.f;
     }
+    const float left_h=274.f+win_note_h;
+    const float right_h=32.f+prev_h+(g.s.srt_free?(10.f+hint_h+12.f):16.f);
+    const float box_h=std::max(left_h,right_h);
+    draw_box(x,y,w,box_h);
+
+    /* Left column: dropdowns + Free/Separate toggles */
+    float ly=y+12.f;
+    text(gr,T(S_SRT_SHOW_IN),ix,ly,fsm,C_DIM,StringAlignmentNear,lw,18);
+    dropdown(gr,RectF(ix,ly+19.f,lw,30.f),T(g.s.srt_window?S_SRT_IN_WINDOW:S_SRT_IN_GAME),ID_DD_SRT_WINDOW,body);
+    ly+=56.f;
+    if(g.s.srt_window){
+        note(T(S_SRT_WINDOW_HINT),RectF(ix,ly,lw,win_note_h));
+        ly+=win_note_h;
+    }
+    const float sub_w=(lw-10.f)/2.f;
+    text(gr,T(S_SRT_CORNER),ix,ly,fsm,C_DIM,StringAlignmentNear,sub_w,18);
+    dropdown(gr,RectF(ix,ly+19.f,sub_w,30.f),(g.s.srt_free?slt(st::FREE):T(S_SRT_TL+g.s.srt_corner)),ID_DD_SRT_CORNER,body,!g.s.srt_free);
+    text(gr,T(S_SRT_INV_POS),ix+sub_w+10.f,ly,fsm,C_DIM,StringAlignmentNear,sub_w,18);
+    dropdown(gr,RectF(ix+sub_w+10.f,ly+19.f,sub_w,30.f),(g.s.srt_free&&g.s.srt_separate?slt(st::SEPARATE):T(g.s.srt_inventory_below?S_SRT_INV_BELOW:S_SRT_INV_SIDE)),ID_DD_SRT_INVPOS,body,!(g.s.srt_free&&g.s.srt_separate));
+    ly+=58.f;
+    option_card(gr,ix,ly,lw,64.f,g.s.srt_free,ID_SRT_FREE,slt(st::FREE),slt(st::FREE_DESC),body,fsm);
+    ly+=70.f;
+    option_card(gr,ix,ly,lw,64.f,g.s.srt_separate,ID_SRT_SEPARATE,slt(st::SEPARATE),slt(st::SEPARATE_DESC),body,fsm);
+
+    /* Right column: 16:9 screen preview */
+    text(gr,slt(st::PREVIEW),rx,y+12.f,fsm,C_DIM,StringAlignmentNear,rw,18);
+    g_srt_preview_rect=RectF(rx,y+32.f,rw,prev_h);
+    {
+        const auto area=srt_layout_preview();
+        SolidBrush bg(Color(255,14,13,16));Pen edge(C_FIELD_BD);
+        gr.FillRectangle(&bg,area);gr.DrawRectangle(&edge,area);
+        Pen grid(Color(255,30,27,31),1);
+        for(int gx=1;gx<4;gx++)gr.DrawLine(&grid,area.X+area.Width*gx/4.f,area.Y+1.f,area.X+area.Width*gx/4.f,area.Y+area.Height-1.f);
+        for(int gy=1;gy<3;gy++)gr.DrawLine(&grid,area.X+1.f,area.Y+area.Height*gy/3.f,area.X+area.Width-1.f,area.Y+area.Height*gy/3.f);
+        if(g.s.srt_free){
+            for(int i=0;i<(g.s.srt_separate?2:1);i++){
+                const auto panel=srt_layout_panel(i);
+                SolidBrush fill(i?Color(235,58,47,24):Color(235,48,22,28));
+                Pen border(i?gold:C_RED_HI,1.5f);
+                gr.FillRectangle(&fill,panel);gr.DrawRectangle(&border,panel);
+                const std::wstring name=i?T(S_SRT_INVENTORY):T(S_SRT_HEALTH);
+                text(gr,name,panel.X+5,panel.Y+5,fsm,C_TEXT,StringAlignmentNear,panel.Width-10,22);
+                hit(panel.X,panel.Y,panel.Width,panel.Height,i?ID_SRT_INV_MOVE:ID_SRT_MAIN_MOVE);
+            }
+            note(slt(st::HINT),RectF(rx,area.Y+area.Height+10.f,rw,hint_h));
+        }else{
+            /* Show fixed corner indicator when Free Move is off */
+            const float pw=area.Width*0.26f,ph=area.Height*0.36f;
+            const float px=(g.s.srt_corner&1)?(area.X+area.Width-pw-8.f):(area.X+8.f);
+            const float py=(g.s.srt_corner&2)?(area.Y+area.Height-ph-8.f):(area.Y+8.f);
+            SolidBrush fill(Color(190,41,36,38));Pen border(C_FIELD_BD,1.2f);
+            gr.FillRectangle(&fill,px,py,pw,ph);gr.DrawRectangle(&border,px,py,pw,ph);
+            text(gr,T(S_SRT_HEALTH),px+6,py+6,fsm,C_DIM,StringAlignmentNear,pw-12,20);
+        }
+    }
+    y+=box_h+14.f;
     g_page_end=std::max(g_page_end,y);
 }
 
 /* Keep map selection at the top of Cheats, visible before any scrolling.
  * Toggle, destination action and keyboard/controller hints have separate roles. */
+/* Button combos as the port's own icons. A line of text is split into plain
+ * text, controller buttons (btn_glyph) and keycaps (cv_keycap), joined by a
+ * small "+". `layout`: -1 finds combos inside a sentence (they start with the
+ * shoulder buttons: R1+R2..., RB+RT..., R+ZR...) and F1-F12; 0 PlayStation,
+ * 1 Xbox, 2 Switch or 3 keyboard read the whole cell as that pad's (or the
+ * keyboard's) buttons. "{dpad}" is the whole d-pad; "\n" starts a new line.
+ * Left-aligned, centred in the box; it shrinks (to 75%) to fit the width.
+ * Arabic sentences stay plain text, written right to left. */
+namespace combo {
+struct Tok { int kind; std::wstring s; int pb; int layout; };   /* kind 0 text, 1 button, 2 key, 3 plus, 4 newline */
+struct Name { const wchar_t* n; int pb; };
+const Name k_ps[] = { {L"Select",PB_SELECT},{L"Start",PB_START},{L"R1",PB_R1},{L"R2",PB_R2},{L"L1",PB_L1},{L"L2",PB_L2},
+    {L"R3",PB_R3},{L"L3",PB_L3},{L"△",PB_NORTH},{L"○",PB_EAST},{L"✕",PB_SOUTH},{L"×",PB_SOUTH},
+    {L"□",PB_WEST},{L"◻",PB_WEST} };
+const Name k_xb[] = { {L"Back",PB_SELECT},{L"View",PB_SELECT},{L"Start",PB_START},{L"Menu",PB_START},{L"RB",PB_R1},{L"RT",PB_R2},
+    {L"LB",PB_L1},{L"LT",PB_L2},{L"RS",PB_R3},{L"LS",PB_L3},{L"A",PB_SOUTH},{L"B",PB_EAST},{L"X",PB_WEST},{L"Y",PB_NORTH} };
+const Name k_sw[] = { {L"Minus",PB_SELECT},{L"Plus",PB_START},{L"ZR",PB_R2},{L"ZL",PB_L2},{L"RS",PB_R3},{L"LS",PB_L3},
+    {L"R",PB_R1},{L"L",PB_L1},{L"A",PB_EAST},{L"B",PB_SOUTH},{L"X",PB_NORTH},{L"Y",PB_WEST} };
+inline bool word(wchar_t c) { return iswalnum(c) != 0; }
+/* the button name at t[i] in this layout (whole word), its length in n */
+int button_at(const std::wstring& t, size_t i, int layout, size_t& n)
+{
+    const Name* tab = layout == 0 ? k_ps : layout == 1 ? k_xb : k_sw;
+    const size_t cnt = layout == 0 ? std::size(k_ps) : layout == 1 ? std::size(k_xb) : std::size(k_sw);
+    for (size_t k = 0; k < cnt; k++) {
+        const size_t len = wcslen(tab[k].n);
+        if (t.compare(i, len, tab[k].n) != 0) continue;
+        if (word(tab[k].n[0]) && i + len < t.size() && word(t[i + len])) continue;
+        n = len; return tab[k].pb;
+    }
+    return -1;
+}
+/* a key name at t[i] (whole word): F1-F12, Esc, Enter, Insert, Tab, arrows, single letters (keyboard cells only) */
+int key_at(const std::wstring& t, size_t i, bool letters, size_t& n)
+{
+    if (i > 0 && word(t[i - 1])) return 0;
+    auto whole = [&](size_t len) { return i + len >= t.size() || !word(t[i + len]); };
+    if (t[i] == L'F' && i + 1 < t.size() && iswdigit(t[i + 1])) {
+        size_t len = 2; int v = t[i + 1] - L'0';
+        if (i + 2 < t.size() && iswdigit(t[i + 2])) { v = v * 10 + (t[i + 2] - L'0'); len = 3; }
+        if (v >= 1 && v <= 12 && whole(len)) { n = len; return VK_F1 + v - 1; }
+        return 0;
+    }
+    static const Name named[] = { {L"Insert",VK_INSERT},{L"Enter",VK_RETURN},{L"Esc",VK_ESCAPE},{L"Tab",VK_TAB},
+        {L"↑",VK_UP},{L"↓",VK_DOWN},{L"←",VK_LEFT},{L"→",VK_RIGHT} };
+    if (!letters) return 0;
+    for (const Name& k : named) {
+        const size_t len = wcslen(k.n);
+        if (t.compare(i, len, k.n) == 0 && (!word(k.n[0]) || whole(len))) { n = len; return k.pb; }
+    }
+    if (t[i] >= L'A' && t[i] <= L'Z' && whole(1)) { n = 1; return t[i]; }
+    return 0;
+}
+/* a "+"-joined run of buttons at t[i]; with need_shoulder it must open on R1/RB/R (the in-game chords) */
+bool chord_at(const std::wstring& t, size_t i, int layout, bool need_shoulder, std::vector<Tok>& out, size_t& end)
+{
+    if (i > 0 && word(t[i - 1])) return false;
+    std::vector<Tok> got; size_t j = i; bool plus = false;
+    for (;;) {
+        size_t n = 0; const int pb = button_at(t, j, layout, n);
+        if (pb < 0) break;
+        if (plus) got.push_back({3, L"", 0, 0});
+        got.push_back({1, L"", pb, layout}); j += n; plus = false;
+        size_t k = j; while (k < t.size() && t[k] == L' ') k++;
+        if (k < t.size() && t[k] == L'+') {
+            k++; while (k < t.size() && t[k] == L' ') k++;
+            if (k < t.size() && t[k] == L'\n') { got.push_back({3, L"", 0, 0}); got.push_back({4, L"", 0, 0}); k++; }
+            else plus = true;
+            j = k; continue;
+        }
+        break;
+    }
+    if (got.empty()) return false;
+    if (need_shoulder && (got.size() < 3 || got[0].pb != PB_R1)) return false;
+    while (!got.empty() && got.back().kind != 1) got.pop_back();
+    out.insert(out.end(), got.begin(), got.end()); end = j; return true;
+}
+std::vector<Tok> parse(const std::wstring& t, int layout)
+{
+    std::vector<Tok> out; std::wstring run;
+    auto flush = [&] { if (!run.empty()) { out.push_back({0, run, 0, 0}); run.clear(); } };
+    for (size_t i = 0; i < t.size(); ) {
+        if (t[i] == L'\n') { flush(); out.push_back({4, L"", 0, 0}); i++; continue; }
+        if (t.compare(i, 6, L"{dpad}") == 0) { flush(); out.push_back({1, L"", cv_port_glyphs::BTN_DPAD_NEUTRAL, layout < 0 ? 0 : layout}); i += 6; continue; }
+        size_t end = 0, n = 0;
+        if (layout == 3) {
+            if (const int vk = key_at(t, i, true, n)) { flush(); out.push_back({2, cv_key_cap_label(vk), 0, 0}); i += n; continue; }
+        } else if (layout >= 0) {
+            std::vector<Tok> c; if (chord_at(t, i, layout, false, c, end)) { flush(); out.insert(out.end(), c.begin(), c.end()); i = end; continue; }
+        } else {
+            bool hit = false;
+            for (int l = 0; l < 3 && !hit; l++) {
+                std::vector<Tok> c; if (chord_at(t, i, l, true, c, end)) { flush(); out.insert(out.end(), c.begin(), c.end()); i = end; hit = true; }
+            }
+            if (hit) continue;
+            if (const int vk = key_at(t, i, false, n)) { flush(); out.push_back({2, cv_key_cap_label(vk), 0, 0}); i += n; continue; }
+        }
+        run += t[i++];
+    }
+    flush();
+    return out;
+}
+float cap_w(const std::wstring& label, float gs) { const float n = float(label.size()); return n <= 1 ? gs : std::max(gs, gs * (0.5f + 0.37f * n)); }
+}
+
+float combo_line(Graphics& gr, const std::wstring& t, float x, float y, float w, float h, const Font& f, const Color& c,
+                 float gs, int layout)
+{
+    if (layout < 0 && g_lang == LANG_AR) {   /* right to left: plain text, wrapped */
+        const std::wstring rtl = L"‫" + t + L"‬";
+        StringFormat sf; sf.SetFormatFlags(StringFormatFlagsDirectionRightToLeft);
+        RectF m; gr.MeasureString(rtl.c_str(), -1, &f, RectF(0, 0, w, 400), &sf, &m);
+        SolidBrush b(c); gr.DrawString(rtl.c_str(), -1, &f, RectF(x, y, w, m.Height + 4), &sf, &b);
+        if (g_in_page) g_page_end = std::max(g_page_end, y + m.Height);
+        return std::max(h, m.Height + 4);
+    }
+    const auto toks = combo::parse(t, layout);
+    StringFormat tf(StringFormat::GenericTypographic());
+    tf.SetFormatFlags(StringFormatFlagsNoWrap | StringFormatFlagsMeasureTrailingSpaces);
+    tf.SetLineAlignment(StringAlignmentCenter);
+    /* units: a word of text, or a whole run of icons (never split), or a line break */
+    struct Unit { std::vector<combo::Tok> toks; bool brk = false; };
+    std::vector<Unit> units;
+    for (const auto& k : toks) {
+        if (k.kind == 4) { units.push_back({}); units.back().brk = true; continue; }
+        if (k.kind == 0) {
+            size_t i = 0;
+            while (i < k.s.size()) {
+                size_t j = k.s.find(L' ', i); j = j == std::wstring::npos ? k.s.size() : j + 1;
+                units.push_back({}); units.back().toks.push_back({0, k.s.substr(i, j - i), 0, 0}); i = j;
+            }
+            continue;
+        }
+        if (units.empty() || units.back().brk || units.back().toks.empty() || units.back().toks.back().kind == 0) units.push_back({});
+        units.back().toks.push_back(k);
+    }
+    auto tok_w = [&](const combo::Tok& k, const Font& ft, float g) {
+        const float p = 2.0f * g / 22;
+        if (k.kind == 0) { RectF m; gr.MeasureString(k.s.c_str(), -1, &ft, PointF(0, 0), &tf, &m); return m.Width; }
+        if (k.kind == 1) return g + 2 * p;
+        if (k.kind == 2) return combo::cap_w(k.s, g) + 2 * p;
+        return g * 0.34f;
+    };
+    auto unit_w = [&](const Unit& u, const Font& ft, float g) { float a = 0; for (const auto& k : u.toks) a += tok_w(k, ft, g); return a; };
+    /* lay the units out: cells shrink to fit (to 75%), sentences wrap */
+    float sc = 1.0f;
+    if (layout >= 0) {
+        float line = 0, widest = 0;
+        for (const auto& u : units) { if (u.brk) { widest = std::max(widest, line); line = 0; } else line += unit_w(u, f, gs); }
+        widest = std::max(widest, line);
+        if (widest > w && widest > 0) sc = std::max(0.75f, w / widest);
+    }
+    std::unique_ptr<Font> shrunk;
+    if (sc < 1.0f) shrunk = std::make_unique<Font>(&family_of(f), f.GetSize() * sc, f.GetStyle(), f.GetUnit());
+    const Font& ft = shrunk ? *shrunk : f;
+    const float g = gs * sc, p = 2.0f * g / 22, lh = std::max(g + 6, ft.GetHeight(&gr) + 6);
+    /* a label ("Switch:") and a "·" stay with what follows them: a line never
+     * ends on "Switch:" with its buttons on the next, and a "·" that would
+     * open a line is dropped */
+    auto trimmed = [&](size_t i) {
+        if (units[i].brk || units[i].toks.size() != 1 || units[i].toks[0].kind != 0) return std::wstring(L"#");
+        std::wstring v = units[i].toks[0].s; while (!v.empty() && v.back() == L' ') v.pop_back(); return v;
+    };
+    auto glued = [&](size_t i) {
+        if (i + 1 >= units.size() || units[i + 1].brk) return false;
+        const std::wstring v = trimmed(i);
+        return v.empty() || v == L"·" || v.back() == L':';   /* spaces, "·", "Label:" */
+    };
+    std::vector<int> line_of(units.size(), 0);
+    std::vector<char> skip(units.size(), 0);
+    {
+        int line = 0; float cx = 0;
+        for (size_t i = 0; i < units.size(); i++) {
+            if (units[i].brk) { line++; cx = 0; line_of[i] = line; continue; }
+            if (layout < 0 && cx > 0 && (i == 0 || !glued(i - 1))) {
+                float run = 0; size_t j = i;
+                for (;; j++) { run += unit_w(units[j], ft, g); if (!glued(j)) break; }
+                if (cx + run > w) { line++; cx = 0; }
+            }
+            if (cx == 0 && (trimmed(i) == L"·" || trimmed(i).empty())) { skip[i] = 1; line_of[i] = line; continue; }
+            line_of[i] = line; cx += unit_w(units[i], ft, g);
+        }
+    }
+    const int nlines = units.empty() ? 1 : line_of.back() + 1;
+    const float total = lh * nlines;
+    const float top = total <= h ? y + (h - total) * 0.5f : y;
+    if (g_in_page) g_page_end = std::max(g_page_end, top + total);
+    SolidBrush ink(c), dim(C_DIM);
+    float cx = x; int cur = 0;
+    for (size_t i = 0; i < units.size(); i++) {
+        if (line_of[i] != cur) { cur = line_of[i]; cx = x; }
+        if (units[i].brk || skip[i]) continue;
+        const float ly = top + lh * cur;
+        for (const auto& k : units[i].toks) {
+            if (k.kind == 0) {
+                const float tw = tok_w(k, ft, g);
+                gr.DrawString(k.s.c_str(), -1, &ft, RectF(cx, ly + font_opt(ft).dy, tw + 2, lh), &tf, &ink);
+                cx += tw;
+            } else if (k.kind == 1) { btn_glyph(gr, k.layout, k.pb, cx + p, ly + (lh - g) * 0.5f, g); cx += g + 2 * p; }
+            else if (k.kind == 2) { const float kw = combo::cap_w(k.s, g); cv_keycap::draw(gr, k.s, cx + p, ly + (lh - g) * 0.5f, kw, g); cx += kw + 2 * p; }
+            else {
+                StringFormat cf; cf.SetAlignment(StringAlignmentCenter); cf.SetLineAlignment(StringAlignmentCenter);
+                gr.DrawString(L"+", -1, &ft, RectF(cx - 3, ly, g * 0.34f + 6, lh), &cf, &dim);
+                cx += g * 0.34f;
+            }
+        }
+    }
+    return std::max(h, total);
+}
+
+/* A shortcut on its own block: an optional "Title: what it does" line, then
+ * one row per device (Teclado / PlayStation / Xbox / Switch) with its icons.
+ * Returns the height it takes. */
+float shortcut_block(Graphics& gr, float x, float y, float w, const std::wstring& title, const std::wstring& desc,
+                     const wchar_t* key, const wchar_t* ps, const wchar_t* xb, const wchar_t* sw, const Font& body, const Font& fsm)
+{
+    float cy = y;
+    if (!title.empty()) {
+        const std::wstring t = title + L":";
+        StringFormat tf(StringFormat::GenericTypographic());
+        RectF m; gr.MeasureString(t.c_str(), -1, &body, PointF(0, 0), &tf, &m);
+        /* the box is roomy: text() lays out wider than the typographic measure, and trims with "..." */
+        text(gr, t, x, cy, body, C_TEXT, StringAlignmentNear, m.Width + 60, 26);
+        if (!desc.empty()) text(gr, desc, x + m.Width + 14, cy, fsm, C_DIM, StringAlignmentNear, w - m.Width - 14, 26);
+        cy += 30;
+    }
+    const std::wstring labels[4] = { std::wstring(T(S_SC_COL_KEY)) + L":", L"PlayStation:", L"Xbox:", L"Switch:" };
+    const wchar_t* vals[4] = { key, ps, xb, sw };
+    const float lw = 118, rh = 34;
+    for (int i = 0; i < 4; i++) {
+        text(gr, labels[i], x + 14, cy, fsm, C_DIM, StringAlignmentNear, lw - 18, rh);
+        combo_line(gr, vals[i], x + lw, cy, w - lw, rh, body, C_TEXT, 26, i == 0 ? 3 : i - 1);
+        cy += rh;
+    }
+    if (g_in_page) g_page_end = std::max(g_page_end, cy);
+    return cy - y;
+}
+
 float draw_map_selection(Graphics& gr,const Font& head,const Font& body,const Font& fsm)
 {
     namespace mt=cv_launcher_maps;
@@ -2650,11 +3583,10 @@ float draw_map_selection(Graphics& gr,const Font& head,const Font& body,const Fo
     std::wstring title=tr(mt::Title);CharUpperBuffW(title.data(),DWORD(title.size()));
     section(gr,title,x,24,w,head);
     text(gr,tr(mt::Intro),x,58,fsm,C_DIM,StringAlignmentNear,w,24);
-    RectF card(x,y,w,h);GraphicsPath* cp=round_rect(card,6);
-    SolidBrush fill(C_PANEL);gr.FillPath(&fill,cp);Pen border(C_FIELD_BD,1);gr.DrawPath(&border,cp);delete cp;
+    RectF card(x,y,w,h);panel(gr,card);Pen border(C_LINE,1);
     const float rowY=y+10,rowW=w-36;
-    RectF row(x+18,rowY,rowW,44);GraphicsPath* rp=round_rect(row,4);
-    SolidBrush rb(g.hover==ID_TEST_ENABLE?C_HOVER:C_FIELD);gr.FillPath(&rb,rp);gr.DrawPath(&border,rp);delete rp;
+    RectF row(x+18,rowY,rowW,44);
+    SolidBrush rb(g.hover==ID_TEST_ENABLE?Color(26,255,255,255):Color(12,255,255,255));gr.FillRectangle(&rb,row);
     text(gr,tr(mt::Enable),row.X+16,row.Y,body,C_TEXT,StringAlignmentNear,rowW-230,44);
     text(gr,tr(g.s.test_tools?mt::On:mt::Off),row.X+rowW-170,row.Y,fsm,C_DIM,StringAlignmentFar,110,44);
     RectF sw(row.X+rowW-54,row.Y+11,40,22);GraphicsPath* sp=round_rect(sw,11);
@@ -2670,8 +3602,8 @@ float draw_map_selection(Graphics& gr,const Font& head,const Font& body,const Fo
     for(int i=0;i<4;i++){
         const float cx=x+18+i*col;
         text(gr,labels[i],cx,y+124,fsm,C_DIM,StringAlignmentNear,col-16,20);
-        if(!i)key_glyph(gr,VK_F7,cx,y+146,28);
-        else text(gr,keys[i],cx,y+146,fsm,C_TEXT,StringAlignmentNear,col-16,28);
+        if(!i)key_glyph(gr,VK_F7,cx,y+144,32);
+        else combo_line(gr,keys[i],cx,y+142,col-16,36,body,C_TEXT,30,i-1);
         if(i)gr.DrawLine(&border,cx-10,y+128,cx-10,y+174);
     }
     return y+h;
@@ -2687,38 +3619,42 @@ void draw_inventario(Graphics& gr,const Font& head,const Font& body,const Font& 
     option_card(gr,x,top+60,w,52,g.s.items_menu,ID_ITEMS_ENABLE,T(S_ITEMS_ENABLE_T),T(S_ITEMS_ENABLE_D),body,fsm);
     /* How to use it: one row per action, keyboard / PlayStation / Xbox / Switch side by side. */
     const float y=top+122;
-    RectF card(x,y,w,196);GraphicsPath* cp=round_rect(card,6);
-    SolidBrush cb(C_PANEL);gr.FillPath(&cb,cp);Pen cbd(C_FIELD_BD,1);gr.DrawPath(&cbd,cp);delete cp;
+    RectF card(x,y,w,246);panel(gr,card);
     text(gr,T(S_ITEMS_HOW_T),x+20,y+8,head,C_RED_HI,StringAlignmentNear,w-40,26);
     {
-        const float ax=x+20,kx=x+290,px=x+430,xx=x+600,sx=x+770,hy=y+38;
-        text(gr,T(S_SC_COL_ACTION),ax,hy,fsm,C_DIM,StringAlignmentNear,260,20);
-        text(gr,T(S_SC_COL_KEY),kx,hy,fsm,C_DIM,StringAlignmentNear,130,20);
-        text(gr,L"PlayStation",px,hy,fsm,C_DIM,StringAlignmentNear,160,20);
-        text(gr,L"Xbox",xx,hy,fsm,C_DIM,StringAlignmentNear,160,20);
+        const float ax=x+20,kx=x+200,px=x+362,xx=x+572,sx=x+782,hy=y+38;
+        text(gr,T(S_SC_COL_ACTION),ax,hy,fsm,C_DIM,StringAlignmentNear,170,20);
+        text(gr,T(S_SC_COL_KEY),kx,hy,fsm,C_DIM,StringAlignmentNear,150,20);
+        text(gr,L"PlayStation",px,hy,fsm,C_DIM,StringAlignmentNear,192,20);
+        text(gr,L"Xbox",xx,hy,fsm,C_DIM,StringAlignmentNear,192,20);
         text(gr,L"Nintendo Switch",sx,hy,fsm,C_DIM,StringAlignmentNear,w-(sx-x)-20,20);
         struct Row{const wchar_t* what;const wchar_t* key;const wchar_t* ps;const wchar_t* xb;const wchar_t* sw;};
         const Row rows[]={
             {lx(design::ITEM_OPEN),L"F6  /  Esc",L"R1+R2+L1+L2+\u25B3",L"RB+RT+LB+LT+Y",L"R+ZR+L+ZL+X"},
             {lx(design::ITEM_CATEGORY),L"Q  /  E",L"L1  /  R1",L"LB  /  RB",L"L  /  R"},
-            {lx(design::ITEM_CHOOSE),L"\u2191 \u2193 \u2190 \u2192",lx(design::DPAD),lx(design::DPAD),lx(design::DPAD)},
+            {lx(design::ITEM_CHOOSE),L"\u2191 \u2193 \u2190 \u2192",L"{dpad}",L"{dpad}",L"{dpad}"},
             {lx(design::ITEM_PUT),L"Enter",L"\u2715",L"A",L"B"},
             {lx(design::ITEM_TAKE),L"R",L"\u25A1",L"X",L"Y"},
         };
-        SolidBrush line(Color(255,46,38,38));float ry=hy+22;
+        SolidBrush line(Color(255,46,38,38));float ry=hy+24;
         for(const Row& r:rows){
             gr.FillRectangle(&line,x+20,ry-3,w-40,1.f);
-            text(gr,r.what,ax,ry,body,C_TEXT,StringAlignmentNear,260,30);
-            text(gr,r.key,kx,ry,body,C_TEXT,StringAlignmentNear,130,30);
-            text(gr,r.ps,px,ry,body,C_TEXT,StringAlignmentNear,160,30);
-            text(gr,r.xb,xx,ry,body,C_TEXT,StringAlignmentNear,160,30);
-            text(gr,r.sw,sx,ry,body,C_TEXT,StringAlignmentNear,w-(sx-x)-20,30);
-            ry+=26;
+            {   /* the action wraps to two lines in other languages */
+                StringFormat wf; wf.SetLineAlignment(StringAlignmentCenter); wf.SetTrimming(StringTrimmingEllipsisWord);
+                if(g_lang==LANG_AR)wf.SetFormatFlags(StringFormatFlagsDirectionRightToLeft);
+                SolidBrush tb(C_TEXT);gr.DrawString(r.what,-1,&body,RectF(ax,ry-1,170,36),&wf,&tb);
+            }
+            {SolidBrush div(Color(40,225,214,200));for(float dx:{kx-12,px-12,xx-12,sx-12})gr.FillRectangle(&div,dx,ry+3,1.f,28.f);}
+            combo_line(gr,r.key,kx,ry,150,36,body,C_TEXT,26,3);
+            combo_line(gr,r.ps,px,ry,192,36,body,C_TEXT,26,0);
+            combo_line(gr,r.xb,xx,ry,192,36,body,C_TEXT,26,1);
+            combo_line(gr,r.sw,sx,ry,w-(sx-x)-20,36,body,C_TEXT,26,2);
+            ry+=36;
         }
     }
     /* The warning, short, in the SRT's amber. */
-    RectF warn(x,y+204,w,40);GraphicsPath* wp=round_rect(warn,6);
-    SolidBrush wb(Color(255,38,30,22));gr.FillPath(&wb,wp);Pen wbd(Color(255,120,90,40),1);gr.DrawPath(&wbd,wp);delete wp;
+    RectF warn(x,y+254,w,40);
+    SolidBrush wb(Color(235,38,30,22));gr.FillRectangle(&wb,warn);
     SolidBrush bar(Color(255,226,172,82));gr.FillRectangle(&bar,warn.X,warn.Y,3.f,warn.Height);
     {
         const std::wstring t=g_lang==LANG_AR?L"\u202B"+std::wstring(lx(design::ITEM_WARN))+L"\u202C":lx(design::ITEM_WARN);
@@ -2754,10 +3690,9 @@ void draw_desempenho(Graphics& gr, const Font& head, const Font& body, const Fon
     dropdown(gr,RectF(x+270,y,w-270,30),cv_shader_text::get(g_lang,g.s.shader_compiler?cv_shader_text::FXC:cv_shader_text::DXC),ID_SHADER_COMPILER,body);
     text(gr,cv_shader_text::get(g_lang,cv_shader_text::Help),x,y+36,fsm,C_DIM,StringAlignmentNear,w,34);y+=78;
     for (int i = 0; i < NSHADER_OPTS; i++) {
-        /* Six cards end above the Jogar button (its top is H - 78). */
-        option_card(gr, x, y, w, 56, g.s.shader_opt[i], ID_SHADER_OPT + i,
+        option_card(gr, x, y, w, 66, g.s.shader_opt[i], ID_SHADER_OPT + i,
                     T(k_shader_opts[i].title), T(k_shader_opts[i].desc), body, fsm);
-        y += 62;
+        y += 72;
     }
     g_page_end=std::max(g_page_end,y+16);
 }
@@ -2819,12 +3754,12 @@ void draw_atalhos(Graphics& gr, const Font& head, const Font& body, const Font& 
     text(gr, T(S_SC_HINT), x, y + 32, fsm, C_DIM, StringAlignmentNear, w, 20);
     y += 74;
     /* keyboard, PlayStation, Xbox and Switch side by side, whatever is connected */
-    const float kx = x, px = x + 110, xx = x + 260, sx = x + 410, ax = x + 560, aw = w - 560;
-    text(gr, T(S_SC_COL_KEY), kx, y, fsm, C_DIM, StringAlignmentNear, 100, 20);
-    text(gr, L"PlayStation", px, y, fsm, C_DIM, StringAlignmentNear, 145, 20);
-    text(gr, L"Xbox", xx, y, fsm, C_DIM, StringAlignmentNear, 145, 20);
-    text(gr, L"Nintendo Switch", sx, y, fsm, C_DIM, StringAlignmentNear, 145, 20);
-    text(gr, T(S_SC_COL_ACTION), ax, y, fsm, C_DIM, StringAlignmentNear, aw, 20);
+    const float kx = x, px = x + 118, xx = x + 324, sx = x + 530, ax = x + 738, aw = w - 738;
+    draw_label(gr, T(S_SC_COL_KEY), kx, y, 100, 20, *g_uf.idx, fsm, C_DIM, StringAlignmentNear, 1.5f);
+    draw_label(gr, L"PlayStation", px, y, 190, 20, *g_uf.idx, fsm, C_DIM, StringAlignmentNear, 1.5f);
+    draw_label(gr, L"Xbox", xx, y, 190, 20, *g_uf.idx, fsm, C_DIM, StringAlignmentNear, 1.5f);
+    draw_label(gr, L"Nintendo Switch", sx, y, 190, 20, *g_uf.idx, fsm, C_DIM, StringAlignmentNear, 1.5f);
+    draw_label(gr, T(S_SC_COL_ACTION), ax, y, aw, 20, *g_uf.idx, fsm, C_DIM, StringAlignmentNear, 1.5f);
     y += 26;
     wchar_t items[300], maps[300];
     swprintf(items, 300, T(S_SC_ITEMS), T(S_NAV_ITEMS));
@@ -2841,18 +3776,23 @@ void draw_atalhos(Graphics& gr, const Font& head, const Font& body, const Font& 
     };
     SolidBrush line(Color(255, 46, 38, 38));
     for (const Row& r : rows) {
+        const float rh = (&r == rows) ? 72.0f : 56.0f;   /* F2 takes two lines of icons */
         gr.FillRectangle(&line, x, y - 4, w, 1.0f);
-        text(gr, r.key, kx, y, body, C_TEXT, StringAlignmentNear, 100, 40);
-        text(gr, std::wstring(L"R1+R2+L1+L2+") + r.ps, px, y, body, C_TEXT, StringAlignmentNear, 145, 40);
-        text(gr, std::wstring(L"RB+RT+LB+LT+") + r.xb, xx, y, body, C_TEXT, StringAlignmentNear, 145, 40);
-        text(gr, std::wstring(L"R+ZR+L+ZL+") + r.sw, sx, y, body, C_TEXT, StringAlignmentNear, 145, 40);
+        combo_line(gr, r.key, kx, y, 112, rh - 8, body, C_TEXT, 28, 3);
+        combo_line(gr, std::wstring(L"R1+R2+L1+L2+") + r.ps, px, y, 186, rh - 8, body, C_TEXT, 25, 0);
+        combo_line(gr, std::wstring(L"RB+RT+LB+LT+") + r.xb, xx, y, 186, rh - 8, body, C_TEXT, 25, 1);
+        combo_line(gr, std::wstring(L"R+ZR+L+ZL+") + r.sw, sx, y, 186, rh - 8, body, C_TEXT, 25, 2);
+        {   /* faint dividers between the keyboard, the three pads and the action */
+            SolidBrush div(Color(40, 225, 214, 200));
+            for (float dx : { px - 10, xx - 10, sx - 10, ax - 12 }) gr.FillRectangle(&div, dx, y + 2, 1.0f, rh - 12);
+        }
         {   /* the action may take two lines in the narrower column */
             const std::wstring what = g_lang == LANG_AR ? L"\u202B" + std::wstring(r.what) + L"\u202C" : std::wstring(r.what);
             StringFormat sf; sf.SetLineAlignment(StringAlignmentCenter); sf.SetTrimming(StringTrimmingEllipsisWord);
             if (g_lang == LANG_AR) sf.SetFormatFlags(StringFormatFlagsDirectionRightToLeft);
-            SolidBrush tb(C_TEXT); gr.DrawString(what.c_str(), -1, &fsm, RectF(ax, y - 2, aw, 44), &sf, &tb);
+            SolidBrush tb(C_TEXT); gr.DrawString(what.c_str(), -1, &fsm, RectF(ax, y - 4, aw, rh - 4), &sf, &tb);
         }
-        y += 48;
+        y += rh;
     }
     gr.FillRectangle(&line, x, y - 4, w, 1.0f);
     text(gr, T(S_SC_PAD_NOTE), x, y + 6, fsm, C_DIM, StringAlignmentNear, w, 40);
@@ -2881,12 +3821,12 @@ void draw_mods(Graphics& gr, const Font& head, const Font& body, const Font& fsm
     button(gr,RectF(x+250,y,100,32),L"PNG",ID_TEX_FORMAT_PNG,body,!g.s.tex_dds,!extraction.running);
     button(gr,RectF(x+362,y,100,32),L"DDS",ID_TEX_FORMAT_DDS,body,g.s.tex_dds,!extraction.running);
     y+=44;
-    option_card(gr, x, y, w, 56, g.s.tex_replace, ID_TEX_REPLACE, T(S_TEX_REPLACE_T), T(S_TEX_REPLACE_D), body, fsm);
-    y += 62;
-    option_card(gr, x, y, w, 56, g.s.tex_dump, ID_TEX_DUMP, T(S_TEX_DUMP_T), T(S_TEX_DUMP_D), body, fsm);
-    y += 62;
-    option_card(gr, x, y, w, 56, g.s.tex_dump_all, ID_TEX_ALL, T(S_TEX_ALL_T), T(S_TEX_ALL_D), body, fsm);
-    y += 62;
+    option_card(gr, x, y, w, 68, g.s.tex_replace, ID_TEX_REPLACE, T(S_TEX_REPLACE_T), T(S_TEX_REPLACE_D), body, fsm);
+    y += 74;
+    option_card(gr, x, y, w, 68, g.s.tex_dump, ID_TEX_DUMP, T(S_TEX_DUMP_T), T(S_TEX_DUMP_D), body, fsm);
+    y += 74;
+    option_card(gr, x, y, w, 68, g.s.tex_dump_all, ID_TEX_ALL, T(S_TEX_ALL_T), T(S_TEX_ALL_D), body, fsm);
+    y += 74;
     button(gr, RectF(x, y, 260, 30), T(extraction.running?S_TEX_ALL_CANCEL:S_TEX_ALL_START), ID_TEX_ALL_RUN,
            body, false, extraction.running||g.s.tex_dump_all);
     if(extraction.running||extraction.finished){
@@ -2898,8 +3838,8 @@ void draw_mods(Graphics& gr, const Font& head, const Font& body, const Font& fsm
             extraction.failed||extraction.errors?C_RED_HI:C_OK,StringAlignmentNear,w,40);
     }
     y += 40;
-    text(gr, T(S_TEX_HOTKEY), x, y, fsm, C_TEXT, StringAlignmentNear, w, 20);
-    y += 22;
+    y += shortcut_block(gr, x, y - 2, w, sx(cv_launcher_stats::SHORTCUT_INGAME), T(S_SC_TEX),
+                        L"F9", L"R1+R2+L1+L2+□", L"RB+RT+LB+LT+X", L"R+ZR+L+ZL+Y", body, fsm) + 8;
     const std::wstring howto = g_lang == LANG_AR ? L"\u202B" + std::wstring(T(S_TEX_HOWTO)) + L"\u202C" : T(S_TEX_HOWTO);
     StringFormat sf; sf.SetAlignment(StringAlignmentNear); sf.SetLineAlignment(StringAlignmentNear);
     SolidBrush hb(C_DIM);
@@ -2912,14 +3852,14 @@ void draw_mods(Graphics& gr, const Font& head, const Font& body, const Font& fsm
  * list scrolling and always fits. */
 void draw_page_scroll(Graphics& gr, int pi)
 {
-    const float max = pi == P_PATCHES ? 0.0f : std::max(0.0f, g_page_end + 24 - PAGE_BOTTOM);
+    const float max = std::max(0.0f, g_page_end + 24 - PAGE_BOTTOM);
     g.page_scroll_max[pi] = max;
     if (g.page_scroll[pi] > max) { g.page_scroll[pi] = std::floor(max); InvalidateRect(g.hwnd, NULL, FALSE); }
     g.page_track = g.page_thumb = RectF();
     if (max <= 0) return;
     const float sc = g.page_scroll[pi];
     if (sc < max) {
-        LinearGradientBrush fade(PointF(0, PAGE_BOTTOM - 28), PointF(0, PAGE_BOTTOM + 1), Color(0, 21, 17, 17), C_BG);
+        LinearGradientBrush fade(PointF(0, PAGE_BOTTOM - 28), PointF(0, PAGE_BOTTOM + 1), Color(0, 8, 6, 7), Color(235, 8, 6, 7));
         gr.FillRectangle(&fade, (float)SIDE, PAGE_BOTTOM - 28, (float)(W - SIDE) - 14, 28.0f);
     }
     const float top = 8, track = PAGE_BOTTOM - 16, view = PAGE_BOTTOM;
@@ -2946,21 +3886,277 @@ void page_drag_to(int mouse_y)
     if (room > 0) page_scroll_to((mouse_y - g.page_grab - g.page_track.Y) / room * g.page_scroll_max[g.page]);
 }
 
+/* ---------------------------------------------------------------- layers, letters and the frame
+ * The window is composed from layers, all W x H, 32-bit, top-down:
+ *   g_px_bg      the opaque plate (cover-fitted JPEG, or the castle), made once
+ *   g_px_ui      the whole UI, drawn by paint() with GDI+ on a transparent layer (premultiplied)
+ *   g_px_static  plate + UI, composed once per paint()
+ *   frame        the DIB section the window shows: static + the drifting letters (+ PLAY's face)
+ * The letters sit between plate and UI. A timer tick that only moves them does not touch GDI+ or
+ * the UI: it copies g_px_static into the frame, blends ~125 small precomputed alpha masks
+ * (22 letters x 4 sub-pixel phases, 24 x 24) under the UI's alpha, and blits. The PLAY wipe
+ * redraws just that button's rectangle (280 x 50). Nothing is drawn while the window is hidden
+ * or minimised, the game runs, or "Animated background" is off (the letters then stay as they were). */
+const int MS = 24;   /* letter mask cell; the origin is column 12, the baseline row 18 */
+struct Letter { float bx, y, A, P, ph, fs, fph; int c; bool bright; float lastK; };
+std::vector<uint32_t> g_px_bg, g_px_ui, g_px_static, g_px_play;
+Bitmap* g_bm_ui = nullptr;
+HDC g_mem_dc = nullptr; HBITMAP g_dib = nullptr, g_dib_old = nullptr; uint32_t* g_px_frame = nullptr;
+bool g_bg_dirty = true, g_static_ok = false;
+std::vector<Letter> g_letters;
+uint8_t g_masks[22][4][MS * MS];
+uint32_t g_lcg = 5;
+double g_letter_t = 3.0;
+ULONGLONG g_anim_last = 0;
+float g_wipe_drawn = -1; bool g_wipe_drawn_gray = false;
+const char k_letter_set[] = "ABCDEFGHIKLMNOPRSTUVWY";
+
+double lcg_next() { g_lcg = g_lcg * 1664525u + 1013904223u; return g_lcg / 4294967296.0; }
+int lcg_pick() { return int(std::floor(lcg_next() * 22)); }
+
+void letters_build()
+{
+    g_letters.clear(); g_lcg = 5;
+    for (int row = 0; row < 9; row++) {
+        double x = 20 + lcg_next() * 40;
+        while (x < W + 20) {
+            Letter o{};
+            o.bx = float(x); o.y = float(38 + row * 97 + (lcg_next() - .5) * 6); o.c = lcg_pick();
+            o.A = float(8 + lcg_next() * 26); o.P = float(18 + lcg_next() * 24); o.ph = float(lcg_next() * 6.28);
+            o.fs = float(.08 + lcg_next() * .12); o.fph = float(lcg_next() * 6.28); o.bright = lcg_next() < .07; o.lastK = 1;
+            g_letters.push_back(o);
+            x += 70 + lcg_next() * 75;
+        }
+    }
+    const wchar_t* cn_ = cond_family_name();
+    const wchar_t* const cands[] = { L"Bahnschrift Light SemiCondensed", L"Bahnschrift Light", cn_ ? cn_ : family(false, LANG_EN) };
+    const wchar_t* pick_name = cands[2];
+    for (const wchar_t* c : { cands[0], cands[1] }) { FontFamily t(c); if (t.IsAvailable()) { pick_name = c; break; } }
+    FontFamily fam(pick_name, ui_fc(pick_name));
+    const int style = fam.IsStyleAvailable(FontStyleRegular) ? FontStyleRegular : FontStyleBold;
+    Font f(&fam, 15, style, UnitPixel);
+    const float asc = f.GetSize() * fam.GetCellAscent(style) / fam.GetEmHeight(style);
+    StringFormat tf(StringFormat::GenericTypographic()); tf.SetFormatFlags(StringFormatFlagsNoWrap | StringFormatFlagsMeasureTrailingSpaces);
+    SolidBrush white(Color(255, 255, 255, 255));
+    memset(g_masks, 0, sizeof g_masks);
+    for (int li = 0; li < 22; li++) for (int ph = 0; ph < 4; ph++) {
+        Bitmap bm(MS, MS, PixelFormat32bppPARGB);
+        Graphics g2(&bm); g2.Clear(Color(0, 0, 0, 0)); g2.SetTextRenderingHint(TextRenderingHintAntiAlias);
+        const wchar_t ch = wchar_t(k_letter_set[li]); RectF m;
+        g2.MeasureString(&ch, 1, &f, PointF(0, 0), &tf, &m);
+        g2.DrawString(&ch, 1, &f, PointF(12 + ph / 4.f - m.Width / 2, 18 - asc), &tf, &white);
+        BitmapData bd{}; Rect lr(0, 0, MS, MS);
+        if (bm.LockBits(&lr, ImageLockModeRead, PixelFormat32bppPARGB, &bd) == Ok) {
+            for (int j = 0; j < MS; j++) { const uint32_t* row = (const uint32_t*)((const BYTE*)bd.Scan0 + j * bd.Stride); for (int i = 0; i < MS; i++) g_masks[li][ph][j * MS + i] = uint8_t(row[i] >> 24); }
+            bm.UnlockBits(&bd);
+        }
+    }
+}
+
+bool ensure_surfaces()
+{
+    if (g_bm_ui && g_mem_dc && g_dib) return true;
+    const size_t n = size_t(W) * H;
+    g_px_bg.assign(n, 0xFF000000u); g_px_ui.assign(n, 0); g_px_static.assign(n, 0xFF000000u);
+    delete g_bm_ui; g_bm_ui = new Bitmap(W, H, W * 4, PixelFormat32bppPARGB, (BYTE*)g_px_ui.data());
+    if (g_bm_ui->GetLastStatus() != Ok) { delete g_bm_ui; g_bm_ui = nullptr; return false; }
+    HDC sdc = GetDC(NULL);
+    BITMAPINFO bi = {}; bi.bmiHeader.biSize = sizeof bi.bmiHeader; bi.bmiHeader.biWidth = W; bi.bmiHeader.biHeight = -H;
+    bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    g_dib = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    g_mem_dc = CreateCompatibleDC(sdc);
+    ReleaseDC(NULL, sdc);
+    if (!g_dib || !g_mem_dc || !bits) return false;
+    g_px_frame = (uint32_t*)bits; g_dib_old = (HBITMAP)SelectObject(g_mem_dc, g_dib);
+    letters_build();
+    g_bg_dirty = true;
+    return true;
+}
+void release_surfaces()
+{
+    if (g_mem_dc) { if (g_dib_old) SelectObject(g_mem_dc, g_dib_old); DeleteDC(g_mem_dc); g_mem_dc = nullptr; }
+    if (g_dib) { DeleteObject(g_dib); g_dib = nullptr; }
+    g_px_frame = nullptr; delete g_bm_ui; g_bm_ui = nullptr;
+    delete g_plate; g_plate = nullptr;
+}
+
+/* The plate, scaled to cover the whole window (cropped, centred); the castle when the plate is missing. */
+void render_bg()
+{
+    if (!g_bg_dirty) return;
+    g_bg_dirty = false;
+    Bitmap bm(W, H, W * 4, PixelFormat32bppPARGB, (BYTE*)g_px_bg.data());
+    Graphics gr(&bm);
+    gr.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+    gr.SetPixelOffsetMode(PixelOffsetModeHalf);
+    SolidBrush base(C_BG); gr.FillRectangle(&base, 0, 0, W, H);
+    if (g_plate && g_plate->GetWidth() && g_plate->GetHeight()) {
+        const float pw = float(g_plate->GetWidth()), ph = float(g_plate->GetHeight());
+        const float sc = std::max(W / pw, H / ph), dw = pw * sc, dh = ph * sc;
+        ImageAttributes ia; ia.SetWrapMode(WrapModeTileFlipXY);
+        gr.DrawImage(g_plate, RectF((W - dw) / 2, (H - dh) / 2, dw, dh), 0, 0, pw, ph, UnitPixel, &ia);
+    } else if (g.castle) {
+        image_fit(gr, g.castle, RectF(float(SIDE), 0, float(W - SIDE), PAGE_BOTTOM), true);
+        SolidBrush shade(Color(195, 12, 13, 16)); gr.FillRectangle(&shade, float(SIDE), 0.f, float(W - SIDE), PAGE_BOTTOM);
+    }
+    {   /* a dark veil over the page area keeps text readable over the rock */
+        SolidBrush veil(Color(89, 8, 6, 7)); gr.FillRectangle(&veil, float(SIDE), 0.f, float(W - SIDE), float(H));
+    }
+    for (auto& p : g_px_bg) p |= 0xFF000000u;
+}
+
+/* plate + UI (premultiplied) -> g_px_static; every pixel opaque */
+void compose_static()
+{
+    const size_t n = size_t(W) * H;
+    const uint32_t* bg = g_px_bg.data(); const uint32_t* ui = g_px_ui.data(); uint32_t* out = g_px_static.data();
+    for (size_t i = 0; i < n; i++) {
+        const uint32_t u = ui[i], a = u >> 24;
+        if (a == 0) { out[i] = bg[i]; continue; }
+        if (a == 255) { out[i] = u; continue; }
+        const uint32_t b = bg[i], inv = 255 - a;
+        const uint32_t r = std::min(255u, (((b >> 16) & 255) * inv + 127) / 255 + ((u >> 16) & 255));
+        const uint32_t gg = std::min(255u, (((b >> 8) & 255) * inv + 127) / 255 + ((u >> 8) & 255));
+        const uint32_t bl = std::min(255u, ((b & 255) * inv + 127) / 255 + (u & 255));
+        out[i] = 0xFF000000u | (r << 16) | (gg << 8) | bl;
+    }
+    g_static_ok = true;
+}
+
+/* The letters over the frame (which holds the static composite), under the UI's alpha. */
+void letters_blend(bool advance)
+{
+    for (Letter& o : g_letters) {
+        const double Ts = g_letter_t;
+        const float k = float((std::sin(Ts * o.fs * 6.28 + o.fph) + 1) / 2);
+        if (advance) { if (k < .03f && o.lastK >= .03f) o.c = lcg_pick(); o.lastK = k; }
+        const float a = (o.bright ? .25f + .4f * k : .06f + .2f * k) * .7f;   /* calmer: 30% less than the first look */
+        const int A8 = int(a * 255 + .5f);
+        const float xs = o.bx + o.A * float(std::sin(Ts * 6.28 / o.P + o.ph));
+        const int ix = int(std::floor(xs)), phase = std::min(3, int((xs - ix) * 4)), yr = int(std::floor(o.y + .5f));
+        const int cr = o.bright ? 225 : 175, cg = o.bright ? 215 : 165, cb = o.bright ? 210 : 165;
+        const uint8_t* mask = g_masks[o.c][phase];
+        const int x0 = ix - 12, y0 = yr - 18;
+        for (int j = 0; j < MS; j++) {
+            const int py = y0 + j; if (py < 0 || py >= H) continue;
+            for (int i = 0; i < MS; i++) {
+                const int m = mask[j * MS + i]; if (!m) continue;
+                const int px = x0 + i; if (px < 0 || px >= W) continue;
+                const size_t at = size_t(py) * W + px;
+                const uint32_t u = g_px_ui[at], ua = u >> 24;
+                if (ua == 255) continue;
+                const int ea = (m * A8 + 127) / 255;
+                const uint32_t b = g_px_bg[at];
+                const int br = (b >> 16) & 255, bgc = (b >> 8) & 255, bb = b & 255;
+                const int lr = br + ((cr - br) * ea) / 255, lg = bgc + ((cg - bgc) * ea) / 255, lb = bb + ((cb - bb) * ea) / 255;
+                const uint32_t inv = 255 - ua;
+                const uint32_t r = std::min(255u, (lr * inv + 127) / 255 + ((u >> 16) & 255));
+                const uint32_t gg = std::min(255u, (lg * inv + 127) / 255 + ((u >> 8) & 255));
+                const uint32_t bl = std::min(255u, (lb * inv + 127) / 255 + (u & 255));
+                g_px_frame[at] = 0xFF000000u | (r << 16) | (gg << 8) | bl;
+            }
+        }
+    }
+}
+
+bool play_rect(RECT* rc)
+{
+    if (!g_play.valid || !g_play.dynamic) return false;
+    rc->left = std::max(0, int(floorf(g_play.r.X + .5f))); rc->top = std::max(0, int(floorf(g_play.r.Y + .5f)));
+    rc->right = std::min<int>(W, int(floorf(g_play.r.X + g_play.r.Width + .5f))); rc->bottom = std::min<int>(H, int(floorf(g_play.r.Y + g_play.r.Height + .5f)));
+    return rc->right > rc->left && rc->bottom > rc->top;
+}
+/* PLAY's face (opaque) at the current wipe position, drawn small and copied over the frame. */
+void play_blit()
+{
+    RECT rc;
+    if (!play_rect(&rc)) return;
+    const int w = rc.right - rc.left, h = rc.bottom - rc.top;
+    g_px_play.assign(size_t(w) * h, 0);
+    {
+        Bitmap bm(w, h, w * 4, PixelFormat32bppPARGB, (BYTE*)g_px_play.data());
+        Graphics gr(&bm);
+        gr.SetSmoothingMode(SmoothingModeAntiAlias); gr.SetTextRenderingHint(TextRenderingHintAntiAlias);
+        gr.TranslateTransform(float(-rc.left), float(-rc.top));
+        play_face_draw(gr, g_play.r, g_play.label, true);
+    }
+    for (int j = 0; j < h; j++) {
+        const uint32_t* s = &g_px_play[size_t(j) * w]; uint32_t* d = &g_px_frame[size_t(rc.top + j) * W + rc.left];
+        for (int i = 0; i < w; i++) {
+            const uint32_t u = s[i], a = u >> 24;
+            if (a == 255) { d[i] = u; continue; }
+            if (a == 0) continue;
+            const uint32_t inv = 255 - a, b = d[i];
+            const uint32_t r = std::min(255u, (((b >> 16) & 255) * inv + 127) / 255 + ((u >> 16) & 255));
+            const uint32_t gg = std::min(255u, (((b >> 8) & 255) * inv + 127) / 255 + ((u >> 8) & 255));
+            const uint32_t bl = std::min(255u, ((b & 255) * inv + 127) / 255 + (u & 255));
+            d[i] = 0xFF000000u | (r << 16) | (gg << 8) | bl;
+        }
+    }
+    g_wipe_drawn = g_wipe.q; g_wipe_drawn_gray = g_wipe.gray;
+}
+/* only == null: the whole frame (static + letters + PLAY); else just that rectangle (the PLAY wipe). */
+void compose_frame(const RECT* only, bool advance)
+{
+    if (!g_static_ok || !g_px_frame) return;
+    if (!only) { memcpy(g_px_frame, g_px_static.data(), size_t(W) * H * 4); letters_blend(advance); }
+    else for (int y = only->top; y < only->bottom; y++) memcpy(&g_px_frame[size_t(y) * W + only->left], &g_px_static[size_t(y) * W + only->left], size_t(only->right - only->left) * 4);
+    play_blit();
+}
+void present(HDC hdc, const RECT* only)
+{
+    if (!g_mem_dc || !g_static_ok) return;
+    RECT cl{}; GetClientRect(g.hwnd, &cl);
+    if (cl.right == W && cl.bottom == H) {   /* 1:1, no resampling */
+        if (only) BitBlt(hdc, only->left, only->top, only->right - only->left, only->bottom - only->top, g_mem_dc, only->left, only->top, SRCCOPY);
+        else BitBlt(hdc, 0, 0, W, H, g_mem_dc, 0, 0, SRCCOPY);
+    } else if (cl.right > 0 && cl.bottom > 0) {
+        SetStretchBltMode(hdc, HALFTONE); SetBrushOrgEx(hdc, 0, 0, NULL);
+        StretchBlt(hdc, 0, 0, cl.right, cl.bottom, g_mem_dc, 0, 0, W, H, SRCCOPY);
+    }
+}
+/* The 30 ms timer: moves the letters (about 30 fps) and the PLAY wipe, straight to the window. */
+void anim_tick()
+{
+    if (!g.hwnd || !g_static_ok) return;
+    const bool visible = IsWindowVisible(g.hwnd) && !IsIconic(g.hwnd);
+    if (!visible) { g_anim_last = 0; return; }
+    const ULONGLONG now = GetTickCount64();
+    wipe_sync(now);
+    bool letters = false;
+    if (g.s.anim_bg && !g.running && !g_letters.empty()) {
+        if (!g_anim_last) g_anim_last = now;
+        if (now - g_anim_last >= 33) { g_letter_t += double(std::min<ULONGLONG>(now - g_anim_last, 100)) / 1000.0; g_anim_last = now; letters = true; }
+    } else g_anim_last = 0;
+    RECT rc;
+    const bool wipe = play_rect(&rc) && (g_wipe.q != g_wipe_drawn || g_wipe.gray != g_wipe_drawn_gray);
+    if (!letters && !wipe) return;
+    HDC dc = GetDC(g.hwnd);
+    if (!dc) return;
+    if (letters) { compose_frame(nullptr, true); present(dc, nullptr); }
+    else { compose_frame(&rc, false); present(dc, &rc); }
+    ReleaseDC(g.hwnd, dc);
+}
+
 void paint(HDC hdc)
 {
-    Bitmap back(W, H, PixelFormat32bppPARGB);
-    Graphics gr(&back);
+    if (!ensure_surfaces()) return;
+    ui_fonts_build();
+    render_bg();
+    g_play.valid = false; g_play_static = upd_modal() || g.open_dd >= 0;
+    Graphics gr(g_bm_ui);
+    gr.Clear(Color(0, 0, 0, 0));   /* the UI layer is transparent: the plate and the letters show through */
     gr.SetSmoothingMode(SmoothingModeAntiAlias);
-    gr.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
+    gr.SetTextRenderingHint(TextRenderingHintAntiAlias);   /* ClearType needs an opaque surface; no grid fitting: smoother small text */
     gr.SetInterpolationMode(InterpolationModeHighQualityBicubic);
-    SolidBrush bg(C_BG); gr.FillRectangle(&bg, 0, 0, W, H);
-    if(g.castle){image_fit(gr,g.castle,RectF(float(SIDE),0,float(W-SIDE),PAGE_BOTTOM),true);SolidBrush shade(Color(195,12,13,16));gr.FillRectangle(&shade,float(SIDE),0.f,float(W-SIDE),PAGE_BOTTOM);}
     g.hits.clear();
 
-    FontFamily serif(family(true, g_lang)), sans(family(false, g_lang));
+    const wchar_t* sans_name = family(false, g_lang);
+    FontFamily serif(family(true, g_lang)), sans(sans_name, ui_fc(sans_name));
     Font fTitle(&serif, 22, FontStyleBold, UnitPixel), fTitle2(&serif, 17, FontStyleBold, UnitPixel);
-    Font fNav(&sans, 15, FontStyleRegular, UnitPixel), fHead(&serif, 18, FontStyleRegular, UnitPixel);
-    Font fBody(&sans, 14, FontStyleRegular, UnitPixel), fSmall(&sans, 12, FontStyleRegular, UnitPixel);
+    Font fNav(&sans, 16, FontStyleRegular, UnitPixel), fHead(&serif, 18, FontStyleRegular, UnitPixel);
+    Font fBody(&sans, 15, FontStyleRegular, UnitPixel), fSmall(&sans, 13, FontStyleRegular, UnitPixel);
     Font fCode(&serif, 18, FontStyleBold, UnitPixel), fBig(&serif, 22, FontStyleBold, UnitPixel);
     Font fCol(&serif, 15, FontStyleBold, UnitPixel);
 
@@ -3034,7 +4230,7 @@ void paint(HDC hdc)
         const bool scroll = n > vis;
         const float iw = scroll ? bw - 16 : bw;
         RectF box(x, y, bw, vis * 28.0f);
-        SolidBrush lb(Color(255, 34, 28, 28)); gr.FillRectangle(&lb, box);
+        SolidBrush lb(Color(250, 17, 13, 14)); gr.FillRectangle(&lb, box);
         /* remove underlying hits so clicks land on the list */
         g.hits.clear();
         hit(box.X, box.Y, box.Width, box.Height, ID_DD_LIST);
@@ -3042,9 +4238,12 @@ void paint(HDC hdc)
             const int i = g.dd_scroll + r;
             RectF ir(x, y + r * 28.0f, iw, 28);
             bool hot = g.hover == ID_DD_ITEM + i;
-            if (hot || i == sel) { SolidBrush hb(hot ? Color(255, 70, 24, 24) : Color(255, 46, 30, 30)); gr.FillRectangle(&hb, ir); }
+            if (hot || i == sel) {
+                SolidBrush hb(hot ? Color(96, 214, 8, 46) : Color(52, 214, 8, 46)); gr.FillRectangle(&hb, ir);
+                SolidBrush rb(C_RED); gr.FillRectangle(&rb, ir.X, ir.Y, 2.f, ir.Height);
+            }
             if (!item_lang.empty()) {
-                FontFamily ff(family(false, item_lang[i])); Font f(&ff, 14, FontStyleRegular, UnitPixel);
+                const wchar_t* in_ = family(false, item_lang[i]); FontFamily ff(in_, ui_fc(in_)); Font f(&ff, 15, FontStyleRegular, UnitPixel);
                 text(gr, items[i], ir.X + 8, ir.Y, f, C_TEXT, StringAlignmentNear, ir.Width - 12, ir.Height);
             } else
                 text(gr, items[i], ir.X + 8, ir.Y, fBody, C_TEXT, StringAlignmentNear, ir.Width - 12, ir.Height);
@@ -3064,11 +4263,13 @@ void paint(HDC hdc)
             const float ty = top + 16 + (track - th) * g.dd_scroll / (float)(n - vis);
             SolidBrush thumb(Color(255, 90, 80, 78)); gr.FillRectangle(&thumb, sx + 4, ty, 8.0f, th);
         }
-        Pen lp(C_RED, 1); gr.DrawRectangle(&lp, box.X, box.Y, box.Width - 1, box.Height - 1);
+        Pen lp(Color(110, 225, 214, 200), 1); gr.DrawRectangle(&lp, box.X, box.Y, box.Width - 1, box.Height - 1);
     }
 
-    Graphics screen(hdc);RECT client{};GetClientRect(g.hwnd,&client);if(client.right==W&&client.bottom==H){screen.DrawImage(&back,0,0,W,H);return;}   /* 1:1, no resampling */
-    screen.SetInterpolationMode(InterpolationModeHighQualityBicubic);screen.DrawImage(&back,RectF(0,0,float(client.right),float(client.bottom)));
+    wipe_sync(GetTickCount64());
+    compose_static();
+    compose_frame(nullptr, false);
+    present(hdc, nullptr);
 }
 
 int hit_at(int x, int y)
@@ -3281,7 +4482,7 @@ void quit_game()
 {
     InterlockedExchange(&g_quit_all, 1);
     if (rsx_d3d12_window()) rsx_d3d12_close();
-    else ExitProcess(0);   /* still booting: nothing to close yet */
+    else { stats_stop(); ExitProcess(0); }   /* still booting: nothing to close yet */
 }
 void start_game();
 int prepare_eboot();
@@ -3301,11 +4502,15 @@ void changed()
 }
 
 /* The SRT's size and opacity, and the vibration strength (Controles). */
-void update_srt_slider(int id,int x) {
+void update_srt_slider(int id,int x,int y) {
     const RectF r=srt_slider_rect(id);
     const bool audio=is_audio_slider(id);
     int& value=id==ID_AUDIO_MUSIC?g.s.music_volume:id==ID_AUDIO_SFX?g.s.sfx_volume:id==ID_AUDIO_VOICE?g.s.voice_volume:id==ID_RUMBLE?g.s.rumble:id==ID_SRT_SCALE?g.s.srt_scale:id==ID_SRT_INV_SCALE?g.s.srt_inventory_scale:g.s.srt_opacity;
-    const int next=cv_launcher_controls::slider_value(float(x),r.X+8,r.Width-16,(id==ID_SRT_SCALE||id==ID_SRT_INV_SCALE)?50:0,(audio||id==ID_SRT_OPACITY)?100:200);
+    int next;
+    if(id==ID_RUMBLE){   /* upright: the bottom is 0%, the top 200% (y in window coordinates, the slider in page coordinates) */
+        const float top=r.Y+10,len=r.Height-20,py=float(y)+g.page_scroll[g.page];
+        next=cv_launcher_controls::slider_value(top+len-py,0,len,0,200);
+    } else next=cv_launcher_controls::slider_value(float(x),r.X+8,r.Width-16,(id==ID_SRT_SCALE||id==ID_SRT_INV_SCALE)?50:0,(audio||id==ID_SRT_OPACITY)?100:200);
     if(next==value)return;
     value=next;g.srt_drag_dirty=true;
     if(audio)cv_enhanced_set(id==ID_AUDIO_MUSIC?8:id==ID_AUDIO_VOICE?15:9,value);else if(id==ID_RUMBLE)set_rumble_env();else set_srt_env();
@@ -3468,6 +4673,7 @@ void click(int id)
     else if(id==ID_FOCUS_PAUSE){g.s.focus_pause=!g.s.focus_pause;changed();}
     else if(id==ID_UPD_TOGGLE){g.s.check_updates=!g.s.check_updates;changed();}
     else if(id==ID_DISCORD){g.s.discord=!g.s.discord;changed();}
+    else if(id==ID_ANIM_BG){g.s.anim_bg=!g.s.anim_bg;changed();}
     else if(id==ID_UPD_CHECK&&!g.running)upd_check(true);
     else if(id==ID_ITEMS_ENABLE){g.s.items_menu=!g.s.items_menu;cv_item_menu_enable(g.s.items_menu);changed();}
     else if(id==ID_SHOT_OPEN){const fs::path d=fs::path(ini_path()).parent_path()/L"screenshots";std::error_code ec;fs::create_directories(d,ec);open_in_explorer(d.wstring());}
@@ -3676,7 +4882,7 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     case WM_MOUSEMOVE: {
         if(g_upd.notes_drag){upd_notes_drag_to(float(logical_y(GET_Y_LPARAM(lp))));return 0;}
         if(g.srt_layout_drag>=0){move_srt_preview(logical_x(GET_X_LPARAM(lp)),logical_y(GET_Y_LPARAM(lp)));return 0;}
-        if(g.srt_drag>=0) {update_srt_slider(g.srt_drag,logical_x(GET_X_LPARAM(lp)));SetCursor(LoadCursor(NULL,IDC_HAND));return 0;}
+        if(g.srt_drag>=0) {update_srt_slider(g.srt_drag,logical_x(GET_X_LPARAM(lp)),logical_y(GET_Y_LPARAM(lp)));SetCursor(LoadCursor(NULL,IDC_HAND));return 0;}
         if (g.page_drag) { page_drag_to(logical_y(GET_Y_LPARAM(lp))); return 0; }
         int id = hit_at(logical_x(GET_X_LPARAM(lp)), logical_y(GET_Y_LPARAM(lp)));
         if (id != g.hover) { g.hover = id; InvalidateRect(h, NULL, FALSE); }
@@ -3733,7 +4939,7 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         }
         if(g.open_dd<0&&((g.page==P_SRT&&(id==ID_SRT_SCALE||id==ID_SRT_OPACITY||id==ID_SRT_INV_SCALE))||(g.page==P_CONTROLES&&id==ID_RUMBLE)||(g.page==P_JOGO&&is_audio_slider(id)))) {
             g.srt_drag=id;g.srt_drag_dirty=false;SetCapture(h);
-            update_srt_slider(id,logical_x(GET_X_LPARAM(lp)));InvalidateRect(h,NULL,FALSE);return 0;
+            update_srt_slider(id,logical_x(GET_X_LPARAM(lp)),logical_y(GET_Y_LPARAM(lp)));InvalidateRect(h,NULL,FALSE);return 0;
         }
         if (id == ID_PAGE_THUMB) {
             g.page_drag = true; g.page_grab = logical_y(GET_Y_LPARAM(lp)) - g.page_thumb.Y; SetCapture(h);
@@ -3750,7 +4956,7 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         if(g_upd.notes_drag){g_upd.notes_drag=false;ReleaseCapture();InvalidateRect(h,nullptr,FALSE);return 0;}
         if(g.srt_layout_drag>=0){finish_srt_drag();return 0;}
         if (g.page_drag) { g.page_drag = false; ReleaseCapture(); InvalidateRect(h, NULL, FALSE); return 0; }
-        if(g.srt_drag>=0) {update_srt_slider(g.srt_drag,logical_x(GET_X_LPARAM(lp)));finish_srt_drag();return 0;}break;
+        if(g.srt_drag>=0) {update_srt_slider(g.srt_drag,logical_x(GET_X_LPARAM(lp)),logical_y(GET_Y_LPARAM(lp)));finish_srt_drag();return 0;}break;
     case WM_CAPTURECHANGED: case WM_CANCELMODE: g_upd.notes_drag=false;g.page_drag = false; finish_srt_drag();return 0;
     case WM_KEYDOWN: case WM_SYSKEYDOWN:
         if (upd_modal() && m == WM_KEYDOWN) {   /* Esc: Agora nao / Fechar; Enter: Instalar */
@@ -3808,6 +5014,7 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
             if (GetForegroundWindow() == h || IsWindowVisible(h)) show_menu();
             return 0;
         }
+        if (wp == 1) { stats_tick(); anim_tick(); }
         if (g.running) {   /* L2+R3+R1, all on the same controller, toggles the menu. */
             uint32_t test_combo=0;int test_input=PAD_KIND_NONE;
             for(int i=0;i<PAD_PHYS_MAX;i++){PadPhys p{};if(pad_phys_poll(i,&p)&&cv_launcher_controls::chord_active(p.buttons,cv_launcher_controls::test_chord)){test_combo|=1u<<i;if(!(g.test_combo_prev&(1u<<i)))test_input=p.kind;}}
@@ -4285,7 +5492,7 @@ void start_game()
     set_env_default("GCM_PARK_GRACE_MS", "5000");
     set_env_default("PS3_TITLE", "Resident Evil Code: Veronica X");
     refresh_game_menu_language();
-    g.running = true;
+    g.running = true; stats_start();
     g.applied_mode = s.mode; g.applied_res = s.res; g.applied_aa = s.aa;
     g_rsx_menu_hook = menu_hook;
     g_rsx_key_hook = key_hook;
@@ -4310,7 +5517,11 @@ DWORD WINAPI launcher_thread(void*)
     set_icon_env();   /* the button capture below reads the layout it implies */
     set_rumble_env();
     g.banner = load_png("BANNER");
+    if (!g.banner) g.banner = load_png("CV_LOADING_ART");
     g.castle=load_png("LAUNCHER_CASTLE");
+    g_plate=load_png("LAUNCHER_BG");
+    g_hud_prev=load_png("HUD_PREVIEW");
+    stats_load();
     if(Bitmap* full=load_png("LAUNCHER_LOGO")){
         // Remove only the exported transparent padding in the UI's bitmap;
         // the approved source PNG is kept byte-for-byte in launcher_art.
@@ -4380,6 +5591,7 @@ DWORD WINAPI launcher_thread(void*)
     image_fit_forget();
     delete g.brand_logo;g.brand_logo=nullptr;
     delete g.castle;g.castle=nullptr;for(int i=0;i<3;i++){delete g.cover[i];delete g.cover_bg[i];g.cover[i]=g.cover_bg[i]=nullptr;}
+    release_surfaces(); g_uf = UiFonts{}; g_adv_cache.clear();   /* GDI+ objects go before GDI+ does */
     cv_item_menu::release();cv_archives_release();cv_title_return_release();   /* the menus' images and embedded fonts go before GDI+ does */
     GdiplusShutdown(gtok);
     return 0;
@@ -4531,6 +5743,7 @@ static void snapshot_start_env()
  * ends this process. Not when the launcher itself was closed: that quits all. */
 extern "C" void cv_launcher_relaunch(void)
 {
+    stats_stop();   /* the new launcher reads the file: the session must be in it first */
     if (g_quit_all || g_start_env.size() < 2) return;
     wchar_t self[MAX_PATH];
     if (!GetModuleFileNameW(NULL, self, MAX_PATH)) return;
@@ -4540,6 +5753,14 @@ extern "C" void cv_launcher_relaunch(void)
                        g_start_cwd.empty() ? NULL : g_start_cwd.c_str(), &si, &pi)) {
         CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
     }
+}
+
+/* A return to the title screen was confirmed in the launcher's box (cv_title_return.cpp): one "reset". */
+extern "C" void cv_stats_reset_confirmed(void)
+{
+    std::lock_guard<std::mutex> lock(g_stats_mx);
+    g_stats.resets = sat_add(g_stats.resets, 1);
+    stats_save_locked();
 }
 
 extern "C" int cv_launcher_run(char* eboot_out, size_t cap)
