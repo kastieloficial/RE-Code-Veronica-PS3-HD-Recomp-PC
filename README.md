@@ -17,18 +17,18 @@ Replay the PS3 version on PC. Practice routes with a native SRT, room selection 
 > [!IMPORTANT]
 > **No game files are included.** This repository and its releases contain only the port: no game data, no game executable and no code generated from it. You need your **own original copy** of the PS3 game (PSN release). *Resident Evil*, *Code: Veronica* and all related names, characters and images are trademarks and copyrights of **Capcom**. This is a fan project. It is **not affiliated with, authorized or endorsed by Capcom or Sony Interactive Entertainment**.
 
-## Downloads — v2.4.17
+## Downloads — v2.4.18
 
-**v2.4.17:** truly smooth 60 FPS with VSync (the game clock follows the monitor's refresh, at 60 and 120 Hz), custom per-boss health bars in the SRT, rebindable shortcut keys, custom cursors throughout the port, new tabs and save search in **F7**, PC keyboard typing on the in-game computers, and many stability fixes. Each region has **a single executable** that runs on processors with or without AVX2.
+**v2.4.18:** new bonus appearance **CJ** (Carl Johnson) for Claire, Chris and Steve, with his own voice when hurt (zombie bite, fire and enemy hits); every other appearance keeps the original voices. Includes everything from v2.4.17: truly smooth 60 FPS with VSync, custom per-boss health bars in the SRT, rebindable shortcut keys, custom cursors throughout the port, new tabs and save search in **F7**, and PC keyboard typing on the in-game computers. Each region has **a single executable** that runs on processors with or without AVX2.
 
-Special thanks to **[Lyxodius](https://github.com/Lyxodius)** for **[PR #36](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/pull/36)**. Read this release's [English/Portuguese changelog](projects/code_veronica/distribution/NOTAS-RELEASE-v2.4.17.md) and the [notes of every release](projects/code_veronica/distribution/).
+Special thanks to **[Lyxodius](https://github.com/Lyxodius)** for **[PR #36](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/pull/36)**. Read this release's [English/Portuguese changelog](projects/code_veronica/distribution/NOTAS-RELEASE-v2.4.18.md) and the [notes of every release](projects/code_veronica/distribution/).
 
-[**CodeVeronica-PC-v2.4.17**](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases/tag/v2.4.17)
+[**CodeVeronica-PC-v2.4.18**](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases/tag/v2.4.18)
 
 | Download | Contents |
 |---|---|
-| [CodeVeronica-PC-v2.4.17.zip](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases/download/v2.4.17/CodeVeronica-PC-v2.4.17.zip) | Windows port with launcher and EU/JP/US support. Extract everything and open **Code Veronica.exe**. |
-| [Veronica-PKG-Extractor-v1.0.1.zip](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases/download/v2.4.17/Veronica-PKG-Extractor-v1.0.1.zip) | Optional tool that turns your own PKG into a game folder, as a separate ZIP. RPCS3 extraction is also supported. |
+| [CodeVeronica-PC-v2.4.18.zip](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases/download/v2.4.18/CodeVeronica-PC-v2.4.18.zip) | Windows port with launcher and EU/JP/US support. Extract everything and open **Code Veronica.exe**. |
+| [Veronica-PKG-Extractor-v1.0.1.zip](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases/download/v2.4.18/Veronica-PKG-Extractor-v1.0.1.zip) | Optional tool that turns your own PKG into a game folder, as a separate ZIP. RPCS3 extraction is also supported. |
 | [HD texture pack (Google Drive)](https://drive.google.com/file/d/1t6yVG1yEC5dl3Td6jT4rhFj1EEwmbsAZ/view?usp=sharing) | Optional community HD textures for the US, EU and JP versions, adapted to this project. Credits, channels and install steps: [TEXTURAS-HD-COMUNIDADE.md](projects/code_veronica/TEXTURAS-HD-COMUNIDADE.md). |
 | [CodeVeronica-LiveSplit-Speedrun-v1.0.zip](https://github.com/kastiellcontato-design/Code-Veronica-Recomp/releases/download/v1.0/CodeVeronica-LiveSplit-Speedrun-v1.0.zip) | Previous LiveSplit Any%/S-Rank split lists and setup instructions. |
 
@@ -137,7 +137,7 @@ NPEB00553\            (or NPUB30467 / NPJB00135)
 **Step by step**
 
 1. **Get the game folder from your PKG. Choose either method:**
-   - **Veronica PKG Extractor (optional, separate download):** download `Veronica-PKG-Extractor-v1.0.1.zip` from the project's [Releases](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases), alongside `CodeVeronica-PC-v2.4.17.zip`. Unzip the tool, open `VeronicaPKGExtractor.exe`, drop or select your PKG, choose a destination and click **Extract PKG**. It creates the `NPEB00553`, `NPUB30467` or `NPJB00135` folder with the original package files. Add that folder to the launcher. This tool is only for the three supported Code Veronica PSN base releases, version 01.00.
+   - **Veronica PKG Extractor (optional, separate download):** download `Veronica-PKG-Extractor-v1.0.1.zip` from the project's [Releases](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases), alongside `CodeVeronica-PC-v2.4.18.zip`. Unzip the tool, open `VeronicaPKGExtractor.exe`, drop or select your PKG, choose a destination and click **Extract PKG**. It creates the `NPEB00553`, `NPUB30467` or `NPJB00135` folder with the original package files. Add that folder to the launcher. This tool is only for the three supported Code Veronica PSN base releases, version 01.00.
    - **RPCS3:** install your PKG using *File → Install Packages/Raps/Edats*. The game folder is at `RPCS3\dev_hdd0\game\NPEB00553` (or `NPUB30467` / `NPJB00135`). Add that folder to the launcher. RPCS3 is only needed for this preparation step.
    Both methods produce the game folder the port needs. **You only need one method.** If your game is already extracted, the extractor download is unnecessary. The launcher does not open PKGs directly, and the extractor does not create RAP licenses.
 2. **Find your license (`.rap`)** for the European and American versions. It is the `.rap` file of the account that bought the game. In RPCS3 it is in `dev_hdd0\home\00000001\exdata`, with the title ID in its name (for example `EP0102-NPEB00553_00-…​.rap`). If the `.rap` file is inside the game folder, the launcher finds it on its own. **Japanese version:** both editions are supported. The free-licence edition does not need a `.rap`; the paid PSN edition does, just like EU/US.
@@ -435,6 +435,7 @@ Other test targets (for example `code_veronica_launcher_cache_tests`) are listed
 - **aikatore and contributors**: [recvx-enhanced-port](https://github.com/aikatore/recvx-enhanced-port) (MIT), for room location labels and as a reference for in-between frames.
 
 - **HD texture pack (optional download):** textures by **ewgeha**, **SonicB00M** and **JuanchoTexHD**, adapted to the PS3 version by Kastiel. Full credits and links: [TEXTURAS-HD-COMUNIDADE.md](projects/code_veronica/TEXTURAS-HD-COMUNIDADE.md).
+- **CJ bonus appearance:** [Carl Johnson (CJ)](https://sketchfab.com/tsaphnattsaphnatmbuyispidermb) by **Tsaphnat Tsaphnat Mbuyi (Spider-Mbuyi)**, licensed under [CC Attribution](https://creativecommons.org/licenses/by/4.0/). The mesh was fitted to the player rig and its textures converted for the port; the motions come from your own copy of the game.
 
 **Capcom** created *Resident Evil Code: Veronica*. Please support the official releases.
 

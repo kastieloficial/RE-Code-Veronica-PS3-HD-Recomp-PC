@@ -35,7 +35,10 @@ inline constexpr AppearanceEntry catalog[]={
  {"ZOMBIE - PRISONER (SCENE)","cvskin30",nullptr,14,true},
  {"ALEXIA - FIRST FORM","cvskin31",nullptr,14,false},
  {"ALEXIA - HUMAN","cvskin32","pl00w00",14,false},
+ // Bonus: fan-made model, built at runtime with the game's own male motions.
+ {"CJ","cvskin33",nullptr,14,true},
 };
 inline constexpr unsigned appearance_count=sizeof(catalog)/sizeof(catalog[0]);
 inline constexpr unsigned original_appearance_count=5;
+inline constexpr unsigned cj_choice=appearance_count-1;
 }

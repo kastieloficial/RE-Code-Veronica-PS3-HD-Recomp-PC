@@ -14,6 +14,15 @@ def appearance(text,region):
         if old in text:
             if text.count(old)!=1:raise SystemExit(f'Ambiguous appearance hook {address}')
             text=text.replace(old,f'void cv_original_{address}(ppu_context* ctx) {{')
+    # SE request log (cv_se_log.cpp): the generic SE wrappers and request functions.
+    se={'jp':('00195928','001985BC','00195A64','00195D18','00194CCC','00197FC8','001952D4','001DB3B0','001DB828','00195308'),
+        'us':('00195968','001985FC','00195AA4','00195D58','00194D0C','00198008','00195314','001DB230','001DB6A8','00195348'),
+        'eu':('00197308','00199F9C','00197444','001976F8','001966AC','001999A8','00196CB4','001DD050','001DD4C8','00196CE8')}[region]
+    for address in se:
+        old=f'void func_{address}(ppu_context* ctx) {{'
+        if old in text:
+            if text.count(old)!=1:raise SystemExit(f'Ambiguous SE log hook {address}')
+            text=text.replace(old,f'void cv_original_{address}(ppu_context* ctx) {{')
     pace=f'void cv_original_{hooks[2]}(ppu_context* ctx) {{'
     if pace in text:
         text=text.replace(pace,pace+'\n    cv_appearance::frame(ctx);')

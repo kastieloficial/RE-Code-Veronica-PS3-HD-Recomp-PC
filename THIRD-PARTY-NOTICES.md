@@ -20,6 +20,7 @@ The Resident Evil Code: Veronica X PC port and the ps3recomp toolkit are release
 | Community HD texture pack (item icons, matched by Kastiel; see `projects/code_veronica/TEXTURAS-HD-COMUNIDADE.md`) | HD item icons of the F6 inventory menu (from phase P2 on) | Fan community work, redistributed with the maintainers' decision | n/a |
 | [recvx-enhanced-port](https://github.com/aikatore/recvx-enhanced-port) © 2026 aikatore and contributors | Room location labels (`cv_save_rooms.h`) | MIT | [projects/code_veronica/SAVE-LIBRARY-NOTICES.txt](projects/code_veronica/SAVE-LIBRARY-NOTICES.txt) |
 | [re-cvx-autosplitter](https://github.com/kapdap/re-cvx-autosplitter) © 2025 Kapdap | LiveSplit script (`livesplit/recvx-ps3recomp.asl`) | MIT | [projects/code_veronica/livesplit/LICENSE-recvx.txt](projects/code_veronica/livesplit/LICENSE-recvx.txt) |
+| [Carl Johnson (CJ)](https://sketchfab.com/tsaphnattsaphnatmbuyispidermb) by **Tsaphnat Tsaphnat Mbuyi (Spider-Mbuyi)** | CJ bonus appearance mesh and textures (`projects/code_veronica/assets/cj/cj_mod.bin`, fitted to the player rig and converted to DXT1) | CC BY 4.0 | [creativecommons.org/licenses/by/4.0](https://creativecommons.org/licenses/by/4.0/) |
 
 ## References (no code included)
 

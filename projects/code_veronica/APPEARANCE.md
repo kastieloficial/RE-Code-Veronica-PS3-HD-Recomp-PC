@@ -1,7 +1,8 @@
 # Character appearance — JP, US and EU
 
 The standard Windows play builds include `OPTION → RECOMP SETTINGS → APPEARANCE`.
-Left/right selects the five original appearances plus 26 zombies and two Alexia forms (33 entries).
+Left/right selects the five original appearances plus 26 zombies, two Alexia forms
+and the bonus CJ model (34 entries).
 Selections made at the title screen apply once Claire is loaded. Original restores
 the player's original visual state. The campaign identity and save are unchanged.
 
@@ -9,6 +10,18 @@ The rotating preview uses the local game's geometry, textures and hands, with
 arms lowered. Wesker's approved glasses offset is X=0, Y=0.870, Z=-1.050 in head
 joint space. His original `WKGRAS2` lens texture comes from `ob_1127` in
 `rdx_lnk/rm_1002.arc`, rather than any body or glove texture.
+
+## CJ bonus model
+
+`CJ` is a fan-made model ("Carl Johnson (CJ)" by Tsaphnat Tsaphnat Mbuyi
+(Spider-Mbuyi), Sketchfab, CC Attribution). The port embeds only what was made from
+that model: the mesh fitted to the player rig, its skin table and six 256x256 DXT1
+textures (`assets/cj/cj_mod.bin`, RCDATA `CV_CJ_MOD`). Its 22 joint records ship
+zeroed. On first use, `cv_appearance_prepare.cpp` takes Chris's skeleton, male
+motions, texture headers and material table from the selected game's own
+`pl01.arc` and writes `cvskin33.arc` to the local appearance cache, so it works in
+every region and no game data is bundled. Rebuild the blob with
+`python appearance-assets/build_cj_mod.py <fbx-folder> <jpn/system> assets/cj/cj_mod.bin`.
 
 Local derived lens archives live in `appearance-assets/pl03-<language>.arc`.
 The preview automatically selects the matching language and the existing title

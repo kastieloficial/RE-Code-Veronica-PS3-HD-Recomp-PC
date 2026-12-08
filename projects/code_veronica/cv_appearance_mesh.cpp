@@ -49,7 +49,7 @@ void lower_arm(PreviewVertex& v,const std::array<float,3>& shoulder,int side,flo
  v.x=shoulder[0]+c*x-s*y;v.y=shoulder[1]+s*x+c*y;
  v.nx=c*nx-s*ny;v.ny=s*nx+c*ny;
 }
-void body_mesh(const Bytes& m,PreviewModel& out,unsigned expected=22,const std::array<float,3>& origin={0,0,0},unsigned texture_base=0,std::vector<std::array<float,3>>* joints=nullptr,int attachment_side=0,const std::array<float,3>& attachment_shoulder={0,0,0},const Bytes* skin_weights=nullptr){
+void body_mesh(const Bytes& m,PreviewModel& out,unsigned expected=22,const std::array<float,3>& origin={0,0,0},unsigned texture_base=0,std::vector<std::array<float,3>>* joints=nullptr,int attachment_side=0,const std::array<float,3>& attachment_shoulder={0,0,0},const Bytes* skin_weights=nullptr,float rest_arm_depth=1.4f){
  const unsigned header=u16(m,4),nodes=u16(m,6);size_t root=u32(m,12);if(header!=16||nodes!=expected)throw std::runtime_error("Preview requires player body");
  check(m,header+root,size_t(nodes)*52);
  std::vector<int> parent(nodes,-1);std::vector<unsigned> visited(nodes,0);
@@ -109,7 +109,7 @@ void body_mesh(const Bytes& m,PreviewModel& out,unsigned expected=22,const std::
     // exactly the same pose regardless of the chunk that contains them.
     const int side=v.x>=0?1:-1;const auto& shoulder=positions[side>0?7:11];
     const float t=std::clamp((std::fabs(v.x)-(std::fabs(shoulder[0])-.45f))/.85f,0.f,1.f);
-    const float h=std::clamp((v.y-(shoulder[1]-1.4f))/.6f,0.f,1.f);
+    const float h=std::clamp((v.y-(shoulder[1]-rest_arm_depth))/.6f,0.f,1.f);
     const float weight=t*t*(3.f-2.f*t)*h*h*(3.f-2.f*h);
     if(weight>0)lower_arm(v,shoulder,side,weight);
    }else if(attachment_side)lower_arm(v,attachment_shoulder,attachment_side);
@@ -141,6 +141,8 @@ void body_mesh(const Bytes& m,PreviewModel& out,unsigned expected=22,const std::
 bool make_preview(const PlayerAsset& asset,PreviewModel& out,std::string& error){
  try {PreviewModel result;for(const auto& r:asset.resources)if(r.type==0x241f5deb)result.textures.push_back(texture(r.bytes));
   const bool converted=std::any_of(asset.resources.begin(),asset.resources.end(),[](const auto& r){return r.type==0x74afe18c&&r.name.find("\\cvskin")!=std::string::npos;});
+  // The CJ bonus mesh is modelled in a T-pose with rigid weights: lower its arms from deeper below the shoulder.
+  const bool cj=std::any_of(asset.resources.begin(),asset.resources.end(),[](const auto& r){return r.type==0x74afe18c&&r.name.ends_with("\\cvskin33");});
   size_t at=0;bool found=false;Bytes weights;
   while(at<asset.model.size()){
    size_t n=u32(asset.model,at);at+=4;if(n==0xffffffffu)break;check(asset.model,at,n);
@@ -158,7 +160,7 @@ bool make_preview(const PlayerAsset& asset,PreviewModel& out,std::string& error)
    }
    if(n>=16&&asset.model[at]=='M'&&asset.model[at+1]=='D'&&asset.model[at+2]=='L'&&u16(asset.model,at+6)==22){
     if(converted&&weights.empty())throw std::runtime_error("Converted preview weights missing");
-    body_mesh(Bytes(asset.model.begin()+at,asset.model.begin()+at+n),result,22,{0,0,0},0,nullptr,0,{0,0,0},converted?&weights:nullptr);found=true;break;
+    body_mesh(Bytes(asset.model.begin()+at,asset.model.begin()+at+n),result,22,{0,0,0},0,nullptr,0,{0,0,0},converted&&!cj?&weights:nullptr,cj?3.1f:1.4f);found=true;break;
    }at+=n;
   }
   if(!found||result.triangles.empty())throw std::runtime_error("Preview body missing");out=std::move(result);error.clear();return true;

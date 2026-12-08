@@ -35,11 +35,12 @@ B slice(const B& b,size_t p,size_t n){bounds(b,p,n);return B(b.begin()+p,b.begin
 void append(B& dst,const B& src){require(dst.size()+src.size()<=limit,"Appearance size exceeds limit");dst.insert(dst.end(),src.begin(),src.end());}
 void word(B& b,uint32_t v){size_t p=b.size();b.resize(p+4);put(b,p,v);}
 B read(const std::filesystem::path& p){std::ifstream f(p,std::ios::binary|std::ios::ate);require(bool(f),"Appearance source archive missing");auto n=f.tellg();require(n>0&&n<=std::streamoff(limit),"Invalid appearance archive size");B b(size_t(n),0);f.seekg(0);require(bool(f.read((char*)b.data(),n)),"Cannot read appearance source archive");return b;}
-std::string key(const std::vector<std::filesystem::path>& sources){
+std::string key(const std::vector<std::filesystem::path>& sources,const B& extra={}){
  uint64_t hash=14695981039346656037ull;
  auto feed=[&](const void* data,size_t size){auto p=(const uint8_t*)data;for(size_t i=0;i<size;i++){hash^=p[i];hash*=1099511628211ull;}};
  const std::string recipe="native-appearance-v1";feed(recipe.data(),recipe.size());
  for(const auto& p:sources){auto s=std::filesystem::absolute(p).lexically_normal().u8string();feed(s.data(),s.size());B b=read(p);const auto n=b.size();feed(&n,sizeof n);feed(b.data(),b.size());}
+ if(!extra.empty()){const auto n=extra.size();feed(&n,sizeof n);feed(extra.data(),extra.size());}
  std::ostringstream out;out<<std::hex<<std::setw(16)<<std::setfill('0')<<hash;return out.str();
 }
 void atomic_write(const std::filesystem::path& file,const B& bytes){
@@ -127,7 +128,7 @@ B convert(const B& source,const B& skin,const B& baseline,const std::string& id)
 struct Selection{const char* id;const char* room;};
 constexpr Selection selections[]={
  {"en01a00","rm_0070.arc"},{"en01a01","rm_0070.arc"},{"en01a02","rm_0030.arc"},{"en01a03","rm_1070.arc"},{"en01a04","rm_5610.arc"},{"en01a05","rm_3200.arc"},{"en01a06","rm_1120.arc"},{"en01a07","rm_1021.arc"},{"en01a08","rm_1100.arc"},{"en01a09","rm_0020.arc"},{"en01a10","rm_0021.arc"},{"en01a21","rm_9030.arc"},{"en01a31","rm_5520.arc"},{"en01a32","rm_0020.arc"},{"en01a33","rm_5530.arc"},{"en01a34","rm_9030.arc"},{"en01a35","rm_6020.arc"},{"en01a36","rm_6050.arc"},{"en01a37","rm_5610.arc"},{"en01a38","rm_5680.arc"},{"en01a39","rm_3140.arc"},{"en01a40","rm_3050.arc"},{"en01a41","rm_5630.arc"},{"en01a42","rm_5620.arc"},{"en26a00","rm_0110.arc"},{"en51a00","rm_3000.arc"},{"en12a00","rm_5820.arc"},{"en95a00","rm_2030.arc"}};
-static_assert(std::size(selections)+original_appearance_count==appearance_count);
+static_assert(std::size(selections)+original_appearance_count==cj_choice&&cj_choice+1==appearance_count);
 B humanoid(const std::filesystem::path& system,unsigned choice){
  const auto& item=selections[choice-original_appearance_count];std::string id=item.id;auto claire=load(system/"pl00.arc"),chris=load(system/"pl01.arc"),room=load(system.parent_path()/"rdx_lnk"/item.room);
  auto base_player=player(claire);B baseline;for(const auto& part:parts(base_player[0]))if(part.size()>=8&&u(part,0)>>8==0x4d444c&&h(part,6)==22){baseline=part;break;}require(!baseline.empty(),"Player conversion template missing");
@@ -137,6 +138,47 @@ B humanoid(const std::filesystem::path& system,unsigned choice){
  unsigned count=le(dds.bytes,8);require(count<4096,"Invalid humanoid DDS count");size_t p=12;
  for(unsigned i=0;i<count;i++){unsigned n=le(dds.bytes,p+8);B raw=slice(dds.bytes,p+12,n);auto zero=std::find(raw.begin(),raw.end(),0);std::string tex(raw.begin(),zero);records.push_back(find(room,TEX,tex));p+=20+n;}
  require(h(scra.bytes,6)==count+1,"Humanoid material count differs");records.push_back(dds);records.push_back(scra);return archive(records);
+}
+// CJ bonus model (appearance-assets/build_cj_mod.py): a fan-made mesh, skin
+// table and DXT1 textures embedded in the port as RCDATA CV_CJ_MOD. Its 22
+// joint records ship zeroed; Chris's skeleton, motions and texture headers are
+// taken here from the selected game's own pl01.arc, so no game data is bundled.
+B cj_blob(){
+ if(HRSRC res=FindResourceW(GetModuleHandleW(nullptr),L"CV_CJ_MOD",MAKEINTRESOURCEW(10))){
+  HGLOBAL data=LoadResource(GetModuleHandleW(nullptr),res);DWORD n=SizeofResource(GetModuleHandleW(nullptr),res);
+  if(const void* p=data?LockResource(data):nullptr)if(n)return B((const uint8_t*)p,(const uint8_t*)p+n);
+ }
+ wchar_t exe[32768]{};DWORD n=GetModuleFileNameW(nullptr,exe,32768);require(n&&n<32768,"Cannot locate port folder");
+ return read(std::filesystem::path(exe).parent_path()/"assets/cj/cj_mod.bin");
+}
+B cj(const std::filesystem::path& system,unsigned choice,const B& blob){
+ require(blob.size()>=20&&u(blob,0)==0x4356434a&&u(blob,4)==1,"CJ model data is missing or invalid");
+ size_t at=8;const uint32_t model_size=u(blob,at);at+=4;B model=slice(blob,at,model_size);at+=model_size;
+ const uint32_t tex_count=u(blob,at),tex_size=u(blob,at+4);at+=8;require(tex_count==6&&size_t(tex_count)*tex_size==blob.size()-at,"CJ texture data is invalid");
+ auto chris=load(system/"pl01.arc");auto bp=player(chris);
+ B skeleton;for(const auto& part:parts(bp[0]))if(part.size()>=16&&u(part,0)>>8==0x4d444c&&h(part,6)==22){skeleton=part;break;}require(!skeleton.empty(),"Chris skeleton missing");
+ const size_t source_root=16+u(skeleton,12);for(unsigned i=0;i<22;i++)for(unsigned a=0;a<3;a++)putf(skeleton,source_root+i*52+32+a*4,1.0);
+ auto target=rig(skeleton);
+ // Model blocks: SKIN, MDL, expression, expression. Fill the MDL joint records.
+ auto blocks=parts(model);require(blocks.size()==4&&blocks[1].size()>=16&&u(blocks[1],0)==0x4d444cbc&&h(blocks[1],6)==22,"CJ model layout is invalid");
+ B& mdl=blocks[1];const size_t root=16+u(mdl,12);bounds(mdl,root,22*52);
+ for(unsigned i=0;i<22;i++)require(std::all_of(mdl.begin()+root+i*52,mdl.begin()+root+i*52+52,[](uint8_t b){return b==0;}),"CJ joint records must ship empty");
+ // The geometry record follows the joint table (the converter's first allocation).
+ const uint32_t geo=uint32_t(22*52);
+ for(unsigned i=0;i<22;i++){B rec=target[i].raw;require((i==1)==!(u(rec,0)&8),"Unexpected player evaluation flags");put(rec,4,i==1?geo:0xffffffff);put(rec,44,target[i].child<0?0xffffffff:uint32_t(target[i].child*52));put(rec,48,target[i].sibling<0?0xffffffff:uint32_t(target[i].sibling*52));std::copy(rec.begin(),rec.end(),mdl.begin()+root+i*52);}
+ B data;for(const auto& b:blocks){word(data,unsigned(b.size()));append(data,b);}word(data,0xffffffff);require(data.size()<0x30000,"CJ exceeds player allocation");
+ const auto& primary=find(chris,ALD);const std::string dir=primary.name.substr(0,primary.name.find_last_of('\\')+1);
+ std::vector<Resource> records;B ald;for(const auto* b:{&data,&bp[1],&bp[2]}){word(ald,unsigned(b->size()));append(ald,*b);}records.push_back({dir+catalog[choice].archive,ALD,std::move(ald)});
+ const auto& tex_template=find(chris,TEX).bytes;require(tex_template.size()==48+size_t(tex_size),"Chris texture layout differs");
+ auto dds=find(chris,DDS);const std::string donor=dds.name,prefix=dir+"cj33";
+ B script{'S','C','R','A',0,8,0,7};
+ for(unsigned i=0;i<tex_count;i++){char tail[16];std::snprintf(tail,sizeof tail,"\\tex%04u_BM",i);std::string name=prefix+tail;B tex=slice(tex_template,0,48);append(tex,slice(blob,at+size_t(i)*tex_size,tex_size));records.push_back({name,TEX,std::move(tex)});
+  word(script,TEX);word(script,~uint32_t(crc32(0,(const Bytef*)name.data(),uInt(name.size()))));}
+ word(script,DDS);word(script,~uint32_t(crc32(0,(const Bytef*)prefix.data(),uInt(prefix.size()))));
+ // Point Chris's material table at the CJ textures (same slots and fields).
+ size_t replaced=0;for(size_t p=0;p+donor.size()<=dds.bytes.size();){if(std::equal(donor.begin(),donor.end(),dds.bytes.begin()+p)){require(prefix.size()==donor.size(),"CJ texture prefix length differs");std::copy(prefix.begin(),prefix.end(),dds.bytes.begin()+p);p+=donor.size();++replaced;}else ++p;}
+ require(replaced==tex_count,"Chris material table differs");dds.name=prefix;records.push_back(std::move(dds));records.push_back({prefix+"_tex",SCRA,std::move(script)});
+ return archive(records);
 }
 bool valid(const std::filesystem::path& p){std::vector<Resource> records;std::string error;return load_archive_resources(p,records,error)&&std::any_of(records.begin(),records.end(),[](const auto& r){return r.type==ALD;});}
 }
@@ -157,12 +199,13 @@ std::filesystem::path appearance_cache_root(const std::filesystem::path& system)
 bool prepare_appearance_asset(const std::filesystem::path& system,const std::filesystem::path& root,unsigned choice,std::filesystem::path& result,std::string& error){
  static std::mutex mutex;std::lock_guard<std::mutex> guard(mutex);
  try{require(choice<appearance_count,"Invalid appearance selection");result=system/(std::string(catalog[choice].archive)+".arc");if(choice<original_appearance_count&&choice!=4){error.clear();return true;}
-  std::vector<std::filesystem::path> sources;
-  if(choice==4)sources={system/"pl03.arc",system.parent_path()/"rdx_lnk/rm_1002.arc"};
+  std::vector<std::filesystem::path> sources;B blob;
+  if(choice==cj_choice){blob=cj_blob();sources={system/"pl01.arc"};}
+  else if(choice==4)sources={system/"pl03.arc",system.parent_path()/"rdx_lnk/rm_1002.arc"};
   else sources={system/"pl00.arc",system/"pl01.arc",system.parent_path()/"rdx_lnk"/selections[choice-original_appearance_count].room};
-  std::string expected=key(sources);result=root/system.parent_path().filename()/(std::string(catalog[choice].archive)+".arc");auto stamp=result;stamp+=L".key";
+  std::string expected=key(sources,blob);result=root/system.parent_path().filename()/(std::string(catalog[choice].archive)+".arc");auto stamp=result;stamp+=L".key";
   std::ifstream f(stamp);std::string saved;std::getline(f,saved);f.close();if(saved==expected&&valid(result)){error.clear();return true;}
-  B generated=choice==4?lens(system):humanoid(system,choice);atomic_write(result,generated);require(valid(result),"Generated appearance archive validation failed");atomic_write(stamp,B(expected.begin(),expected.end()));
+  B generated=choice==cj_choice?cj(system,choice,blob):choice==4?lens(system):humanoid(system,choice);atomic_write(result,generated);require(valid(result),"Generated appearance archive validation failed");atomic_write(stamp,B(expected.begin(),expected.end()));
   std::fprintf(stderr,"[appearance] prepared %s from selected game in local cache\n",catalog[choice].archive);error.clear();return true;
  }catch(const std::exception& e){error=e.what();result.clear();return false;}
 }
