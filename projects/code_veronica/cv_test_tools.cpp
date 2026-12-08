@@ -31,6 +31,9 @@
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <uxtheme.h>
+#include <objidl.h>
+#include <gdiplus.h>
+#include "cv_custom_cursor.h"
 #pragma comment(lib,"uxtheme.lib")
 #pragma comment(lib,"comctl32.lib")
 #pragma comment(lib,"dwmapi.lib")
@@ -426,6 +429,9 @@ LRESULT CALLBACK button_proc(HWND b,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_
 }
 LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp) {
     switch(msg) {
+    case WM_SETCURSOR:   // the launcher's themed cursor; hover look over the buttons and the list
+        if(cv_custom_cursor::on_setcursor(h,wp,lp,hover_button!=0||reinterpret_cast<HWND>(wp)==list))return TRUE;
+        break;
     case WM_CREATE: {
         filter=child(h,L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL,inside(filter_box),ID_FILTER,body_font);
         entry=child(h,L"EDIT",L"0",WS_TABSTOP|ES_NUMBER|ES_AUTOHSCROLL,inside(entry_box),ID_ENTRY,body_font);

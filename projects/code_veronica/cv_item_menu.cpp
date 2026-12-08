@@ -24,6 +24,7 @@
 #include "cv_port_modal.h"
 #include "cv_port_hotkeys.h"
 #include "cv_port_ui.h"
+#include "cv_custom_cursor.h"
 #pragma comment(lib,"gdiplus.lib")
 #pragma comment(lib,"dwmapi.lib")
 using namespace Gdiplus;
@@ -93,6 +94,8 @@ Bitmap* portrait(int character) {
 constexpr int COLS=4,ROWS=4;
 constexpr float CAT_X=24,CAT_Y=136,CAT_W=928,CAT_H=452;           // the catalog panel
 constexpr float GRID_X=37,GRID_Y=143,CELL_W=220,CELL_H=104,GAP=8;  // 4x4 cells
+// The catalog's scroll bar rail: centred in the strip between the cells (x 941) and the panel's edge (x 952).
+inline const Gdiplus::RectF SCROLL_TRACK(CAT_X+CAT_W-7.5f,GRID_Y,2,ROWS*(CELL_H+GAP)-GAP);
 constexpr float BAN_X=24,BAN_Y=600,BAN_W=928,BAN_H=132;            // the banner of the selected item
 constexpr float RX=976,RW=400;                                      // the right column
 constexpr float CARD_Y=216,CARD_H=68,CARD_STEP=76,CARD_NARROW=194,CARD_GAP2=206;
@@ -729,11 +732,7 @@ void draw_impl(Graphics& g,View& v,const std::wstring& game,bool include_backdro
         }
         v.hits.push_back({cell,HIT_ITEM,i});
     }
-    if(rows>ROWS) {   // where the visible rows are in the list
-        const float top=GRID_Y,track=ROWS*(CELL_H+GAP)-GAP,bar=track*ROWS/rows;
-        SolidBrush back(Color(120,16,40,94));g.FillRectangle(&back,RectF(CAT_X+CAT_W-9,top,4,track));
-        SolidBrush fore(col::GOLD);g.FillRectangle(&fore,RectF(CAT_X+CAT_W-9,top+(track-bar)*v.scroll/float(rows-ROWS),4,bar));
-    }
+    if(rows>ROWS)ui::scroll_bar(g,SCROLL_TRACK,rows,ROWS,v.scroll,v.scroll_state,7,9);   // where the visible rows are in the list; draggable
 
     // ---- The banner: the selected item, what it takes, and the state of the room for it.
     const int id=v.item();const auto* info=cv_items::info(id);
@@ -861,7 +860,7 @@ void draw(Graphics& g,View& v,const std::wstring& game) {draw_impl(g,v,game,true
 // ---- The window ---------------------------------------------------------------
 namespace {
 using namespace cv_item_menu;
-HWND window=nullptr;View view;std::wstring game_root;float scale=1;ULONGLONG closed_at=0;
+HWND window=nullptr;View view;cv_port_ui::ScrollBar sbar;std::wstring game_root;float scale=1;ULONGLONG closed_at=0;
 uint32_t previous_pad[PAD_PHYS_MAX]={};ULONGLONG repeat_at[PAD_PHYS_MAX]={};
 std::atomic<bool> allowed{false};
 
@@ -941,6 +940,23 @@ void note_input(int kind) {
     if(view.input!=kind){view.input=kind;redraw();}
 }
 void act(Action a) {if(apply(view,a))cv_item_menu_close();else redraw();}
+// The catalog's draggable scroll bar.
+int catalog_rows() {return (int(cv_items::items(cv_items::Category(view.category)).size())+COLS-1)/COLS;}
+bool in_bar(int x,int y) {return catalog_rows()>ROWS&&cv_port_ui::ScrollBar::zone(SCROLL_TRACK,x/scale,y/scale,7);}
+void bar_state(cv_port_ui::ScrollBar::State s) {sbar.state=s;if(view.scroll_state!=s){view.scroll_state=s;redraw();}}
+// Scrolls the grid; the selection follows into the visible rows (same column), so the keys continue from there.
+void scroll_to(int first) {
+    const int rows=catalog_rows();first=std::clamp(first,0,std::max(0,rows-ROWS));
+    if(first==view.scroll)return;
+    view.scroll=first;
+    if(view.focus==0) {
+        const int n=int(cv_items::items(cv_items::Category(view.category)).size());
+        const int row=std::clamp(view.selected/COLS,first,first+ROWS-1);
+        view.selected=std::min(n-1,row*COLS+view.selected%COLS);
+    }
+    redraw();
+}
+bool hover_cursor() {return view.mouse.hover>=0||sbar.state!=cv_port_ui::ScrollBar::IDLE;}
 int id_at(int x,int y) {const Hit* hit=hit_at(view,x/scale,y/scale);return hit?hit_id(hit->kind,hit->value):-1;}
 // The action of a control, on the button's release over it.
 void activate(int id) {
@@ -983,17 +999,33 @@ LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp) {
         case 'R':case VK_DELETE:act(REMOVE);break;
         }
         return 0;
-    case WM_MOUSEMOVE:
+    case WM_SETCURSOR:if(cv_custom_cursor::on_setcursor(h,wp,lp,hover_cursor()))return TRUE;break;
+    case WM_MOUSEMOVE: {
         view.mouse.arm(h);
-        if(view.mouse.move(id_at(short(LOWORD(lp)),short(HIWORD(lp)))))redraw();
-        return 0;
-    case WM_MOUSELEAVE:if(view.mouse.leave())redraw();return 0;
+        const int x=short(LOWORD(lp)),y=short(HIWORD(lp));
+        if(sbar.state==cv_port_ui::ScrollBar::DRAG){scroll_to(sbar.drag_to(SCROLL_TRACK,catalog_rows(),ROWS,y/scale));return 0;}
+        const bool was=hover_cursor();
+        bar_state(in_bar(x,y)?cv_port_ui::ScrollBar::HOVER:cv_port_ui::ScrollBar::IDLE);
+        if(view.mouse.move(sbar.state==cv_port_ui::ScrollBar::IDLE?id_at(x,y):-1))redraw();
+        if(was!=hover_cursor())cv_custom_cursor::refresh(h,hover_cursor());
+        return 0;}
+    case WM_MOUSELEAVE:if(sbar.state!=cv_port_ui::ScrollBar::DRAG)bar_state(cv_port_ui::ScrollBar::IDLE);if(view.mouse.leave())redraw();return 0;
+    case WM_CAPTURECHANGED:if(sbar.state==cv_port_ui::ScrollBar::DRAG&&reinterpret_cast<HWND>(lp)!=h)bar_state(cv_port_ui::ScrollBar::IDLE);break;
     case WM_LBUTTONDOWN: {
         note_input(PAD_INPUT_KEYBOARD);
+        if(in_bar(short(LOWORD(lp)),short(HIWORD(lp)))) {   // the scroll bar: drag its thumb, or page toward the click on its rail
+            scroll_to(sbar.press(SCROLL_TRACK,catalog_rows(),ROWS,view.scroll,short(HIWORD(lp))/scale));
+            if(sbar.state==cv_port_ui::ScrollBar::DRAG){view.scroll_state=sbar.state;SetCapture(h);redraw();}
+            return 0;
+        }
         const int id=id_at(short(LOWORD(lp)),short(HIWORD(lp)));
         if(id>=0){SetCapture(h);if(view.mouse.down(id))redraw();}
         return 0;}
     case WM_LBUTTONUP:
+        if(sbar.state==cv_port_ui::ScrollBar::DRAG) {
+            bar_state(in_bar(short(LOWORD(lp)),short(HIWORD(lp)))?cv_port_ui::ScrollBar::HOVER:cv_port_ui::ScrollBar::IDLE);
+            ReleaseCapture();return 0;
+        }
         if(view.mouse.pressed>=0) {
             ReleaseCapture();int fired=-1;
             const bool changed=view.mouse.up(id_at(short(LOWORD(lp)),short(HIWORD(lp))),fired);

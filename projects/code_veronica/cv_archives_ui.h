@@ -13,7 +13,7 @@
 
 namespace cv_archives_ui {
 constexpr int W = 1400, H = 820;
-enum Page { PAGE_LOAD = 0, PAGE_ORIGINAL = 1, PAGE_SAVE = 2, PAGE_MAPS = 3, PAGE_COUNT = 4 };   // tab order: Load, Original Saves, Save, Maps
+enum Page { PAGE_LOAD = 0, PAGE_SAVE = 1, PAGE_ORIGINAL = 2, PAGE_MAPS = 3, PAGE_COUNT = 4 };   // tab order: Load state, Save state, Game saves (the typewriter's), Maps
 constexpr int ROWS_VISIBLE = 5;
 constexpr unsigned THUMB_W = 320, THUMB_H = 180;   // the saved pictures (ARGB)
 
@@ -64,6 +64,7 @@ struct View {
     int count = 0, scroll = 0, selected = 0;  // all rows, the first visible, the chosen
     std::vector<Row> rows;                    // the visible ones: scroll .. scroll+ROWS_VISIBLE
     int files = 0;                            // the library's file count (Load / Save)
+    int matches = -1;                         // Load: the files the search finds (-1: no search typed)
     std::wstring now_room;                    // Maps: the room the character is in, "rm_0000", or empty
     int spawn = 0;                            // Maps: the entry
     // The right column.
@@ -78,6 +79,7 @@ struct View {
     std::wstring status;                      // under the main button; empty: the page's own note
     Tone tone = Tone::NEUTRAL;
     cv_port_ui::MouseTrack mouse;
+    cv_port_ui::ScrollBar::State scroll_state = cv_port_ui::ScrollBar::IDLE;   // the list's bar: idle, hovered, dragged
     mutable Gdiplus::RectF back_rect = Gdiplus::RectF(0, 0, 0, 0);   // the footer's "Back" group, set by draw()
 };
 // The controls under the current state (a dialog hides everything behind it), in draw order.

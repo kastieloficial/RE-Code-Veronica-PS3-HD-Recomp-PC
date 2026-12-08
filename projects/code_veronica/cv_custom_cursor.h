@@ -15,10 +15,13 @@
 #include <windows.h>
 #include <gdiplus.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
+#include <cwchar>
 
 extern "C" void rsx_d3d12_set_custom_cursor(void* hcursor);
+void cv_cursor_fx_set_style(int style);   /* cv_cursor_fx.cpp: the click ring */
 
 namespace cv_custom_cursor {
 
@@ -216,8 +219,36 @@ inline HCURSOR get(int style, bool hover) {
     return cache[style][h];
 }
 
+/* The launcher's choice, for the port's own windows (F6, F7, title box...): set by apply_to_game. */
+inline std::atomic<int> g_style{STYLE_OFF};
+
+/* WM_SETCURSOR of a port window: the themed cursor (hover = over something clickable) in the client
+ * area, except over a text field (keeps its I-beam). False: not handled, let DefWindowProc pick. */
+inline bool on_setcursor(HWND window, WPARAM wp, LPARAM lp, bool hover) {
+    const WORD where = LOWORD(lp);
+    if (where != HTCLIENT && where != HTVSCROLL && where != HTHSCROLL) return false;   /* a list's own scroll bar too */
+    HCURSOR hc = get(g_style.load(), hover);
+    if (!hc) return false;
+    HWND over = reinterpret_cast<HWND>(wp);
+    if (over && over != window) {
+        wchar_t cls[16] = {};
+        GetClassNameW(over, cls, 16);
+        if (_wcsicmp(cls, L"Edit") == 0) return false;
+    }
+    SetCursor(hc);
+    return true;
+}
+/* Re-applies the cursor at once (after the hover state changed, without waiting for a mouse move). */
+inline void refresh(HWND window, bool hover) {
+    POINT p{};
+    if (!GetCursorPos(&p) || WindowFromPoint(p) != window) return;
+    if (HCURSOR hc = get(g_style.load(), hover)) SetCursor(hc);
+}
+
 inline void apply_to_game(int style) {
+    g_style = clamp_style(style);
     rsx_d3d12_set_custom_cursor(get(style, false));
+    cv_cursor_fx_set_style(clamp_style(style));
 }
 
 } // namespace cv_custom_cursor

@@ -598,7 +598,7 @@ static void check_archives_drawing() {
     // Geometry: the hits come from the same named rectangles the drawing uses.
     {au::View v=archives_view(0,PAD_INPUT_KEYBOARD,au::PAGE_MAPS,3);render(v);
      const auto list=au::hits(v);auto find=[&](int kind,int value)->const au::Hit*{for(const auto& h:list)if(h.kind==kind&&h.value==value)return &h;return nullptr;};
-     for(int i=0;i<3;i++){const auto* t=find(au::HIT_TAB,i);assert(t&&std::fabs(t->rect.Width-413.33f)<0.1f&&t->rect.Height==44&&t->rect.Y==80);}
+     for(int i=0;i<au::PAGE_COUNT;i++){const auto* t=find(au::HIT_TAB,i);assert(t&&std::fabs(t->rect.Width-au::layout::TAB_W)<0.1f&&t->rect.Height==44&&t->rect.Y==80);}
      assert(find(au::HIT_TAB_PREV,0)&&find(au::HIT_TAB_NEXT,0));
      for(int i=0;i<5;i++){const auto* r=find(au::HIT_ROW,i);assert(r&&r->rect.Width==820&&r->rect.Height==104&&r->rect.X==24&&r->rect.Y==186+112*i);}
      assert(!find(au::HIT_ROW,5));
@@ -647,6 +647,12 @@ static void archives_previews(const std::string& dir) {
     auto file=[&](const char* name){return dir+"/arquivos-"+name+".png";};
     export_archives_png(file("mapas"),archives_view(0,PAD_KIND_DS4,au::PAGE_MAPS,3),1920,1080,true);          // arquivos-mapas: PT, PlayStation
     export_archives_png(file("carregar"),archives_view(0,PAD_INPUT_KEYBOARD,au::PAGE_LOAD,1),1920,1080,true);   // arquivos-carregar: PT, keyboard
+    // Load: the search (3 of 71 found, field focused) and the draggable scroll bar idle / hovered / dragged.
+    {auto v=archives_view(0,PAD_INPUT_KEYBOARD,au::PAGE_LOAD,0);v.files=71;v.count=3;v.matches=3;v.rows.resize(3);v.search_focus=true;v.search_cue=L"6070";export_archives_png(file("carregar-busca"),v,1400,820,false);}
+    {auto v=archives_view(0,PAD_INPUT_KEYBOARD,au::PAGE_LOAD,1);v.files=71;v.count=71;v.scroll=20;export_archives_png(file("rolagem-parada"),v,1400,820,false);
+     v.scroll_state=cv_port_ui::ScrollBar::HOVER;export_archives_png(file("rolagem-hover"),v,1400,820,false);
+     v.scroll_state=cv_port_ui::ScrollBar::DRAG;export_archives_png(file("rolagem-arrastando"),v,1400,820,false);}
+    {auto v=archives_view(0,PAD_INPUT_KEYBOARD,au::PAGE_LOAD,0);v.files=71;v.count=0;v.matches=0;v.rows.clear();v.search_cue=L"rm_9999";export_archives_png(file("carregar-busca-vazia"),v,1400,820,false);}
     export_archives_png(file("salvar"),archives_view(1,PAD_KIND_XINPUT,au::PAGE_SAVE,2),1920,1080,true);        // arquivos-salvar: EN, Xbox
     {auto v=archives_view(1,PAD_KIND_XINPUT,au::PAGE_SAVE,2);v.confirming=true;export_archives_png(file("salvar-confirmar"),v,1920,1080,true);}
     // The title screen: Load works, Save and Maps show their notes; mouse states; the other languages.

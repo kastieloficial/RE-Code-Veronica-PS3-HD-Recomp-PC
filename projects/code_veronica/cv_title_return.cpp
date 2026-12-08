@@ -9,6 +9,7 @@
 #include "cv_port_modal.h"
 #include "cv_port_hotkeys.h"
 #include "cv_port_ui.h"
+#include "cv_custom_cursor.h"
 #include "cv_launcher_controls.h"
 #include <windowsx.h>
 #include <algorithm>
@@ -172,7 +173,8 @@ LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp) {
         case VK_ESCAPE:if(!cv_port_modal::key_repeat(lp)){view.selected=ui::CHOICE_NO;close_box();}break;
         }
         return 0;
-    case WM_MOUSEMOVE:view.mouse.arm(h);if(view.mouse.move(id_at(GET_X_LPARAM(lp),GET_Y_LPARAM(lp))))repaint();return 0;
+    case WM_SETCURSOR:if(cv_custom_cursor::on_setcursor(h,wp,lp,view.mouse.hover>=0))return TRUE;break;
+    case WM_MOUSEMOVE:view.mouse.arm(h);if(view.mouse.move(id_at(GET_X_LPARAM(lp),GET_Y_LPARAM(lp)))){repaint();cv_custom_cursor::refresh(h,view.mouse.hover>=0);}return 0;
     case WM_MOUSELEAVE:if(view.mouse.leave())repaint();return 0;
     case WM_LBUTTONDOWN:{
         note_input(PAD_INPUT_KEYBOARD);

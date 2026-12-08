@@ -13,6 +13,7 @@
 #include "cv_port_hotkeys.h"
 #include "cv_port_ui.h"
 #include "cv_archives_ui.h"
+#include "cv_custom_cursor.h"
 #include "cv_title_flow.h"
 #include "cv_title_return.h"
 #include <cwctype>
@@ -118,6 +119,8 @@ bool read_thumbnail_only(const Record& r,std::vector<uint32_t>& image){
  f.read((char*)image.data(),std::streamsize(tw*th*4));
  return bool(f);
 }
+void rebuild_load_hits();   // the Load search's matches (below: it needs the room labels)
+const std::vector<Record>& active_entries();
 void refresh(bool keep_pos=false){
  const int prev_sel=selected,prev_scr=scroll;
  entries.clear();original_entries.clear();thumbnails.clear();cv_archives_ui::release_caches();std::error_code ec;
@@ -135,7 +138,8 @@ void refresh(bool keep_pos=false){
  }
  std::sort(entries.begin(),entries.end(),[](const auto&a,const auto&b){return a.time>b.time;});
  std::sort(original_entries.begin(),original_entries.end(),[](const auto&a,const auto&b){return a.time!=b.time?a.time>b.time:a.legacy<b.legacy;});
- const auto& list=(page==cv_archives_ui::PAGE_ORIGINAL)?original_entries:entries;
+ rebuild_load_hits();
+ const auto& list=active_entries();
  const int max_sel=std::max(0,int(list.size())-(saving?0:1));
  selected=std::clamp(keep_pos?prev_sel:selected,0,max_sel);
  if(keep_pos){
@@ -231,10 +235,15 @@ uint32_t held_direction[PAD_PHYS_MAX]={};
 void repaint(bool dirty=true){if(dirty)view_dirty=true;if(window)InvalidateRect(window,nullptr,FALSE);}
 void set_status(const std::wstring& s,au::Tone t=au::Tone::NEUTRAL){status=s;status_tone=t;view_dirty=true;}
 void close_window(){if(busy)return;confirming=false;confirm_delete=false;cv_port_modal::close(cv_port_modal::ARCHIVES);}   // hides, the game runs again and gets the focus
-const std::vector<Record>& active_entries(){return page==au::PAGE_ORIGINAL?original_entries:entries;}
+// Load: what the search typed there (empty: the whole library) and the files it finds, newest first.
+std::wstring load_query;std::vector<Record> load_hits;bool setting_search=false;
+const std::vector<Record>& active_entries(){return page==au::PAGE_ORIGINAL?original_entries:page==au::PAGE_LOAD&&!load_query.empty()?load_hits:entries;}
 int count(){return page==au::PAGE_MAPS?int(filtered_maps.size()):int(active_entries().size())+(saving?1:0);}
 void move(int delta){if(busy||confirming||!count())return;selected=std::clamp(selected+delta,0,count()-1);if(selected<scroll)scroll=selected;if(selected>=scroll+rows_visible)scroll=selected-rows_visible+1;repaint();}
-void filter_maps(){wchar_t value[128]={};if(search)GetWindowTextW(search,value,128);std::wstring query=value;for(auto& c:query)c=wchar_t(towlower(c));filtered_maps.clear();for(size_t i=0;i<maps.size();i++)if(query.empty()||maps[i].code().find(query)!=std::wstring::npos)filtered_maps.push_back(i);selected=scroll=0;repaint();}
+// Puts text in the search field without filtering again (a tab switch restores that page's own search).
+void set_search_text(const std::wstring& s,const wchar_t* cue){if(!search)return;setting_search=true;SetWindowTextW(search,s.c_str());setting_search=false;SendMessageW(search,EM_SETCUEBANNER,0,reinterpret_cast<LPARAM>(cue));}
+std::wstring maps_query;
+void filter_maps(){wchar_t value[128]={};if(search)GetWindowTextW(search,value,128);maps_query=value;std::wstring query=value;for(auto& c:query)c=wchar_t(towlower(c));filtered_maps.clear();for(size_t i=0;i<maps.size();i++)if(query.empty()||maps[i].code().find(query)!=std::wstring::npos)filtered_maps.push_back(i);selected=scroll=0;repaint();}
 // The search field's font: the embedded Barlow where it exists (registered for GDI first), else the language's own face.
 void make_edit_font(){
  if(!search)return;cv_port_ui::register_gdi_fonts();
@@ -244,8 +253,17 @@ void make_edit_font(){
  wcsncpy_s(lf.lfFaceName,face,_TRUNCATE);
  HFONT next=CreateFontIndirectW(&lf);SendMessageW(search,WM_SETFONT,reinterpret_cast<WPARAM>(next),TRUE);if(edit_font)DeleteObject(edit_font);edit_font=next;
 }
-void search_layout(){if(!search||!window)return;const auto r=au::layout::FILTER_EDIT;MoveWindow(search,int(r.X*scale),int(r.Y*scale),int(r.Width*scale),int(std::ceil(r.Height*scale)),TRUE);ShowWindow(search,page==au::PAGE_MAPS?SW_SHOW:SW_HIDE);}
-void switch_tab(int next){if(busy||confirming)return;page_selected[page]=selected;page_scroll[page]=scroll;page=(next+au::PAGE_COUNT)%au::PAGE_COUNT;saving=page==au::PAGE_SAVE;selected=page_selected[page];scroll=page_scroll[page];status.clear();view.mouse.leave();search_layout();SetFocus(window);move(0);repaint();}
+void search_layout(){if(!search||!window)return;const auto r=au::layout::FILTER_EDIT;MoveWindow(search,int(r.X*scale),int(r.Y*scale),int(r.Width*scale),int(std::ceil(r.Height*scale)),TRUE);ShowWindow(search,page==au::PAGE_MAPS||page==au::PAGE_LOAD?SW_SHOW:SW_HIDE);}
+void switch_tab(int next){if(busy||confirming)return;page_selected[page]=selected;page_scroll[page]=scroll;page=(next+au::PAGE_COUNT)%au::PAGE_COUNT;saving=page==au::PAGE_SAVE;selected=page_selected[page];scroll=page_scroll[page];status.clear();view.mouse.leave();
+ if(page==au::PAGE_MAPS)set_search_text(maps_query,tr(ui::SEARCH));else if(page==au::PAGE_LOAD)set_search_text(load_query,tr(ui::SEARCH_SAVES));
+ search_layout();SetFocus(window);move(0);repaint();}
+// Lower case without accents ("Área" finds "area" and the reverse), for the Load search.
+std::wstring fold(const std::wstring& s){
+ if(s.empty())return s;
+ const int n=FoldStringW(MAP_COMPOSITE,s.c_str(),int(s.size()),nullptr,0);std::wstring d(size_t(std::max(0,n)),L'\0');
+ if(n<=0||!FoldStringW(MAP_COMPOSITE,s.c_str(),int(s.size()),d.data(),n))d=s;
+ std::wstring out;out.reserve(d.size());for(wchar_t c:d)if(c<0x300||c>0x36f)out.push_back(wchar_t(towlower(c)));return out;
+}
 const Record* selection(){const auto& list=active_entries();int i=selected-(saving?1:0);return page!=au::PAGE_MAPS&&i>=0&&i<int(list.size())?&list[i]:nullptr;}
 std::wstring room_label(unsigned stage,unsigned room,unsigned variant){
  // Descriptive English room names are optional metadata. Other languages
@@ -299,6 +317,23 @@ const uint32_t* thumbnail_of(const Record* e){
 int hint_kind(){return cv_port_ui::hint_kind(input_kind);}
 void note_input(int kind){kind=cv_port_ui::normalize_kind(kind);if(input_kind!=kind){input_kind=kind;repaint();}}
 using cv_port_ui::menu_pad;
+// Load search: a file matches when its character, room label ("area 6 · room 07") or code (rm_6070) holds the text.
+void rebuild_load_hits(){
+ load_hits.clear();
+ const auto first=load_query.find_first_not_of(L" \t"),last=load_query.find_last_not_of(L" \t");
+ if(first==std::wstring::npos)return;
+ const std::wstring q=fold(load_query.substr(first,last-first+1));
+ for(const auto& e:entries){
+  wchar_t code[32];swprintf(code,32,L"rm_%u%02u%u",unsigned(e.stage),unsigned(e.room),unsigned(e.variant));
+  const std::wstring hay=fold(std::wstring(chars[std::min(e.character,3u)])+L" "+room_label(e.stage,e.room,e.variant)+L" "+code);
+  if(hay.find(q)!=std::wstring::npos)load_hits.push_back(e);
+ }
+}
+void filter_load(){
+ wchar_t value[128]={};if(search)GetWindowTextW(search,value,128);load_query=value;
+ if(load_query.find_first_not_of(L" \t")==std::wstring::npos)load_query.clear();   // only spaces: the whole library
+ rebuild_load_hits();selected=scroll=0;repaint();
+}
 // Fills `view` for a paint or a hit test: only what is visible, the pictures held in `thumbnails` until the next sync.
 void sync_view(){
  if(!view_dirty)return;
@@ -306,7 +341,8 @@ void sync_view(){
  au::View& v=view;const int ctx=context.load();const int total=count();
  if(thumbnails.size()>64){thumbnails.clear();au::release_caches();}   // before this batch: the pointers below stay valid until the next sync
  v.language=language.load();v.page=page;v.input=input_kind;v.unavailable=!tf::load_allowed(ctx);
- v.count=total;v.scroll=scroll;v.selected=selected;v.spawn=spawn;v.files=int(active_entries().size());
+ v.count=total;v.scroll=scroll;v.selected=selected;v.spawn=spawn;v.files=int((page==au::PAGE_LOAD?entries:active_entries()).size());
+ v.matches=page==au::PAGE_LOAD&&!load_query.empty()?int(load_hits.size()):-1;
  v.confirming=confirming;v.confirm_yes=confirm_yes;v.confirm_delete=confirm_delete;v.busy=busy;v.search_focus=search_focus;
  v.rows.clear();
  const auto& list=active_entries();
@@ -384,6 +420,12 @@ void paint(HWND h){painted_hint_kind=hint_kind();PAINTSTRUCT ps;HDC dc=BeginPain
  }
  EndPaint(h,&ps);
 }
+// The list's draggable scroll bar (a wider grab zone than its drawing).
+cv_port_ui::ScrollBar sbar;
+bool in_bar(int px,int py){return !confirming&&count()>rows_visible&&cv_port_ui::ScrollBar::zone(au::layout::SCROLL_TRACK,px/scale,py/scale);}
+void bar_state(cv_port_ui::ScrollBar::State s){sbar.state=s;if(view.scroll_state!=s){view.scroll_state=s;repaint(false);}}
+void scroll_to(int first){first=std::clamp(first,0,std::max(0,count()-rows_visible));if(first!=scroll){scroll=first;repaint();}}
+bool hover_cursor(){return view.mouse.hover>=0||sbar.state!=cv_port_ui::ScrollBar::IDLE;}
 int id_at(int px,int py){sync_view();const auto list=au::hits(view);const au::Hit* hit=au::hit_at(list,px/scale,py/scale);return hit?au::hit_id(hit->kind,hit->value):-1;}
 void reveal(int index){selected=std::clamp(index,0,std::max(0,count()-1));if(selected<scroll)scroll=selected;if(selected>=scroll+rows_visible)scroll=selected-rows_visible+1;view_dirty=true;}
 // The action of a control, on the button's release over it.
@@ -410,7 +452,7 @@ void keyboard(WPARAM key){note_input(PAD_INPUT_KEYBOARD);if(busy)return;
  if(page==au::PAGE_MAPS&&(key==VK_LEFT||key==VK_RIGHT||key=='A'||key=='D')){spawn=std::clamp(spawn+((key==VK_LEFT||key=='A')?-1:1),0,255);repaint();}
  if(key==VK_RETURN)accept();if(saving&&key=='O')request_overwrite();if(saving&&key=='N'){selected=scroll=0;activate();}
  if(key==VK_DELETE&&page!=au::PAGE_MAPS)request_delete();
- if(page==au::PAGE_MAPS&&key=='F'){SetFocus(search);SendMessageW(search,EM_SETSEL,0,-1);}
+ if((page==au::PAGE_MAPS||page==au::PAGE_LOAD)&&key=='F'){SetFocus(search);SendMessageW(search,EM_SETSEL,0,-1);}
 }
 LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){switch(msg){
  case WM_PAINT:paint(h);return 0;case WM_ERASEBKGND:return 1;
@@ -418,17 +460,29 @@ LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){switch(msg){
  case WM_SIZE:search_layout();return 0;
  case WM_KEYDOWN:if(cv_port_hotkeys::is(cv_port_hotkeys::MAPS,unsigned(wp))&&cv_port_modal::key_repeat(lp))return 0;keyboard(wp);return 0;
  case WM_COMMAND:{const auto from=reinterpret_cast<HWND>(lp);
-  if(from==search){if(HIWORD(wp)==EN_CHANGE)filter_maps();else if(HIWORD(wp)==EN_SETFOCUS||HIWORD(wp)==EN_KILLFOCUS){search_focus=HIWORD(wp)==EN_SETFOCUS;repaint();}}
+  if(from==search){if(HIWORD(wp)==EN_CHANGE&&!setting_search){if(page==au::PAGE_MAPS)filter_maps();else if(page==au::PAGE_LOAD)filter_load();}else if(HIWORD(wp)==EN_SETFOCUS||HIWORD(wp)==EN_KILLFOCUS){search_focus=HIWORD(wp)==EN_SETFOCUS;repaint();}}
   return 0;}
  case WM_CTLCOLOREDIT:if(!edit_brush)edit_brush=CreateSolidBrush(RGB(7,11,22));SetTextColor(reinterpret_cast<HDC>(wp),RGB(230,236,248));SetBkColor(reinterpret_cast<HDC>(wp),RGB(7,11,22));return reinterpret_cast<LRESULT>(edit_brush);
  case WM_MOUSEWHEEL:note_input(PAD_INPUT_KEYBOARD);move(GET_WHEEL_DELTA_WPARAM(wp)>0?-3:3);return 0;
- case WM_MOUSEMOVE:view.mouse.arm(h);if(view.mouse.move(id_at(GET_X_LPARAM(lp),GET_Y_LPARAM(lp))))repaint(false);return 0;
- case WM_MOUSELEAVE:if(view.mouse.leave())repaint(false);return 0;
+ case WM_SETCURSOR:if(cv_custom_cursor::on_setcursor(h,wp,lp,hover_cursor()))return TRUE;break;
+ case WM_MOUSEMOVE:{view.mouse.arm(h);const int x=GET_X_LPARAM(lp),y=GET_Y_LPARAM(lp);
+  if(sbar.state==cv_port_ui::ScrollBar::DRAG){scroll_to(sbar.drag_to(au::layout::SCROLL_TRACK,count(),rows_visible,y/scale));return 0;}
+  const bool was=hover_cursor();bar_state(in_bar(x,y)?cv_port_ui::ScrollBar::HOVER:cv_port_ui::ScrollBar::IDLE);
+  if(view.mouse.move(sbar.state==cv_port_ui::ScrollBar::IDLE?id_at(x,y):-1))repaint(false);
+  if(was!=hover_cursor())cv_custom_cursor::refresh(h,hover_cursor());
+  return 0;}
+ case WM_MOUSELEAVE:if(sbar.state!=cv_port_ui::ScrollBar::DRAG)bar_state(cv_port_ui::ScrollBar::IDLE);if(view.mouse.leave())repaint(false);return 0;
+ case WM_CAPTURECHANGED:if(sbar.state==cv_port_ui::ScrollBar::DRAG&&reinterpret_cast<HWND>(lp)!=h)bar_state(cv_port_ui::ScrollBar::IDLE);break;
  case WM_LBUTTONDOWN:case WM_LBUTTONDBLCLK:{note_input(PAD_INPUT_KEYBOARD);if(busy)return 0;
   if(!confirming)SetFocus(h);
+  if(in_bar(GET_X_LPARAM(lp),GET_Y_LPARAM(lp))){   // the scroll bar: drag its thumb, or page toward the click on its rail
+   sync_view();scroll_to(sbar.press(au::layout::SCROLL_TRACK,count(),rows_visible,scroll,GET_Y_LPARAM(lp)/scale));
+   if(sbar.state==cv_port_ui::ScrollBar::DRAG){view.scroll_state=sbar.state;SetCapture(h);repaint(false);}
+   return 0;}
   const int id=id_at(GET_X_LPARAM(lp),GET_Y_LPARAM(lp));double_click=msg==WM_LBUTTONDBLCLK;
   if(id>=0){SetCapture(h);if(view.mouse.down(id))repaint(false);}return 0;}
- case WM_LBUTTONUP:if(view.mouse.pressed>=0){ReleaseCapture();int fired=-1;const bool changed=view.mouse.up(id_at(GET_X_LPARAM(lp),GET_Y_LPARAM(lp)),fired);
+ case WM_LBUTTONUP:if(sbar.state==cv_port_ui::ScrollBar::DRAG){bar_state(in_bar(GET_X_LPARAM(lp),GET_Y_LPARAM(lp))?cv_port_ui::ScrollBar::HOVER:cv_port_ui::ScrollBar::IDLE);ReleaseCapture();return 0;}
+  if(view.mouse.pressed>=0){ReleaseCapture();int fired=-1;const bool changed=view.mouse.up(id_at(GET_X_LPARAM(lp),GET_Y_LPARAM(lp)),fired);
    const bool dbl=double_click;double_click=false;
    if(fired>=0){fire(fired,dbl);repaint();}else if(changed)repaint(false);}
   return 0;
@@ -491,7 +545,8 @@ void cv_archives_show(int page_,int lang,int opening_input){if(busy)return;langu
  const int width=int(std::lround(au::W*scale)),height=int(std::lround(au::H*scale));const RECT where=cv_port_ui::center_on_game(game,width,height);
  SetWindowPos(window,nullptr,where.left,where.top,width,height,SWP_NOACTIVATE|SWP_NOZORDER);
  make_edit_font();
- SetWindowTextW(search,L"");SendMessageW(search,EM_SETCUEBANNER,0,reinterpret_cast<LPARAM>(tr(ui::SEARCH)));
+ load_query.clear();load_hits.clear();maps_query.clear();
+ set_search_text(L"",page==au::PAGE_LOAD?tr(ui::SEARCH_SAVES):tr(ui::SEARCH));
  std::fill(std::begin(page_selected),std::end(page_selected),0);std::fill(std::begin(page_scroll),std::end(page_scroll),0);
  view.mouse.leave();search_focus=false;
  filter_maps();if(page==au::PAGE_MAPS)for(size_t i=0;i<filtered_maps.size();i++)if(maps[filtered_maps[i]].key()==current_room){selected=int(i);scroll=std::max(0,selected-rows_visible+1);break;}
@@ -515,6 +570,7 @@ bool cv_save_library_message(MSG* msg){if(!window||!IsWindowVisible(window)||(ms
  if(msg->hwnd==search&&msg->message==WM_KEYDOWN){
   const bool maps_key=cv_port_hotkeys::is(cv_port_hotkeys::MAPS,unsigned(msg->wParam))&&!cv_port_hotkeys::typable(unsigned(msg->wParam));   // a letter chosen as the shortcut still types in the search
   if(maps_key&&cv_port_modal::key_repeat(msg->lParam))return true;
+  if(msg->wParam==VK_ESCAPE&&page==au::PAGE_LOAD&&GetWindowTextLengthW(search)>0){SetWindowTextW(search,L"");return true;}   // Esc clears the search first
   if(msg->wParam==VK_TAB||msg->wParam==VK_UP||msg->wParam==VK_DOWN||msg->wParam==VK_RETURN||msg->wParam==VK_ESCAPE||maps_key||msg->wParam==VK_PRIOR||msg->wParam==VK_NEXT){SetFocus(window);keyboard(msg->wParam);return true;}
  }
  TranslateMessage(msg);DispatchMessageW(msg);return true;}

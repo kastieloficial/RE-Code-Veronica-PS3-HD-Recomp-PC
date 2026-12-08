@@ -4,6 +4,8 @@
  * button glyphs and the input helpers (hint kind, Xbox 360 shoulder swap). Everything draws in design
  * units: the caller scales the Graphics. Primitives only draw; layout, hit rectangles and text live in
  * the menu that uses them. */
+#include <algorithm>
+#include <cmath>
 #include <memory>
 #include <string>
 #include <vector>
@@ -107,6 +109,34 @@ int hint_kind(int last_input);                // CV_BUTTON_ICONS override, else 
 int glyph_layout(int kind);                   // 0 PlayStation, 1 Xbox, 2 Switch (cv_port_glyphs::btn_glyph's layout)
 void menu_pad(PadPhys& p);                    // undo the Xbox 360 shoulder swap, left stick -> d-pad
 std::wstring switch_hint(std::wstring t);     // PlayStation names -> Switch names
+
+// ---- Draggable scroll bar (F7 list, F6 catalog) ---------------------------------
+// `track` is the bar's rail in design units (its X/Width give the centre line; the drawn width comes from
+// rest/active below). total rows, visible rows, first visible row. The grab zone is wider than the drawing.
+struct ScrollBar {
+    enum State { IDLE, HOVER, DRAG };
+    State state=IDLE;float grab=0;
+    static float thumb_len(const Gdiplus::RectF& t,int total,int visible) {
+        return total<=visible?t.Height:(std::min)(t.Height,(std::max)(36.f,t.Height*visible/float(total)));}
+    static float thumb_top(const Gdiplus::RectF& t,int total,int visible,int first) {
+        return t.Y+(t.Height-thumb_len(t,total,visible))*first/float((std::max)(1,total-visible));}
+    static bool zone(const Gdiplus::RectF& t,float x,float y,float reach=11) {
+        const float cx=t.X+t.Width*.5f;return x>=cx-reach&&x<=cx+reach&&y>=t.Y-2&&y<=t.Y+t.Height+2;}
+    // Button down in the zone: on the thumb it starts a drag (first unchanged); on the rail it pages toward the click.
+    int press(const Gdiplus::RectF& t,int total,int visible,int first,float y) {
+        const float top=thumb_top(t,total,visible,first),len=thumb_len(t,total,visible);
+        if(y>=top-3&&y<=top+len+3){state=DRAG;grab=y-top;return first;}
+        return (std::clamp)(first+(y<top?-visible:visible),0,(std::max)(0,total-visible));
+    }
+    int drag_to(const Gdiplus::RectF& t,int total,int visible,float y) const {
+        const float span=(std::max)(1.f,t.Height-thumb_len(t,total,visible));
+        const float f=(std::clamp)((y-grab-t.Y)/span,0.f,1.f);
+        return int(std::lround(f*(std::max)(0,total-visible)));
+    }
+};
+// Draws the rail and the gold thumb: `rest` px wide when idle, `active` px with grip lines on hover,
+// plus a soft gold glow while dragging.
+void scroll_bar(Gdiplus::Graphics& g,const Gdiplus::RectF& track,int total,int visible,int first,ScrollBar::State st,float rest=9,float active=12);
 
 // ---- Window placement ---------------------------------------------------------
 float scale_for(HWND game,int w,int h);       // clamp(min(cw/1920,ch/1080),0.55,2.5), never larger than the client

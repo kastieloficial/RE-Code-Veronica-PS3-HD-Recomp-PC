@@ -149,8 +149,8 @@ void header(Graphics& g,const View& v) {
 void tabs(Graphics& g,const View& v,int kind) {
     const wchar_t* names[PAGE_COUNT]={
         ts(v,cv_archives_i18n::LOAD_TAB),
-        ts(v,cv_archives_i18n::ORIGINAL_TAB),
         ts(v,cv_archives_i18n::SAVE_TAB),
+        ts(v,cv_archives_i18n::ORIGINAL_TAB),
         ts(v,cv_archives_i18n::MAPS_TAB),
     };
     for(int i=0;i<PAGE_COUNT;i++) {
@@ -235,15 +235,10 @@ void list_row(Graphics& g,const View& v,int slot,const Row& row,int index) {
 }
 void list(Graphics& g,const View& v) {
     for(int slot=0;slot<int(v.rows.size())&&slot<ROWS_VISIBLE;slot++)list_row(g,v,slot,v.rows[size_t(slot)],v.scroll+slot);
-    if(v.count>ROWS_VISIBLE) {   // where the visible rows are in the list
-        const RectF t=lay::SCROLL_TRACK;const float bar=std::max(30.f,t.Height*ROWS_VISIBLE/v.count);
-        SolidBrush back(Color(255,18,35,79));fill_round(g,t,2,back);
-        const float y=t.Y+(t.Height-bar)*v.scroll/float(std::max(1,v.count-ROWS_VISIBLE));
-        auto b=lin(RectF(t.X,y,t.Width,bar),180,Color(255,241,217,138),Color(255,176,131,42));fill_round(g,RectF(t.X,y,t.Width,bar),2,*b);
-    }
-    if(v.count==0)txt(g,v.page==PAGE_MAPS?L"":ts(v,cv_archives_i18n::EMPTY),RectF(24,lay::LIST_Y+110,820,120),F(v,Role::BODY500,20),C_DIM,StringAlignmentCenter,StringAlignmentCenter,true);
+    if(v.count>ROWS_VISIBLE)ui::scroll_bar(g,lay::SCROLL_TRACK,v.count,ROWS_VISIBLE,v.scroll,v.scroll_state,9,12);   // where the visible rows are in the list; draggable
+    if(v.count==0)txt(g,v.page==PAGE_MAPS?L"":ts(v,v.matches==0?cv_archives_i18n::NO_MATCH:cv_archives_i18n::EMPTY),RectF(24,lay::LIST_Y+110,820,120),F(v,Role::BODY500,20),C_DIM,StringAlignmentCenter,StringAlignmentCenter,true);
 }
-void filter_and_now(Graphics& g,const View& v) {   // Maps: the search field's frame, and the room the character is in
+void search_frame(Graphics& g,const View& v) {   // Maps and Load: the search field's frame (the window's EDIT sits inside)
     const auto st=g.Save();g.SetSmoothingMode(SmoothingModeAntiAlias);
     const RectF f=lay::FILTER_BOX;
     SolidBrush bg(Color(255,7,11,22));fill_round(g,f,3,bg);
@@ -252,6 +247,9 @@ void filter_and_now(Graphics& g,const View& v) {   // Maps: the search field's f
     search_icon(g,f.X+14,f.Y+11);
     if(!v.search_cue.empty())txt(g,v.search_cue,lay::FILTER_EDIT,F(v,Role::BODY400,18),C_FIELD,StringAlignmentNear,StringAlignmentCenter);   // (the window's EDIT shows its own cue)
     g.Restore(st);
+}
+void filter_and_now(Graphics& g,const View& v) {   // Maps: the search field, and the room the character is in
+    search_frame(g,v);
     {
         const std::wstring label=ts(v,cv_archives_i18n::CURRENT);
         const Font& mono=mono_font(21);
@@ -263,8 +261,10 @@ void filter_and_now(Graphics& g,const View& v) {   // Maps: the search field's f
 }
 void library_header(Graphics& g,const View& v) {
     const auto title_id=v.page==PAGE_ORIGINAL?cv_archives_i18n::ORIGINAL_TAB:cv_archives_i18n::LIBRARY;
-    txt(g,ts(v,title_id),lay::LIBRARY_LABEL,F(v,Role::BODY600,16),C_LIB,StringAlignmentNear,StringAlignmentCenter,false,2.5f);
-    txt(g,std::to_wstring(v.files)+L" "+ts(v,cv_archives_i18n::FILES),lay::LIBRARY_LABEL,F(v,Role::BODY500,17),C_LIB,StringAlignmentFar,StringAlignmentCenter);
+    if(v.page==PAGE_LOAD)search_frame(g,v);   // Load: a search over the library, where the title was
+    else txt(g,ts(v,title_id),lay::LIBRARY_LABEL,F(v,Role::BODY600,16),C_LIB,StringAlignmentNear,StringAlignmentCenter,false,2.5f);
+    const std::wstring found=v.matches>=0?std::to_wstring(v.matches)+L" / ":L"";
+    txt(g,found+std::to_wstring(v.files)+L" "+ts(v,cv_archives_i18n::FILES),lay::LIBRARY_LABEL,F(v,Role::BODY500,17),v.matches==0?Color(255,240,180,76):C_LIB,StringAlignmentFar,StringAlignmentCenter);
 }
 void detail(Graphics& g,const View& v) {
     const bool maps=v.page==PAGE_MAPS;

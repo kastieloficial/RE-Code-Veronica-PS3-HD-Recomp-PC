@@ -749,7 +749,7 @@ if(WIN32)
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/BarlowSemiCondensed-Regular.ttf" "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/BarlowSemiCondensed-Medium.ttf"
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/BarlowSemiCondensed-SemiBold.ttf" "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/BarlowSemiCondensed-Bold.ttf")
     set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/cv_port_ui.rc" PROPERTIES OBJECT_DEPENDS "${CV_PORT_UI_FONTS}")
-    target_sources(MyGameRecomp PRIVATE cv_port_ui.cpp cv_port_modal.cpp "${CMAKE_CURRENT_BINARY_DIR}/cv_port_ui.rc")
+    target_sources(MyGameRecomp PRIVATE cv_port_ui.cpp cv_port_modal.cpp cv_cursor_fx.cpp "${CMAKE_CURRENT_BINARY_DIR}/cv_port_ui.rc")
     add_executable(code_veronica_port_modal_tests EXCLUDE_FROM_ALL tests/test_port_modal.cpp)
     target_include_directories(code_veronica_port_modal_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_options(code_veronica_port_modal_tests PRIVATE /UNDEBUG)

@@ -29,6 +29,7 @@ struct View {
     int focus=0;               // 0 the item grid, 1 the placement panel, 2 choosing an item to remove
     int input=PAD_INPUT_KEYBOARD;   // the last device used (pad_phys.h): picks the footer's glyphs via cv_port_ui::hint_kind
     cv_port_ui::MouseTrack mouse;   // hover / pressed look of the clickable controls (ids from hit_id)
+    cv_port_ui::ScrollBar::State scroll_state=cv_port_ui::ScrollBar::IDLE;   // the catalog's draggable bar
     int slot=1;                // removing: the inventory entry chosen
     int row=1;                 // in the panel: 0 quantity, 1 space, 2 the button
     int quantity=1, target=0;  // target: 0 first free entry, else the entry replaced

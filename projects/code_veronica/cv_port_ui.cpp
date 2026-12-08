@@ -499,6 +499,24 @@ RECT client_screen(HWND game) {
     return area;
 }
 }
+void scroll_bar(Graphics& g,const RectF& track,int total,int visible,int first,ScrollBar::State st,float rest,float active) {
+    if(total<=visible)return;
+    const auto saved=g.Save();g.SetSmoothingMode(SmoothingModeAntiAlias);
+    const float w=st==ScrollBar::IDLE?rest:active,cx=track.X+track.Width*.5f,x=cx-w*.5f,r=w*.5f;
+    const float top=ScrollBar::thumb_top(track,total,visible,first),len=ScrollBar::thumb_len(track,total,visible);
+    {SolidBrush rail(st==ScrollBar::IDLE?Color(255,18,35,79):Color(255,24,45,100));fill_round(g,RectF(x,track.Y,w,track.Height),r,rail);}
+    {Pen edge(Color(st==ScrollBar::IDLE?70:110,201,161,62),1);auto p=round_path(RectF(x+.5f,track.Y+.5f,w-1,track.Height-1),r);g.DrawPath(&edge,p.get());}
+    const RectF thumb(x,top,w,len);
+    if(st==ScrollBar::DRAG)for(int i=3;i>=1;i--){SolidBrush halo(Color(BYTE(26*(4-i)),226,184,80));fill_round(g,RectF(x-i*2.f,top-i*2.f,w+i*4.f,len+i*4.f),r+i*2.f,halo);}
+    const bool lit=st!=ScrollBar::IDLE;
+    auto b=lin(thumb,90,{{0,lit?Color(255,255,236,160):Color(255,241,217,138)},{.55f,lit?Color(255,226,184,80):Color(255,210,166,62)},{1,lit?Color(255,190,140,44):Color(255,176,131,42)}});
+    fill_round(g,thumb,r,*b);
+    {Pen rim(Color(150,90,62,14),1);auto p=round_path(RectF(x+.5f,top+.5f,w-1,len-1),r);g.DrawPath(&rim,p.get());}
+    // three grip lines in the middle: "this can be held"
+    const float gy=top+len*.5f,gw=w*.5f;Pen grip(Color(lit?220:150,96,68,16),1.2f);
+    for(int i=-1;i<=1;i++)g.DrawLine(&grip,cx-gw*.5f,gy+i*3.5f,cx+gw*.5f,gy+i*3.5f);
+    g.Restore(saved);
+}
 float scale_for(HWND game,int w,int h) {
     const RECT a=client_screen(game);const float cw=float(a.right-a.left),ch=float(a.bottom-a.top);
     float s=std::clamp(std::min(cw/1920.f,ch/1080.f),0.55f,2.5f);
