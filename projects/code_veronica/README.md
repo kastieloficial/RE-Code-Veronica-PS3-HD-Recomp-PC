@@ -51,7 +51,7 @@ More detail: [FPS60-EXPERIMENTAL.md](FPS60-EXPERIMENTAL.md),
 - Visual Studio 2022+ (or Build Tools) with the C++ workload, **LLVM/clang-cl**, CMake ≥ 3.20, Ninja
 - Python 3.12
 - Your own copy of the game, decrypted (`USRDIR/EBOOT.elf` plus the game folder)
-- The game's `.rap` license for EU/US (JP needs none)
+- The game's `.rap` license for EU/US and for the paid JP PSN edition (the free-licence JP edition needs none)
 - FFmpeg 7.1 shared DLLs (`avcodec-61`, `avutil-59`, `swscale-8`, `swresample-5`),
   already in `third_party/ffmpeg/bin/`
 
@@ -88,8 +88,9 @@ runtime's own ATRAC3 plug-in (the launcher sets `PS3_ATRAC_STANDIN=1`). A
    unoptimized and the game is far too slow.
 
 The guest addresses the port uses for each version are in `cv_version.h` and
-`cv_scene_region.h`. The JP paid PSN edition differs from the free one by a few
-bytes; the launcher accepts the supported one.
+`cv_scene_region.h`. JP has two editions with identical code: the free-licence one (no `.rap`) and the
+paid PSN one (needs its `.rap`). Their decrypted EBOOTs differ by 9 bytes of data;
+the launcher accepts both.
 
 ## Running
 
@@ -146,7 +147,8 @@ arquivo do jogo aqui.** Você precisa ter o jogo e gerar o código recompilado n
 sua própria máquina.
 
 **Não precisa do firmware do PS3 (`dev_flash`).** O port decodifica os efeitos
-sonoros sozinho. Só a licença `.rap` é necessária, e só na EU/US.
+sonoros sozinho. Só a licença `.rap` é necessária: na EU/US e na edição
+japonesa paga da PSN (a japonesa de licença grátis não precisa).
 
 Para compilar: coloque o jogo em `JOGO/NPEB00553/`, gere o código PPU e a pasta
 SPU (veja "Building" acima e o `docs/GETTING_STARTED.md`) e rode o

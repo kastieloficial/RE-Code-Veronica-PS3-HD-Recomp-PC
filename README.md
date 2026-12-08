@@ -94,7 +94,7 @@ Only the **PSN releases, version 01.00**, are supported. Each region has its own
 |---|---|---|---|
 | Europe | `NPEB00553` | `CodeVeronicaPort.exe` | Required |
 | United States | `NPUB30467` | `CodeVeronicaPort_US.exe` | Required |
-| Japan (*BIOHAZARD CODE: Veronica Kanzenban*) | `NPJB00135` | `CodeVeronicaPort_JP.exe` | Not needed |
+| Japan (*BIOHAZARD CODE: Veronica Kanzenban*) | `NPJB00135` | `CodeVeronicaPort_JP.exe` | Free-licence edition: not needed · Paid PSN edition: required |
 
 Game updates, disc releases and other versions are not supported. The launcher checks the version and tells you if a folder is not compatible.
 
@@ -140,7 +140,7 @@ NPEB00553\            (or NPUB30467 / NPJB00135)
    - **Veronica PKG Extractor (optional, separate download):** download `Veronica-PKG-Extractor-v1.0.1.zip` from the project's [Releases](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases), alongside `CodeVeronica-PC-v2.4.17.zip`. Unzip the tool, open `VeronicaPKGExtractor.exe`, drop or select your PKG, choose a destination and click **Extract PKG**. It creates the `NPEB00553`, `NPUB30467` or `NPJB00135` folder with the original package files. Add that folder to the launcher. This tool is only for the three supported Code Veronica PSN base releases, version 01.00.
    - **RPCS3:** install your PKG using *File → Install Packages/Raps/Edats*. The game folder is at `RPCS3\dev_hdd0\game\NPEB00553` (or `NPUB30467` / `NPJB00135`). Add that folder to the launcher. RPCS3 is only needed for this preparation step.
    Both methods produce the game folder the port needs. **You only need one method.** If your game is already extracted, the extractor download is unnecessary. The launcher does not open PKGs directly, and the extractor does not create RAP licenses.
-2. **Find your license (`.rap`)** for the European and American versions. It is the `.rap` file of the account that bought the game. In RPCS3 it is in `dev_hdd0\home\00000001\exdata`, with the title ID in its name (for example `EP0102-NPEB00553_00-…​.rap`). If the `.rap` file is inside the game folder, the launcher finds it on its own. **The Japanese version does not need a `.rap`.**
+2. **Find your license (`.rap`)** for the European and American versions. It is the `.rap` file of the account that bought the game. In RPCS3 it is in `dev_hdd0\home\00000001\exdata`, with the title ID in its name (for example `EP0102-NPEB00553_00-…​.rap`). If the `.rap` file is inside the game folder, the launcher finds it on its own. **Japanese version:** both editions are supported. The free-licence edition does not need a `.rap`; the paid PSN edition does, just like EU/US.
 3. **Keep the original files as they are.** You do not need to decrypt anything: on the first start, the port decrypts `EBOOT.BIN` with your license into its own `eboot_cache` folder (it takes less than a second). Your game files are never modified.
 
 ## Installing and playing
