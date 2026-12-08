@@ -8,7 +8,6 @@
 
 [English](README.md) | **Português (Brasil)** | [Español](README.es.md)
 
-
 Rejogue a versão de PS3 no PC. Treine rotas com SRT nativo, seleção de salas e saves em qualquer lugar.
 
 [Preparar o jogo](#preparando-o-jogo) · [Treino de speedrun](#feito-também-para-treinar-speedrun) · [Funções](#funções) · [Galeria](docs/GALLERY.pt-BR.md)
@@ -18,22 +17,20 @@ Rejogue a versão de PS3 no PC. Treine rotas com SRT nativo, seleção de salas 
 > [!IMPORTANT]
 > **Nenhum arquivo do jogo está incluído.** Este repositório e os seus lançamentos trazem só o port: nenhum dado do jogo, nenhum executável do jogo e nenhum código gerado a partir dele. Você precisa ter a **sua própria cópia original** do jogo de PS3 (versão da PSN). *Resident Evil*, *Code: Veronica* e todos os nomes, personagens e imagens relacionados são marcas e direitos autorais da **Capcom**. Este é um projeto de fã. Ele **não tem ligação com a Capcom nem com a Sony Interactive Entertainment, nem é autorizado ou endossado por elas**.
 
-## Downloads — v1.5.0
+## Downloads — v2.4.17
 
-**v1.5.0:** suavização nativa a 60 FPS para **EU/US/JP**, inventário mais fluido com correções ao equipar/desequipar, geração de quadros FSR 3.1 junto da suavização, correção de pular portas na europeia, prévia de aparência mais leve e Configurações do Recomp reorganizadas. **30 FPS e movimento Clássico continuam como padrões iniciais.** A escolha de textos atende EU/US; os idiomas adicionais da americana usam sua instalação europeia cadastrada, enquanto a japonesa permanece somente em japonês. Inclui builds AVX2 e compatibilidade SSE4.1 automática.
+**v2.4.17:** 60 FPS realmente liso com VSync (o relógio do jogo segue a atualização do monitor, em 60 e 120 Hz), barras de vida exclusivas por chefe no SRT, teclas de atalho configuráveis, cursores personalizados em todo o port, abas novas e busca de saves no **F7**, digitação pelo teclado do PC nos computadores do jogo e muitas correções de estabilidade. Cada região tem **um só executável**, que roda em processadores com ou sem AVX2.
 
-Agradecimento especial a **[Lyxodius](https://github.com/Lyxodius)** pela **[PR #36](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/pull/36)**, revisada e ampliada por Kastiel nesta versão. Veja o [changelog completo em português e inglês](projects/code_veronica/distribution/NOTAS-RELEASE-v1.5.0.md).
+Agradecimento especial a **[Lyxodius](https://github.com/Lyxodius)** pela **[PR #36](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/pull/36)**. Veja o [changelog desta versão em português e inglês](projects/code_veronica/distribution/NOTAS-RELEASE-v2.4.17.md) e as [notas de todas as versões](projects/code_veronica/distribution/).
 
-[**RE Code Veronica Recomp Release v1.5.0**](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases/tag/v1.5.0)
+[**CodeVeronica-PC-v2.4.17**](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases/tag/v2.4.17)
 
 | Download | Conteúdo |
 |---|---|
-| [CodeVeronica-PC-v1.5.0.zip](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases/download/v1.5.0/CodeVeronica-PC-v1.5.0.zip) | Port para Windows com launcher e suporte EU/JP/US. Extraia tudo e abra **Code Veronica.exe**. |
-| [Veronica-PKG-Extractor-v1.0.1.zip](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases/download/v1.5.0/Veronica-PKG-Extractor-v1.0.1.zip) | Ferramenta para preparar seu próprio PKG, em ZIP separado e sem alterações nesta versão. A extração pelo RPCS3 também é compatível. |
+| [CodeVeronica-PC-v2.4.17.zip](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases/download/v2.4.17/CodeVeronica-PC-v2.4.17.zip) | Port para Windows com launcher e suporte EU/JP/US. Extraia tudo e abra **Code Veronica.exe**. |
+| [Veronica-PKG-Extractor-v1.0.1.zip](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases/download/v2.4.17/Veronica-PKG-Extractor-v1.0.1.zip) | Ferramenta opcional para transformar o seu próprio PKG em pasta do jogo, em ZIP separado. A extração pelo RPCS3 também é compatível. |
 | [Pacote de texturas HD (Google Drive)](https://drive.google.com/file/d/1t6yVG1yEC5dl3Td6jT4rhFj1EEwmbsAZ/view?usp=sharing) | Texturas HD da comunidade, opcionais, para as versões americana, europeia e japonesa, adaptadas para este projeto. Créditos, canais e instruções: [TEXTURAS-HD-COMUNIDADE.md](projects/code_veronica/TEXTURAS-HD-COMUNIDADE.md). |
 | [CodeVeronica-LiveSplit-Speedrun-v1.0.zip](https://github.com/kastiellcontato-design/Code-Veronica-Recomp/releases/download/v1.0/CodeVeronica-LiveSplit-Speedrun-v1.0.zip) | Splits Any%/S-Rank e instruções do LiveSplit da publicação anterior. |
-
-Inclui instruções em português e inglês. Arquivos e licenças do jogo original não estão incluídos. [Releases](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases).
 
 <p align="center">
   <img src="docs/images/gameplay-claire-red-room.jpg" alt="Resident Evil Code: Veronica X" width="880">
@@ -140,7 +137,7 @@ NPEB00553\            (ou NPUB30467 / NPJB00135)
 **Passo a passo**
 
 1. **Tire a pasta do jogo do seu PKG. Escolha uma das opções:**
-   - **Veronica PKG Extractor (download separado e opcional):** quando disponível, baixe `Veronica-PKG-Extractor-v1.0.zip` na página de [Releases](https://github.com/kastiellcontato-design/re-cvx-ps3recomp/releases), junto de `CodeVeronica-PC-v1.0.zip`. Extraia a ferramenta, abra `VeronicaPKGExtractor.exe`, arraste ou selecione seu PKG, escolha o destino e clique em **Extrair PKG**. Ela cria a pasta `NPEB00553`, `NPUB30467` ou `NPJB00135` com os arquivos originais do pacote. Adicione essa pasta ao launcher. A ferramenta aceita somente as três versões PSN base compatíveis de Code Veronica, versão 01.00.
+   - **Veronica PKG Extractor (download separado e opcional):** baixe `Veronica-PKG-Extractor-v1.0.1.zip` na página de [Releases](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases), junto do `CodeVeronica-PC-v2.4.17.zip`. Extraia a ferramenta, abra `VeronicaPKGExtractor.exe`, arraste ou selecione seu PKG, escolha o destino e clique em **Extrair PKG**. Ela cria a pasta `NPEB00553`, `NPUB30467` ou `NPJB00135` com os arquivos originais do pacote. Adicione essa pasta ao launcher. A ferramenta aceita somente as três versões PSN base compatíveis de Code Veronica, versão 01.00.
    - **RPCS3:** instale o PKG em *File → Install Packages/Raps/Edats*. A pasta fica em `RPCS3\dev_hdd0\game\NPEB00553` (ou `NPUB30467` / `NPJB00135`). Adicione essa pasta ao launcher. O RPCS3 só é necessário para esta preparação.
    Os dois métodos geram a pasta que o port precisa. **Você só precisa usar um deles.** Se já tem o jogo extraído, não precisa baixar o extrator. O launcher não abre PKGs diretamente, e o extrator não cria licenças RAP.
 2. **Ache a sua licença (`.rap`)** para as versões europeia e americana. É o arquivo `.rap` da conta que comprou o jogo. No RPCS3 ele fica em `dev_hdd0\home\00000001\exdata`, com o código do jogo no nome (por exemplo `EP0102-NPEB00553_00-…​.rap`). Se o `.rap` estiver dentro da pasta do jogo, o launcher acha sozinho. **A versão japonesa não precisa de `.rap`.**
@@ -150,7 +147,7 @@ NPEB00553\            (ou NPUB30467 / NPJB00135)
 
 1. Instale o [Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe), se ainda não tiver.
 2. Extraia o ZIP inteiro para uma pasta onde você possa gravar, por exemplo `C:\Jogos\CodeVeronica`. Não rode de dentro do ZIP nem de `Arquivos de Programas`, e deixe todos os arquivos juntos.
-3. Abra o `CodeVeronicaPort.exe` (qualquer um dos três executáveis abre o mesmo launcher).
+3. Abra o **`Code Veronica.exe`**, na pasta principal do port. Ele abre o launcher, que inicia o executável certo da região escolhida.
 4. Na página **Jogos**, adicione a pasta de cada versão que você tem e, na europeia e na americana, o `.rap`, se ele não tiver sido achado sozinho.
 5. Escolha a versão, ajuste os gráficos e os controles e clique em **JOGAR**.
 
@@ -169,18 +166,20 @@ O launcher também pode procurar novas versões nos lançamentos do GitHub e se 
 - Fica aberto durante o jogo como **menu de opções** (`Insert`/`F5`), para mudar as configurações sem sair da partida.
 - Páginas: Jogos, Gráficos, HUD, Saves e capturas, Controles, Atalhos, Patches, Mods, SRT, Cheats, Desempenho e Avançado (idioma, cache de shaders, visualizador do log do jogo).
 - Pausa opcional quando a janela do jogo perde o foco.
+- **Atalhos configuráveis:** na página Atalhos, troque as teclas F2 e F6–F10 pela tecla que quiser, com botão para voltar ao padrão. Teclas já usadas pelo jogo são recusadas.
+- **Cursores personalizados** com o tema do jogo (4 estilos ou o padrão do Windows), também nos menus do port, com um anel suave a cada clique.
+- **Estatísticas de tempo de jogo** por versão e overlay de FPS e de compilação de shaders.
 
 ### Gráficos e desempenho
 
 - **Resolução de renderização**: 480p, 720p nativa, 1080p, 1440p e **4K** (3840×2160). Em janela, janela sem borda ou tela cheia.
 - **Anti-serrilhado**: FXAA (leve) ou SMAA (melhor).
-- **Filtro anisotrópico**: 2x, 4x, 8x e 16x.
 - **Nitidez** com **AMD FSR 1 RCAS**, de 10% a 100%.
 - **Limite de quadros**:
   - **30 FPS (original)**: a mesma experiência do PS3, onde o jogo roda a 30 FPS.
   - **60 FPS**: a lógica do jogo continua nos 30 Hz originais e os quadros extras vêm da **interpolação das poses** dos personagens e objetos, então o ritmo do jogo é mantido. O caminho de suavização nativa é selecionado automaticamente para EU/US/JP.
 - **AMD FSR 3.1 Frame Generation** (opcional, só no modo 60 FPS): até 120 FPS quando o PC mantém os 60 FPS.
-- **VSync** (modo 60 FPS): a imagem não rasga. Não funciona junto com a geração de quadros.
+- **VSync** (30 e 60 FPS): a imagem não rasga. Em 60 FPS, o relógio do jogo segue a atualização real do monitor (60, 120, 180 ou 240 Hz), então os quadros saem certinhos, sem engasgos. Recomendado em monitores de 60 Hz sem FreeSync/G-Sync. Não funciona junto com a geração de quadros.
 - Overlay de desempenho com FPS, tempo de quadro, CPU, GPU, RAM, VRAM e carga de SPU/RSX, em qualquer canto.
 - Cache persistente de shaders e pipelines, carregado em segundo plano, com aviso opcional de progresso.
 - Vídeos (FMV) decodificados com FFmpeg e áudio ATRAC3plus decodificado no próprio port: não precisa de firmware do PS3.
@@ -206,17 +205,28 @@ Um **SRT** (speedrun tool) nativo, desenhado pelo próprio jogo, ligado e deslig
 - Nome e retrato do personagem, **vida** (valor, porcentagem e estado: bem, atenção, perigo, envenenado, gás).
 - **Tempo de jogo**, saves, tentativas e sprays de primeiros socorros (F.A.S.).
 - **Inimigos** com barra de vida e retrato, e **barra de vida dos chefes** (no painel ou no centro, em cima ou embaixo).
+- **Barras de vida exclusivas por chefe** (Albinoid, Alexia I e II/III, Nosferatu, Steve Monstro, Tirano, Verme Gigante, Viúva-negra Gigante e Doutor Zumbi), com efeitos temáticos leves e animação de dano.
 - **Inventário** com a arma equipada, a munição e os ícones originais dos itens, lidos dos arquivos do seu jogo.
 - Qualquer canto, disposição em linha ou coluna, inventário ao lado ou embaixo, tamanho de 50% a 200%, opacidade do fundo, borda, idioma do painel, ou uma **janela separada** que você coloca onde quiser (por exemplo num segundo monitor ou no OBS).
 - **Catálogo oficial do LiveSplit:** em **Edit Splits → Game Name**, digite exatamente **Resident Evil: Code: Veronica X (PS3 Recomp)** e clique em **Activate → Settings**. Use **Compare Against → Game Time** para descontar os carregamentos. O ZIP opcional inclui splits prontos de Any%/S-Rank com ícones e instruções para o catálogo. [Guia de configuração](projects/code_veronica/livesplit/LEIA-ME.md).
 
 ### Ferramentas de treino, saves e itens
 
-- Janela **Arquivos** (`F7`, ativada em Cheats): **carregar qualquer sala ou mapa** (com o ponto de entrada da sala) para treinar um trecho, **salvar em qualquer lugar** numa biblioteca de saves independente, com miniaturas, e **carregar** esses saves quando quiser.
+- Janela **Arquivos** (`F7`, ativada em Cheats), com as abas **Carregar estado · Salvar estado · Saves do jogo · Mapas**: **salve em qualquer lugar** numa biblioteca de saves independente, com miniaturas, **carregue** esses saves (com busca por sala, código ou personagem), veja os saves originais do jogo e **carregue qualquer sala ou mapa** (com o ponto de entrada da sala) para treinar um trecho.
 - **Menu de itens** (`F6`, ativado em Cheats): coloque qualquer item ou arma no inventário do personagem atual, ou tire, sem sair da partida.
-- **Cheats**: vida infinita e munição infinita, que ligam e desligam durante o jogo.
+- **Cheats**: vida infinita, munição infinita e matar com um golpe, que ligam e desligam durante o jogo.
+- **Voltar ao título** (`F2`): volta para a tela de título sem fechar o jogo.
 - **Patches**: pular a animação das portas, pular os logos e a introdução, e os seus próprios patches no formato `patch.yml` do RPCS3.
 - Escolha da pasta onde os saves ficam.
+
+### Melhorias opcionais
+
+Todas vêm desligadas e são ligadas no launcher:
+
+- **Pular portas** em três modos (clássico, rápido e supremo) e **pular cenas de transição** (elevadores e submarino).
+- **Inventário mais rápido** e **trava nas bordas laterais do inventário** (estilo RE3 clássico).
+- **Abrir portas segurando o botão de Ação** (estilo RE3 clássico).
+- **Digitar senhas pelo teclado do PC** nos computadores do jogo (NTC0394, 1971, VERONICA).
 
 ### RECOMP SETTINGS e troca de personagem dentro do jogo
 
@@ -224,7 +234,7 @@ Um **SRT** (speedrun tool) nativo, desenhado pelo próprio jogo, ligado e deslig
   <img src="docs/images/recomp-settings-appearance.jpg" alt="RECOMP SETTINGS com o seletor de aparência" width="880">
 </p>
 
-No próprio menu **OPTION** do jogo, a página **RECOMP SETTINGS** muda a resolução, o anti-serrilhado, o modo de exibição, o brilho, o contraste, a saturação, a nitidez (FSR RCAS) e o filtro anisotrópico sem abrir o launcher, com **Reset colors** para voltar ao padrão.
+No próprio menu **OPTION** do jogo, a página **RECOMP SETTINGS** muda a resolução, o anti-serrilhado, o modo de exibição, o brilho, o contraste, a saturação e a nitidez (FSR RCAS) sem abrir o launcher, com **Reset colors** para voltar ao padrão.
 
 No topo da mesma página, **APPEARANCE** deixa você **jogar com o modelo de outro personagem**: aperte esquerda/direita para escolher e veja numa **prévia girando em 360°**. São 33 opções: Claire (roupa original e alternativa), Chris, Steve, Wesker, 26 variações de zumbi e duas formas da Alexia (primeira forma e humana). A aparência escolhida também vale quando você joga com o Chris, o Steve ou o Wesker. Só muda o visual do personagem; a história, os controles e o seu save continuam iguais.
 
@@ -260,8 +270,6 @@ Só o **código** importa. O arquivo de substituição pode ter outra resoluçã
 
 **Exportação:** na aba **Mods**, escolha **Formato de exportação → PNG ou DDS**. A escolha vale tanto para a extração durante a partida quanto para **Extrair texturas de todos os mapas**, e fica salva no launcher. A extração completa em DDS preserva os blocos DXT e mipmaps armazenados; texturas ARGB são exportadas em RGBA8 sem perda adicional. Durante a partida, o DDS contém o nível base: DXT permanece comprimido e outras texturas usam RGBA8. A exportação continua usando os códigos do PS3 e não sobrescreve arquivos existentes.
 
-> Este suporte faz parte do código atual e requer uma nova compilação. Os ZIPs de distribuição v1.0 já gerados não são atualizados automaticamente.
-
 **Passo 1 — Extraia as texturas** (para saber o código de cada uma)
 
 1. Abra o launcher e vá em **Mods**.
@@ -296,12 +304,15 @@ No controle, segure primeiro os quatro botões de ombro e depois aperte o últim
 
 | Teclado | PlayStation | Xbox | Switch | O que faz |
 |---|---|---|---|---|
+| `F2` | R1+R2+L1+L2+Select+Start | RB+RT+LB+LT+Back+Start | R+ZR+L+ZL+Minus+Plus | Volta para a tela de título |
 | `Insert` / `F5` | R1+R2+L1+L2+L3 | RB+RT+LB+LT+LS | R+ZR+L+ZL+LS | Menu de opções (tela, áudio, SRT, sair) |
 | `F6` | R1+R2+L1+L2+△ | RB+RT+LB+LT+Y | R+ZR+L+ZL+X | Menu de itens (ativar em Cheats) |
 | `F7` | R1+R2+L1+L2+○ | RB+RT+LB+LT+B | R+ZR+L+ZL+A | Arquivos: mapas, salvar, carregar (ativar em Cheats) |
 | `F8` | R1+R2+L1+L2+✕ | RB+RT+LB+LT+A | R+ZR+L+ZL+B | Mostra ou esconde o SRT |
 | `F9` | R1+R2+L1+L2+□ | RB+RT+LB+LT+X | R+ZR+L+ZL+Y | Liga/desliga as texturas do mod |
 | `F10` | R1+R2+L1+L2+R3 | RB+RT+LB+LT+RS | R+ZR+L+ZL+RS | Screenshot (salva em `screenshots\`) |
+
+As teclas F2 e F6–F10 podem ser trocadas na página **Atalhos** do launcher; os atalhos do controle e o `Insert`/`F5` são fixos.
 
 Teclado padrão, sem controle: setas = direcional, `X` = Cruz, `Z` = Círculo, `A` = Quadrado, `S` = Triângulo, `I` = Start, `R` = Select. Tudo pode ser trocado na página Controles.
 
@@ -359,9 +370,9 @@ Siga os passos nesta ordem:
    ```
    Ele cria a pasta `projects/code_veronica/spu/` inteira: as 25 imagens SPU embutidas, os três jobs SPURS e o plug-in de som que a busca automática não encontra, e o `spu_workloads.c`, que registra todos eles. Ele confere os bytes lidos contra hashes conhecidos e para com um erro se o EBOOT for de outra versão. Sem essa pasta o jogo fica em tela preta ao iniciar. Detalhes no [docs/SPU_LIFTER.md](docs/SPU_LIFTER.md).
 3. **Compile.** Rode `projects/code_veronica/build-release.cmd` (Europa). Defina `CV_BUILD_JP=1` e/ou `CV_BUILD_US=1` para compilar as outras regiões na mesma execução, ou use `build-release-jp.cmd` só para a japonesa. Os scripts acham o repositório pela própria pasta, então o clone pode ficar em qualquer lugar; o Visual Studio é encontrado sozinho (vswhere) e o LLVM deve estar em `C:\Program Files\LLVM`, onde o instalador o coloca. Uma pasta `build-release*` criada antes desta mudança ainda guarda os caminhos antigos `D:/ps3recomp` (os scripts só configuram quando falta o `CMakeCache.txt`): apague-a uma vez e rode o script de novo.
-   **Processadores sem AVX2** (Sandy/Ivy Bridge, Xeon antigos, AMD FX): defina também `CV_BUILD_COMPAT=1` para gerar os executáveis `*_SSE4.exe` (SSE4.1). Os executáveis normais conferem o processador ao abrir e iniciam sozinhos o `_SSE4` quando falta AVX2; em processadores com AVX2 nada muda.
+   **Processadores sem AVX2** (Sandy/Ivy Bridge, Xeon antigos, AMD FX): não precisa fazer nada. Cada executável já traz o código AVX2 e o SSE4.1 e escolhe sozinho ao abrir (`CV_CPU_UNIFIED`, ligado por padrão).
 4. Os executáveis ficam em `projects/code_veronica/build-release/bin/`. Use sempre a compilação Release: a Debug é lenta demais para o código recompilado.
-5. `projects/code_veronica/empacotar-release.cmd` monta o ZIP de lançamento (só os arquivos do port, nunca dados do jogo).
+5. Para montar o ZIP de lançamento (só os arquivos do port, nunca dados do jogo), rode `python projects/code_veronica/distribution/build.py` e depois `python projects/code_veronica/tools/empacotar_release.py --distribution --output-dir projects/code_veronica/build-distribution/pacote`. O passo a passo completo de publicação está em [PUBLICAR-ATUALIZACAO.md](projects/code_veronica/PUBLICAR-ATUALIZACAO.md).
 
 ## Rodando os testes
 
