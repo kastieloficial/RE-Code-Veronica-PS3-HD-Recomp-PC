@@ -138,7 +138,7 @@ Bitmap* boss_photo(const Boss& b) {
 // drawing's pixels; the channel is the rectangle the life fills.
 struct BarArt {const wchar_t *frame,*fill,*empty;float w,h,cx,cy,cw,ch,gem_y,center_top;};
 const BarArt& boss_wide_art(int type) {
-    static const BarArt albinoid    {L"SRT_BOSSBAR_ALBINOID_FRAME",    L"SRT_BOSSBAR_FILL",L"SRT_BOSSBAR_EMPTY",1360,245, 92,110,1176,63,70,3};
+    static const BarArt albinoid    {L"SRT_BOSSBAR_ALBINOID_FRAME",    L"SRT_BOSSBAR_FILL",L"SRT_BOSSBAR_EMPTY",1360,254,196,109, 968,73,72,13};
     static const BarArt alexia1     {L"SRT_BOSSBAR_ALEXIA1_FRAME",     L"SRT_BOSSBAR_FILL",L"SRT_BOSSBAR_EMPTY",1360,250,168,111,1024,64,72,3};
     static const BarArt alexia3     {L"SRT_BOSSBAR_ALEXIA3_FRAME",     L"SRT_BOSSBAR_FILL",L"SRT_BOSSBAR_EMPTY",1360,245,190,129, 980,64,92,30};
     static const BarArt anatomist   {L"SRT_BOSSBAR_ANATOMIST_FRAME",   L"SRT_BOSSBAR_FILL",L"SRT_BOSSBAR_EMPTY",1360,242,118,103,1124,69,52,18};
@@ -162,7 +162,7 @@ const BarArt& boss_wide_art(int type) {
     }
 }
 const BarArt& boss_small_art(int type) {
-    static const BarArt albinoid    {L"SRT_BOSSBAR_ALBINOID_SMALL_FRAME",    L"SRT_BOSSBAR_SMALL_FILL",L"SRT_BOSSBAR_SMALL_EMPTY",720,186, 70, 84,580,48,53,3};
+    static const BarArt albinoid    {L"SRT_BOSSBAR_ALBINOID_SMALL_FRAME",    L"SRT_BOSSBAR_SMALL_FILL",L"SRT_BOSSBAR_SMALL_EMPTY",720,168,128, 72,464,48,48,9};
     static const BarArt alexia1     {L"SRT_BOSSBAR_ALEXIA1_SMALL_FRAME",     L"SRT_BOSSBAR_SMALL_FILL",L"SRT_BOSSBAR_SMALL_EMPTY",720,190,127, 84,466,48,55,3};
     static const BarArt alexia3     {L"SRT_BOSSBAR_ALEXIA3_SMALL_FRAME",     L"SRT_BOSSBAR_SMALL_FILL",L"SRT_BOSSBAR_SMALL_EMPTY",720,180,144, 98,432,49,70,22};
     static const BarArt anatomist   {L"SRT_BOSSBAR_ANATOMIST_SMALL_FRAME",   L"SRT_BOSSBAR_SMALL_FILL",L"SRT_BOSSBAR_SMALL_EMPTY",720,187, 87, 80,546,54,40,14};

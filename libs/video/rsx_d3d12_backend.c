@@ -1785,6 +1785,8 @@ static int lighter_probe_key(WPARAM wp, LPARAM lp) {
     return 1;
 }
 static int  s_hide_cursor;
+static HCURSOR s_custom_cursor = NULL;
+void rsx_d3d12_set_custom_cursor(void* hcursor) { s_custom_cursor = (HCURSOR)hcursor; }
 static int  s_wmode;
 static HWND s_backdrop;
 static u32  s_win_w = 1280, s_win_h = 720;   /* render size, for the framed window */
@@ -1857,7 +1859,10 @@ static LRESULT CALLBACK d3d12_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         window_apply_mode(hwnd, (int)wp);
         return 0;
     case WM_SETCURSOR:
-        if (s_hide_cursor && LOWORD(lp) == HTCLIENT) { SetCursor(NULL); return TRUE; }
+        if (LOWORD(lp) == HTCLIENT) {
+            if (s_hide_cursor) { SetCursor(NULL); return TRUE; }
+            if (s_custom_cursor) { SetCursor(s_custom_cursor); return TRUE; }
+        }
         break;
     case WM_CLOSE:
         s_d3d.window_closed = 1;

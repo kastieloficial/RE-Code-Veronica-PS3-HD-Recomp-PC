@@ -60,6 +60,7 @@
 #include "launcher_buttons_i18n.h"
 #include "launcher_maps_i18n.h"
 #include "launcher_discord_i18n.h"
+#include "cv_custom_cursor.h"
 #include "cv_trophies.h"
 #include "cv_trophy_popup.h"
 #include "cv_trophy_i18n.h"
@@ -400,6 +401,7 @@ struct Settings {
     bool check_updates=true; // look for a newer GitHub release when the launcher opens (cv_updater.h)
     bool discord=true; // "Playing ..." on the player's Discord profile (cv_discord.cpp)
     bool anim_bg=true; // the launcher background's drifting letters move (launcher only, never while the game runs)
+    int custom_cursor=cv_custom_cursor::STYLE_ASHFORD; // 0=Windows default, 1=Ashford Spear, 2=Umbrella, 3=Ruby, 4=Veronica
     bool srt=false;
     bool srt_parts[6]={true,true,true,true,false,false}; // name, health, time, stats, inventory, lrt
     bool srt_border=true;
@@ -751,6 +753,7 @@ Settings load_settings()
     s.check_updates=_wtoi(ini_get(L"launcher",L"procurar_atualizacoes",L"1").c_str())!=0;
     s.discord=_wtoi(ini_get(L"launcher",L"discord",L"1").c_str())!=0;
     s.anim_bg=_wtoi(ini_get(L"launcher",L"fundo_animado",L"1").c_str())!=0;
+    s.custom_cursor=cv_custom_cursor::clamp_style(_wtoi(ini_get(L"launcher",L"cursor",L"1").c_str()));
     s.srt_opacity=std::clamp(_wtoi(ini_get(L"srt",L"opacidade",L"70").c_str()),0,100);
     s.srt_inventory_below=std::clamp(_wtoi(ini_get(L"srt",L"inventario_embaixo",L"0").c_str()),0,1);
     s.srt_window=std::clamp(_wtoi(ini_get(L"srt",L"janela",L"0").c_str()),0,1);
@@ -857,6 +860,7 @@ void save_settings(const Settings& s)
     ini_set(L"launcher",L"procurar_atualizacoes",s.check_updates?L"1":L"0");
     ini_set(L"launcher",L"discord",s.discord?L"1":L"0");
     ini_set(L"launcher",L"fundo_animado",s.anim_bg?L"1":L"0");
+    ini_set(L"launcher",L"cursor",std::to_wstring(cv_custom_cursor::clamp_style(s.custom_cursor)));
     ini_set(L"srt", L"mostrar",s.srt?L"1":L"0");
     { const wchar_t* keys[]={L"nome",L"vida",L"tempo",L"contadores",L"inventario",L"lrt"};
       for(int i=0;i<6;i++)ini_set(L"srt",keys[i],s.srt_parts[i]?L"1":L"0"); }
@@ -1098,7 +1102,7 @@ enum {
     ID_DD_OV_CORNER = 2450, ID_DD_OV_LAYOUT, ID_DD_SRT_INVPOS, ID_DD_SRT_WINDOW, ID_DD_SRT_BOSSBAR, ID_DD_OV_SIZE, ID_DD_OV_BG,
     ID_TEX_BROWSE = 2300, ID_TEX_OPEN, ID_TEX_REPLACE, ID_TEX_DUMP, ID_TEX_DUMP_BROWSE, ID_TEX_DUMP_OPEN, ID_TEX_ALL, ID_TEX_ALL_RUN, ID_TEX_FORMAT_PNG, ID_TEX_FORMAT_DDS,
     ID_SOCIAL_GITHUB=2580, ID_SOCIAL_YOUTUBE,
-    ID_ANIM_BG=2588,ID_DISCORD=2589, ID_UPD_TOGGLE=2590, ID_UPD_CHECK, ID_UPD_INSTALL, ID_UPD_LATER, ID_UPD_CANCEL, ID_UPD_CLOSE, ID_UPD_NOTES_THUMB, ID_UPD_NOTES_TRACK,
+    ID_ANIM_BG=2588,ID_DISCORD=2589, ID_DD_CURSOR=2587, ID_UPD_TOGGLE=2590, ID_UPD_CHECK, ID_UPD_INSTALL, ID_UPD_LATER, ID_UPD_CANCEL, ID_UPD_CLOSE, ID_UPD_NOTES_THUMB, ID_UPD_NOTES_TRACK,
     ID_TROPHY_ENABLE=2800,ID_TROPHY_NOTIFY,ID_TROPHY_RESET,ID_TROPHY_REFRESH,ID_DD_TROPHY_FILTER,ID_DD_TROPHY_CORNER,
     ID_QUICK_ON=3000,ID_QUICK_KEY,ID_QUICK_BUTTON,ID_QUICK_KEY_CLEAR,ID_QUICK_BUTTON_CLEAR,ID_QUICK_RESET,ID_QUICK_DIR=3010,ID_QUICK_DIR_CLEAR=3020,ID_QUICK_SLOT=3030,ID_QUICK_EDIT_KEY=3040,ID_QUICK_EDIT_BUTTON,ID_QUICK_EDIT_KEY_CLEAR,ID_QUICK_EDIT_BUTTON_CLEAR,ID_QUICK_CONFIRM_KEY,ID_QUICK_CONFIRM_BUTTON,ID_QUICK_CONFIRM_KEY_CLEAR,ID_QUICK_CONFIRM_BUTTON_CLEAR,
     ID_HUD_ENABLED=2900,ID_HUD_RELOAD,ID_HUD_RELOAD_KEY,ID_HUD_RELOAD_BUTTON,ID_HUD_RELOAD_KEY_CLEAR,ID_HUD_RELOAD_BUTTON_CLEAR,ID_HUD_RELOAD_RESET,
@@ -1480,7 +1484,7 @@ void section(Graphics& gr, const std::wstring& t, float x, float y, float w, con
 
 
 /* Release shown under the sidebar, beside the credit. Bump it per release. */
-const wchar_t* const k_launcher_version = L"v2.4.15";
+const wchar_t* const k_launcher_version = L"v2.4.16";
 extern "C" const wchar_t* cv_launcher_version(void) { return k_launcher_version; }   /* cv_discord.cpp */
 
 /* ---------------------------------------------------------------- updates
@@ -2994,6 +2998,13 @@ void draw_avancado(Graphics& gr, const Font& head, const Font& body, const Font&
     /* The background's drifting letters (launcher only) */
     option_card(gr, x, y, w, 56, g.s.anim_bg, ID_ANIM_BG, sx(cv_launcher_stats::ANIM_BG), sx(cv_launcher_stats::ANIM_BG_DESC), body, fsm);
     y += 62;
+    {   /* Custom mouse cursor (launcher + game window only, never Windows) */
+        panel(gr, RectF(x, y, w, 76));
+        text(gr, cv_custom_cursor::title(g_lang), x + 14, y + 10, body, C_LABEL, StringAlignmentNear, 226, 32);
+        dropdown(gr, RectF(x + 250, y + 10, 270, 32), cv_custom_cursor::option_name(g_lang, g.s.custom_cursor), ID_DD_CURSOR, body);
+        text(gr, cv_custom_cursor::desc(g_lang), x + 14, y + 48, fsm, C_DIM, StringAlignmentNear, w - 28, 20);
+        y += 84;
+    }
     draw_enhancement(gr,x,y,w,E_HIDE,body,fsm);
     section(gr, T(S_ADV_FILES), x, y, w, head);
     y += 40;
@@ -4369,6 +4380,7 @@ void paint(HDC hdc)
         else if (g.open_dd == ID_DD_OV_LAYOUT) { items = { T(S_OV_ROW), T(S_OV_COLUMN) }; sel = g.s.overlay_layout; }
         else if (g.open_dd == ID_DD_OV_SIZE) { items = { lx(design::OV_SMALL), lx(design::OV_MEDIUM), lx(design::OV_LARGE) }; sel = g.s.overlay_size; }
         else if (g.open_dd == ID_DD_OV_BG) { items = { lx(design::OV_BG_BOX), lx(design::OV_BG_TEXT) }; sel = g.s.overlay_text_only; }
+        else if (g.open_dd == ID_DD_CURSOR) { for (int i = 0; i < cv_custom_cursor::STYLE_COUNT; i++) items.push_back(cv_custom_cursor::option_name(g_lang, i)); sel = cv_custom_cursor::clamp_style(g.s.custom_cursor); }
         else if (g.open_dd == ID_DD_SRT_LANGUAGE) {
             items={T(S_SRT_FOLLOW),k_lang_name[LANG_EN],k_lang_name[LANG_PT]};item_lang={g_lang,LANG_EN,LANG_PT};
             for(int lang=2;lang<LANG_COUNT;lang++) {items.push_back(k_lang_name[lang]);item_lang.push_back(lang);}
@@ -4777,6 +4789,12 @@ void click(int id)
             else if (g.open_dd == ID_DD_OV_LAYOUT) { g.s.overlay_layout = i; set_overlay_env(); }
             else if (g.open_dd == ID_DD_OV_SIZE) { g.s.overlay_size = i; set_overlay_env(); }
             else if (g.open_dd == ID_DD_OV_BG) { g.s.overlay_text_only = i; set_overlay_env(); }
+            else if (g.open_dd == ID_DD_CURSOR) {
+                g.s.custom_cursor = cv_custom_cursor::clamp_style(i);
+                cv_custom_cursor::apply_to_game(g.s.custom_cursor);
+                HCURSOR hc = cv_custom_cursor::get(g.s.custom_cursor, g.hover >= 0);
+                SetCursor(hc ? hc : LoadCursor(NULL, g.hover >= 0 ? IDC_HAND : IDC_ARROW));
+            }
             else { set_lang_pick(i == 0 ? -1 : k_lang_order[i - 1]); set_note_text_env(); }
             set_srt_env();
             g.open_dd = -1; changed(); return;
@@ -4838,7 +4856,7 @@ void click(int id)
         changed();
     }
     else if (id >= ID_PATCH && id < ID_PATCH + NPATCHES) { g.s.patch[id - ID_PATCH] ^= true; changed(); }
-    else if (id == ID_DD_ORIGINAL_LANGUAGE || id == ID_DD_MANUAL_RELOAD || id == ID_DD_COMBAT_HUD || id == ID_DD_GAME_TEXT || id == ID_DD_TROPHY_CORNER || id == ID_DD_TROPHY_FILTER || id == ID_DD_MODE || id == ID_DD_RES || id == ID_DD_AA || id == ID_DD_FPS || id == ID_DD_POSE_DEVICE || id == ID_DD_SHARP || id == ID_DD_LANG || id==ID_DD_SRT_ENEMIES || id==ID_DD_SRT_CORNER || id==ID_DD_SRT_LANGUAGE || id == ID_DD_OV_CORNER || id == ID_DD_OV_LAYOUT || id == ID_DD_OV_SIZE || id == ID_DD_OV_BG || id == ID_DD_SRT_INVPOS || id == ID_DD_SRT_WINDOW || id == ID_DD_SRT_BOSSBAR) {
+    else if (id == ID_DD_ORIGINAL_LANGUAGE || id == ID_DD_MANUAL_RELOAD || id == ID_DD_COMBAT_HUD || id == ID_DD_GAME_TEXT || id == ID_DD_TROPHY_CORNER || id == ID_DD_TROPHY_FILTER || id == ID_DD_MODE || id == ID_DD_RES || id == ID_DD_AA || id == ID_DD_FPS || id == ID_DD_POSE_DEVICE || id == ID_DD_SHARP || id == ID_DD_LANG || id == ID_DD_CURSOR || id==ID_DD_SRT_ENEMIES || id==ID_DD_SRT_CORNER || id==ID_DD_SRT_LANGUAGE || id == ID_DD_OV_CORNER || id == ID_DD_OV_LAYOUT || id == ID_DD_OV_SIZE || id == ID_DD_OV_BG || id == ID_DD_SRT_INVPOS || id == ID_DD_SRT_WINDOW || id == ID_DD_SRT_BOSSBAR) {
         g.open_dd = id; g.dd_scroll = 0;
         if (id == ID_DD_LANG && g_lang_pick >= 0)   /* open with the chosen language in view */
             for (int i = 0; i < LANG_COUNT; i++)
@@ -5084,11 +5102,11 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     case WM_MOUSEMOVE: {
         if(g_upd.notes_drag){upd_notes_drag_to(float(logical_y(GET_Y_LPARAM(lp))));return 0;}
         if(g.srt_layout_drag>=0){move_srt_preview(logical_x(GET_X_LPARAM(lp)),logical_y(GET_Y_LPARAM(lp)));return 0;}
-        if(g.srt_drag>=0) {update_srt_slider(g.srt_drag,logical_x(GET_X_LPARAM(lp)),logical_y(GET_Y_LPARAM(lp)));SetCursor(LoadCursor(NULL,IDC_HAND));return 0;}
+        if(g.srt_drag>=0) {update_srt_slider(g.srt_drag,logical_x(GET_X_LPARAM(lp)),logical_y(GET_Y_LPARAM(lp)));HCURSOR hc=cv_custom_cursor::get(g.s.custom_cursor,true);SetCursor(hc?hc:LoadCursor(NULL,IDC_HAND));return 0;}
         if (g.page_drag) { page_drag_to(logical_y(GET_Y_LPARAM(lp))); return 0; }
         int id = hit_at(logical_x(GET_X_LPARAM(lp)), logical_y(GET_Y_LPARAM(lp)));
         if (id != g.hover) { g.hover = id; InvalidateRect(h, NULL, FALSE); }
-        SetCursor(LoadCursor(NULL, id >= 0 ? IDC_HAND : IDC_ARROW));
+        { HCURSOR hc = cv_custom_cursor::get(g.s.custom_cursor, id >= 0); SetCursor(hc ? hc : LoadCursor(NULL, id >= 0 ? IDC_HAND : IDC_ARROW)); }
         TRACKMOUSEEVENT t = { sizeof t, TME_LEAVE, h, 0 }; TrackMouseEvent(&t);
         return 0; }
     case WM_MOUSEWHEEL:
@@ -5126,7 +5144,7 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         }
         return 0;
     case WM_MOUSELEAVE: g.hover = -1; InvalidateRect(h, NULL, FALSE); return 0;
-    case WM_SETCURSOR: if (LOWORD(lp) == HTCLIENT) return TRUE; break;
+    case WM_SETCURSOR: if (LOWORD(lp) == HTCLIENT) { HCURSOR hc = cv_custom_cursor::get(g.s.custom_cursor, g.hover >= 0 || g.srt_drag >= 0); SetCursor(hc ? hc : LoadCursor(NULL, (g.hover >= 0 || g.srt_drag >= 0) ? IDC_HAND : IDC_ARROW)); return TRUE; } break;
     case WM_LBUTTONDOWN: {
         const int id=hit_at(logical_x(GET_X_LPARAM(lp)),logical_y(GET_Y_LPARAM(lp)));
         if(upd_modal()){
@@ -5737,6 +5755,7 @@ DWORD WINAPI launcher_thread(void*)
     g_plate=load_png("LAUNCHER_BG");
     g_hud_prev=load_png("HUD_PREVIEW");
     stats_load();
+    cv_custom_cursor::apply_to_game(g.s.custom_cursor);
     if(Bitmap* full=load_png("LAUNCHER_LOGO")){
         // Remove only the exported transparent padding in the UI's bitmap;
         // the approved source PNG is kept byte-for-byte in launcher_art.
