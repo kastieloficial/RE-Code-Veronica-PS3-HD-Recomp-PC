@@ -37,6 +37,7 @@
 #include <vector>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <map>
 #include <algorithm>
 #include <cmath>
@@ -1489,7 +1490,7 @@ void section(Graphics& gr, const std::wstring& t, float x, float y, float w, con
 
 
 /* Release shown under the sidebar, beside the credit. Bump it per release. */
-const wchar_t* const k_launcher_version = L"v2.4.21";
+const wchar_t* const k_launcher_version = L"v2.4.22";
 extern "C" const wchar_t* cv_launcher_version(void) { return k_launcher_version; }   /* cv_discord.cpp */
 
 /* ---------------------------------------------------------------- updates
@@ -3831,6 +3832,41 @@ int count_skins() {
     }
     return n;
 }
+/* Ready-made skins ship as plain files in assets/skins-incluidas/<name>/ (skin.ini is stored as skin.cvskin so
+ * that updaters of older versions, which skip .ini files and the mods folder, still deliver them). The
+ * launcher copies each one into the skins folder once: never over a folder that exists, and not again after
+ * the player deletes it (the names already copied are listed in .incluidas.txt). */
+void install_included_skins() {
+    if(!g.s.skin_dir.empty())return;
+    std::error_code ec;
+    const fs::path src=texture_executable_directory().parent_path()/L"assets"/L"skins-incluidas";
+    if(!fs::is_directory(src,ec))return;
+    const fs::path dst=skin_folder(),marker=dst/L".incluidas.txt";
+    fs::create_directories(dst,ec);if(ec)return;
+    std::set<std::string> done;
+    {std::ifstream in(marker,std::ios::binary);std::string line;while(std::getline(in,line)){while(!line.empty()&&(line.back()=='\r'||line.back()=='\n'))line.pop_back();if(!line.empty())done.insert(line);}}
+    std::vector<std::string> added;
+    for(const auto& e:fs::directory_iterator(src,ec)){
+        std::error_code e2;if(!e.is_directory(e2))continue;
+        const std::string key=save_utf8(e.path().filename());
+        if(done.count(key))continue;
+        const fs::path target=dst/e.path().filename();
+        if(!fs::exists(target,e2)){
+            bool ok=true;
+            for(auto it=fs::recursive_directory_iterator(e.path(),e2);!e2&&it!=fs::recursive_directory_iterator();it.increment(e2)){
+                std::error_code e3;if(!it->is_regular_file(e3))continue;
+                fs::path rel=fs::relative(it->path(),e.path(),e3);if(e3)continue;
+                if(rel.filename()==L"skin.cvskin")rel.replace_filename(L"skin.ini");
+                fs::create_directories((target/rel).parent_path(),e3);
+                fs::copy_file(it->path(),target/rel,fs::copy_options::skip_existing,e3);
+                if(e3)ok=false;
+            }
+            if(e2||!ok)continue;   /* try again next time */
+        }
+        added.push_back(key);
+    }
+    if(!added.empty()){std::ofstream out(marker,std::ios::binary|std::ios::app);for(const auto& n:added)out<<n<<"\n";}
+}
 fs::path tex_replacement_folder() {
     return cv_texture_paths::replacement_folder(tex_folder(),texture_game_code());
 }
@@ -5783,6 +5819,7 @@ DWORD WINAPI launcher_thread(void*)
     GdiplusStartupInput gsi; ULONG_PTR gtok;
     GdiplusStartup(&gtok, &gsi, NULL);
     g.s = load_settings();
+    install_included_skins();
     refresh_game_menu_language();
     cv_enhanced_set(8,g.s.music_volume);cv_enhanced_set(9,g.s.sfx_volume);cv_enhanced_set(15,g.s.voice_volume);cv_enhanced_set(10,g.s.battle_unlocked);cv_enhanced_set(11,g.s.film_filter);cv_enhanced_set(12,g.s.dynamic_shadows);cv_enhanced_set(13,g.s.combat_hud);cv_enhanced_set(14,g.s.manual_reload);cv_manual_reload_bindings_set(g.s.reload_key,g.s.reload_button);cv_quick::configure(g.s.quick);apply_hotkeys();
     init_social_links();

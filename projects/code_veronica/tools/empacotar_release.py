@@ -96,11 +96,15 @@ def main():
     if seed.is_dir():
         for p in sorted(seed.rglob('*')):
             if p.is_file() and p.suffix=='.list':sources['assets/shader-seed/'+p.relative_to(seed).as_posix()]=p
-    # Ready-made skins (fan-made pieces and textures) go in bin/mods/skins, the folder the launcher reads by default.
+    # Ready-made skins (fan-made pieces and textures) go in assets/skins-incluidas. Updaters of older versions skip
+    # mods/ and .ini files, so skin.ini is stored as skin.cvskin; the launcher copies each skin into bin/mods/skins.
     ready=root/'skins-incluidas'
     if args.distribution and ready.is_dir():
         for p in sorted(ready.rglob('*')):
-            if p.is_file() and p.suffix.lower() in ('.ini','.png','.obj','.mtl'):sources['bin/mods/skins/'+p.relative_to(ready).as_posix()]=p
+            if p.is_file() and p.suffix.lower() in ('.ini','.png','.obj','.mtl'):
+                rel=p.relative_to(ready).as_posix()
+                if p.name.lower()=='skin.ini':rel=rel[:-len(p.name)]+'skin.cvskin'
+                sources['assets/skins-incluidas/'+rel]=p
     for n in sources:
         with sources[n].open('rb') as f:manifest['files'][n]=hashlib.file_digest(f,'sha256').hexdigest()
     try:
