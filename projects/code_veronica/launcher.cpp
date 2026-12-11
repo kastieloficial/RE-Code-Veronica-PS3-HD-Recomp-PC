@@ -1490,7 +1490,7 @@ void section(Graphics& gr, const std::wstring& t, float x, float y, float w, con
 
 
 /* Release shown under the sidebar, beside the credit. Bump it per release. */
-const wchar_t* const k_launcher_version = L"v2.4.25";
+const wchar_t* const k_launcher_version = L"v2.4.26";
 extern "C" const wchar_t* cv_launcher_version(void) { return k_launcher_version; }   /* cv_discord.cpp */
 
 /* ---------------------------------------------------------------- updates
@@ -3846,7 +3846,7 @@ void install_included_skins() {
     /* Each time the package improves the ready-made skins (lighter models, fixed textures) kRevision goes up and
      * the launcher replaces its own copies of them, so older installs get the new versions too. Only the folders
      * that ship in assets/skins-incluidas are replaced; every other skin and texture mod is left alone. */
-    const int kRevision=2;
+    const int kRevision=3;
     int saved_revision=0;
     {std::ifstream in(revision_file,std::ios::binary);if(in)in>>saved_revision;}
     const bool refresh=saved_revision<kRevision;

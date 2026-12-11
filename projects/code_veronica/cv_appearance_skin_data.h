@@ -10,7 +10,7 @@
 namespace cv_appearance { namespace skin_data {
 struct Piece{std::filesystem::path model;float anchor[3]={},offset[3]={},rot[3]={},scale=1,stretch[3]={1,1,1};int bone=-1;float game[6]={0,0,0,1,1,1};};   // game: extra offset xyz and size xyz, only in the game (not the Skin Studio preview)
 // character: 0 = Claire (pl00), 1 = Chris (pl01)
-struct Skin{std::string name;std::filesystem::path dir;unsigned character=0;std::map<unsigned,std::filesystem::path> textures;std::vector<Piece> pieces;bool hide_hair=false;};   // texture number -> PNG
+struct Skin{std::string name;std::filesystem::path dir;unsigned character=0;std::map<unsigned,std::filesystem::path> textures,scene_textures;std::vector<Piece> pieces;bool hide_hair=false;};   // texture number -> PNG
 // Every valid skin (Claire or Chris) in the folder, sorted by name (at most 64).
 std::vector<Skin> scan(const std::filesystem::path& folder);
 

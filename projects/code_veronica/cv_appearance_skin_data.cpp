@@ -38,12 +38,12 @@ bool read_skin(const fs::path& dir,Skin& out){
    if(key=="nome"&&!value.empty())out.name=value;
    else if(key=="personagem"){known=value=="pl00"||value=="pl01";out.character=value=="pl01"?1u:0u;}
    else if(key=="sem_rabo")out.hide_hair=value=="1";
-  }else if(section=="texturas"){
+  }else if(section=="texturas"||section=="cena"){
    if(key.rfind("Corpo/",0)!=0)continue;   // hands and other groups use other archives
    const auto at=key.rfind("tex");if(at==std::string::npos||key.size()<at+7||value.empty())continue;
    const unsigned number=unsigned(std::atoi(key.substr(at+3,4).c_str()));
    if(value.find("..")!=std::string::npos||value.find(':')!=std::string::npos||value[0]=='/'||value[0]=='\\')continue;   // inside the skin folder only
-   out.textures[number]=dir/fs::u8path(value);
+   (section=="cena"?out.scene_textures:out.textures)[number]=dir/fs::u8path(value);
   }
  }
  return known&&!out.textures.empty();
