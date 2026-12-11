@@ -384,6 +384,7 @@ struct Settings {
     bool shader_opt[6] = { true, true, true, true, true, true };   /* k_shader_opts, Desempenho page */
     std::wstring tex_dir;              /* texture mods (Mods page); empty: "mods/textures" beside the exe */
     std::wstring tex_dump_dir;         /* where dumps go; empty: <tex_dir>\<version>\dump */
+    std::wstring skin_dir;             /* character skins (Mods page); empty: "mods/skins" beside the exe */
     bool tex_replace = false, tex_dump = false, tex_dump_all = false, tex_dds = false;
     bool test_tools=false; // optional experimental map window, off by default
     int music_volume=100,sfx_volume=100,voice_volume=100;
@@ -766,6 +767,7 @@ Settings load_settings()
     s.shader_compiler=ini_get(L"shaders",L"compilador",L"dxc")==L"fxc"?1:0;
     s.tex_dir = ini_get(L"texturas", L"pasta", L"");
     s.tex_dump_dir = ini_get(L"texturas", L"pasta_extraidas", L"");
+    s.skin_dir = ini_get(L"skins", L"pasta", L"");
     s.tex_replace = _wtoi(ini_get(L"texturas", L"substituir", L"0").c_str()) != 0;
     s.tex_dump = _wtoi(ini_get(L"texturas", L"extrair", L"0").c_str()) != 0;
     s.tex_dds=ini_get(L"texturas",L"formato",L"png")==L"dds";
@@ -889,6 +891,7 @@ void save_settings(const Settings& s)
     ini_set(L"shaders",L"compilador",s.shader_compiler?L"fxc":L"dxc");
     ini_set(L"texturas", L"pasta", s.tex_dir);
     ini_set(L"texturas", L"pasta_extraidas", s.tex_dump_dir);
+    ini_set(L"skins", L"pasta", s.skin_dir);
     ini_set(L"texturas", L"substituir", s.tex_replace ? L"1" : L"0");
     ini_set(L"texturas", L"extrair", s.tex_dump ? L"1" : L"0");
     ini_set(L"texturas",L"formato",s.tex_dds?L"dds":L"png");
@@ -1067,6 +1070,7 @@ struct UI {
     uint32_t combo_prev = 0, tex_combo_prev = 0, srt_combo_prev = 0;
     std::string eboot;
     std::wstring cache_msg;        /* result of the last "clear shader cache" */
+    int skin_count = 0;
     int tex_rep = -1, tex_dumped = 0;   /* PNGs in the texture folder (-1: not counted yet) */
     std::wstring tex_root_name;    /* the folder replacements are read from */
     int dd_scroll = 0;             /* first visible row of the open dropdown list */
@@ -1101,6 +1105,7 @@ enum {
     ID_SRT=2400, ID_SRT_PART=2410, ID_DD_SRT_ENEMIES=2420, ID_DD_SRT_CORNER, ID_DD_SRT_LANGUAGE, ID_SRT_SCALE, ID_SRT_OPACITY,
     ID_DD_OV_CORNER = 2450, ID_DD_OV_LAYOUT, ID_DD_SRT_INVPOS, ID_DD_SRT_WINDOW, ID_DD_SRT_BOSSBAR, ID_DD_OV_SIZE, ID_DD_OV_BG,
     ID_TEX_BROWSE = 2300, ID_TEX_OPEN, ID_TEX_REPLACE, ID_TEX_DUMP, ID_TEX_DUMP_BROWSE, ID_TEX_DUMP_OPEN, ID_TEX_ALL, ID_TEX_ALL_RUN, ID_TEX_FORMAT_PNG, ID_TEX_FORMAT_DDS,
+    ID_SKIN_BROWSE = 2320, ID_SKIN_OPEN, ID_SKIN_DEFAULT,
     ID_SOCIAL_GITHUB=2580, ID_SOCIAL_YOUTUBE,
     ID_ANIM_BG=2588,ID_DISCORD=2589, ID_DD_CURSOR=2587, ID_UPD_TOGGLE=2590, ID_UPD_CHECK, ID_UPD_INSTALL, ID_UPD_LATER, ID_UPD_CANCEL, ID_UPD_CLOSE, ID_UPD_NOTES_THUMB, ID_UPD_NOTES_TRACK,
     ID_TROPHY_ENABLE=2800,ID_TROPHY_NOTIFY,ID_TROPHY_RESET,ID_TROPHY_REFRESH,ID_DD_TROPHY_FILTER,ID_DD_TROPHY_CORNER,
@@ -1484,7 +1489,7 @@ void section(Graphics& gr, const std::wstring& t, float x, float y, float w, con
 
 
 /* Release shown under the sidebar, beside the credit. Bump it per release. */
-const wchar_t* const k_launcher_version = L"v2.4.18";
+const wchar_t* const k_launcher_version = L"v2.4.19";
 extern "C" const wchar_t* cv_launcher_version(void) { return k_launcher_version; }   /* cv_discord.cpp */
 
 /* ---------------------------------------------------------------- updates
@@ -3003,7 +3008,7 @@ void draw_avancado(Graphics& gr, const Font& head, const Font& body, const Font&
         text(gr, cv_custom_cursor::title(g_lang), x + 14, y + 10, body, C_LABEL, StringAlignmentNear, 226, 32);
         dropdown(gr, RectF(x + 250, y + 10, 270, 32), cv_custom_cursor::option_name(g_lang, g.s.custom_cursor), ID_DD_CURSOR, body);
         text(gr, cv_custom_cursor::desc(g_lang), x + 14, y + 48, fsm, C_DIM, StringAlignmentNear, w - 28, 20);
-        y += 84;
+        y += 88;
     }
     draw_enhancement(gr,x,y,w,E_HIDE,body,fsm);
     section(gr, T(S_ADV_FILES), x, y, w, head);
@@ -3816,6 +3821,16 @@ fs::path tex_folder() {
 fs::path tex_dump_folder() {
     return cv_texture_paths::dump_folder(texture_executable_directory(),g.s.tex_dump_dir,texture_game_code());
 }
+fs::path skin_folder() {
+    return g.s.skin_dir.empty()?texture_executable_directory()/L"mods"/L"skins":fs::path(g.s.skin_dir);
+}
+int count_skins() {
+    std::error_code ec;int n=0;
+    for(const auto& e:fs::directory_iterator(skin_folder(),ec)){
+        std::error_code e2;if(e.is_directory(e2)&&fs::is_regular_file(e.path()/L"skin.ini",e2))++n;
+    }
+    return n;
+}
 fs::path tex_replacement_folder() {
     return cv_texture_paths::replacement_folder(tex_folder(),texture_game_code());
 }
@@ -3846,6 +3861,7 @@ void scan_tex_dir()
     g.tex_root_name = texture_game_code();
     g.tex_rep = count_png(root, true, tex_dump_folder());
     g.tex_dumped = count_png(tex_dump_folder(), false);
+    g.skin_count = count_skins();
 }
 
 /* Player shortcuts in the game (not the developer captures F9/F12): the keys
@@ -3984,6 +4000,17 @@ void draw_mods(Graphics& gr, const Font& head, const Font& body, const Font& fsm
     swprintf(note, 512, T(S_TEX_DUMP_COUNT_FMT), g.tex_dumped);
     path_row(gr, x, y, T(S_TEX_DUMP_FOLDER), tex_dump_folder().wstring(), note, true, extraction.running?-1:ID_TEX_DUMP_BROWSE, ID_TEX_DUMP_OPEN, body, fsm, 220);
     y += 60;
+    {
+        const wchar_t* skin_label[LANG_COUNT]={L"Pasta das skins",L"Skins folder",L"Carpeta de skins",L"スキンのフォルダー",L"Dossier des skins",L"Skin-Ordner",L"Cartella delle skin",L"Folder skinów",L"Skin klasörü",L"مجلد المظاهر",L"皮肤文件夹",L"스킨 폴더",L"Папка скинов"};
+        const wchar_t* skin_count_fmt[LANG_COUNT]={L"%d skins encontradas",L"%d skins found",L"%d skins encontradas",L"%d 個のスキンが見つかりました",L"%d skins trouvés",L"%d Skins gefunden",L"%d skin trovate",L"Znaleziono skinów: %d",L"%d skin bulundu",L"تم العثور على %d من المظاهر",L"找到 %d 个皮肤",L"스킨 %d개 찾음",L"Найдено скинов: %d"};
+        const wchar_t* skin_default[LANG_COUNT]={L"Usar a pasta padrão",L"Use default folder",L"Usar la carpeta predeterminada",L"既定のフォルダーを使う",L"Utiliser le dossier par défaut",L"Standardordner verwenden",L"Usa la cartella predefinita",L"Użyj folderu domyślnego",L"Varsayılan klasörü kullan",L"استخدام المجلد الافتراضي",L"使用默认文件夹",L"기본 폴더 사용",L"Папка по умолчанию"};
+        swprintf(note, 512, skin_count_fmt[g_lang], g.skin_count);
+        path_row(gr, x, y, skin_label[g_lang], skin_folder().wstring(), note, true, ID_SKIN_BROWSE, ID_SKIN_OPEN, body, fsm, 220);
+        if(!g.s.skin_dir.empty())button(gr,RectF(x+655,y+34,198,26),skin_default[g_lang],ID_SKIN_DEFAULT,fsm,false,true);
+        const wchar_t* skin_note[LANG_COUNT]={L"As skins mudam só a jogabilidade, não as cutscenes.",L"Skins change gameplay only, not cutscenes.",L"Las skins solo cambian el juego, no las cinemáticas.",L"スキンはゲームプレイ中のみ変わり、ムービーでは変わりません。",L"Les skins ne changent que le gameplay, pas les cinématiques.",L"Skins ändern nur das Gameplay, nicht die Zwischensequenzen.",L"Le skin cambiano solo il gameplay, non i filmati.",L"Skiny zmieniają tylko rozgrywkę, nie przerywniki filmowe.",L"Skin'ler yalnızca oynanışı değiştirir, ara sahneleri değil.",L"المظاهر تغيّر اللعب فقط، وليس المشاهد السينمائية.",L"皮肤只改变游戏过程，不影响过场动画。",L"스킨은 게임 플레이에만 적용되며 컷신에는 적용되지 않습니다.",L"Скины меняются только в игре, не в роликах."};
+        text(gr,skin_note[g_lang],x+225,y+62,fsm,C_DIM,StringAlignmentNear,w-225,20);
+        y += 88;
+    }
     const wchar_t* format_labels[LANG_COUNT]={L"Formato de exportação",L"Export format",L"Formato de exportación",L"書き出し形式",L"Format d’exportation",L"Exportformat",L"Formato di esportazione",L"Format eksportu",L"Dışa aktarma biçimi",L"صيغة التصدير",L"导出格式",L"내보내기 형식",L"Формат экспорта"};
     text(gr,format_labels[g_lang],x,y+7,body,C_TEXT,StringAlignmentNear,230,28);
     button(gr,RectF(x+250,y,100,32),L"PNG",ID_TEX_FORMAT_PNG,body,!g.s.tex_dds,!extraction.running);
@@ -4956,6 +4983,17 @@ void click(int id)
         open_in_explorer(tex_dump_folder().wstring());
         g.tex_rep = -1;
     }
+    else if (id == ID_SKIN_BROWSE) {
+        auto p = pick(true, skin_folder().wstring(), nullptr, nullptr);
+        if (!p.empty()) { g.s.skin_dir = p; g.tex_rep = -1; set_texture_env(); changed(); }
+    }
+    else if (id == ID_SKIN_OPEN) {
+        std::error_code ec;
+        fs::create_directories(skin_folder(), ec);
+        open_in_explorer(skin_folder().wstring());
+        g.tex_rep = -1;
+    }
+    else if (id == ID_SKIN_DEFAULT) { g.s.skin_dir.clear(); g.tex_rep = -1; set_texture_env(); changed(); }
     else if (id == ID_TEX_REPLACE) toggle_textures("switch");
     else if (id == ID_TEX_DUMP && !cv_texture_export_status().running) {
         g.s.tex_dump = !g.s.tex_dump;if(g.s.tex_dump)g.s.tex_dump_all=false;set_texture_env();changed();
@@ -5422,6 +5460,10 @@ void set_texture_env()
 {
     if(g.s.tex_dir.empty()){
         std::error_code ec;fs::create_directories(tex_folder()/texture_game_code(),ec);
+    }
+    {
+        std::error_code ec;if(g.s.skin_dir.empty())fs::create_directories(skin_folder(),ec);
+        set_env("CV_SKIN_DIR", save_utf8(skin_folder()));
     }
     set_env("TEXTURE_DIR", save_utf8(tex_folder()));
     set_env("TEXTURE_GAME", save_utf8(fs::path(texture_game_code())));

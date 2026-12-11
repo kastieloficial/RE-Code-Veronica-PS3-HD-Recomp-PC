@@ -9,6 +9,8 @@ namespace cv_appearance {
 bool request(ppu_context*,unsigned slot,unsigned choice,const PlayerAsset*);
 // Every character back to their own body (restores the one in play).
 void restore_all(ppu_context*);
+// Drops the loaded body of a hidden skin slot whose pieces changed (it is loaded again on the next request).
+void forget_variant(unsigned choice);
 // 0..3 for the character in play right now, 4 when none (title, loading).
 unsigned playing_character();
 // The catalog entry chosen for a character this session.

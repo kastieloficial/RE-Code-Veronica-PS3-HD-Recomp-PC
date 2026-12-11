@@ -21,6 +21,7 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include <wchar.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -56,6 +57,11 @@ int texpack_dump_is_dds(void);
 /* Owned tightly packed original BC1/2/3 blocks, exported without decoding. */
 void texpack_dump_dds(uint64_t hash,uint32_t w,uint32_t h,const char* name,uint32_t format,uint8_t* data,size_t bytes);
 uint64_t texpack_hash(const void* p, size_t n, uint32_t w, uint32_t h, uint32_t fmt);
+/* Character skins: PNG files that replace the textures with these hashes, ahead of the user's
+ * pack and even when it is off. Clear, then add; at most 16. */
+void texpack_skin_clear(void);
+int texpack_skin_add(uint64_t hash, const wchar_t* path);
+int texpack_skin_has(uint64_t hash);
 
 /* -1: the folder is still being listed; 0: no replacement; 1: there is one. */
 int texpack_lookup(uint64_t hash);

@@ -414,12 +414,19 @@ if(WIN32)
         set(CV_MENU_SOURCE cv_appearance_menu.cpp)
         add_executable(code_veronica_appearance_prepare_tests EXCLUDE_FROM_ALL
             tests/test_appearance_prepare.cpp cv_appearance_prepare.cpp
-            cv_appearance_assets.cpp cv_appearance_mesh.cpp
+            cv_appearance_assets.cpp cv_appearance_mesh.cpp cv_appearance_skin_data.cpp
             cv_appearance_preview.cpp cv_appearance_menu_preview.cpp)
         target_include_directories(code_veronica_appearance_prepare_tests PRIVATE
             "${CMAKE_CURRENT_SOURCE_DIR}" "${PS3RECOMP_DIR}/include"
             "${PS3RECOMP_DIR}/libs/codec" "${PS3RECOMP_DIR}/libs/video")
         target_link_libraries(code_veronica_appearance_prepare_tests PRIVATE cv_appearance_zlib)
+        add_executable(code_veronica_skin_pieces_tests EXCLUDE_FROM_ALL
+            tests/test_skin_pieces.cpp cv_appearance_prepare.cpp cv_appearance_assets.cpp cv_appearance_mesh.cpp
+            cv_appearance_skin_data.cpp cv_appearance_preview.cpp)
+        target_include_directories(code_veronica_skin_pieces_tests PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}" "${PS3RECOMP_DIR}/include"
+            "${PS3RECOMP_DIR}/libs/codec" "${PS3RECOMP_DIR}/libs/video")
+        target_link_libraries(code_veronica_skin_pieces_tests PRIVATE cv_appearance_zlib)
         # CJ bonus appearance: fan-made mesh and textures only (appearance-assets/build_cj_mod.py).
         set(CV_CJ_MOD "${CMAKE_CURRENT_SOURCE_DIR}/assets/cj/cj_mod.bin")
         # CJ voice (cv_cj_voice.cpp): burn, zombie grab, other enemy attack.
@@ -430,7 +437,8 @@ if(WIN32)
         target_sources(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/cv_cj_mod.rc")
 
         target_sources(${PROJECT_NAME} PRIVATE cv_appearance_assets.cpp cv_appearance_mesh.cpp
-            cv_appearance_preview.cpp cv_appearance_menu_preview.cpp cv_appearance_runtime.cpp cv_appearance_prepare.cpp
+            cv_appearance_preview.cpp cv_appearance_menu_preview.cpp cv_appearance_runtime.cpp cv_appearance_prepare.cpp cv_appearance_skins.cpp
+ cv_appearance_skin_data.cpp
             cv_se_log.cpp cv_cj_voice.cpp)
         set_source_files_properties(cv_appearance_assets.cpp cv_appearance_prepare.cpp PROPERTIES INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/libs/codec")
     endif()

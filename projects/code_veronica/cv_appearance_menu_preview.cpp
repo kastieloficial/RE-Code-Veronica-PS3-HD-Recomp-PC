@@ -1,5 +1,6 @@
 #include "cv_appearance_menu_preview.h"
 #include "cv_appearance_prepare.h"
+#include "cv_appearance_skins.h"
 #include <iterator>
 #include <cstdio>
 #define NOMINMAX
@@ -37,6 +38,7 @@ bool AppearancePreview::load(unsigned index){
   error_=std::string(catalog[index].name)+": "+error;
   std::fprintf(stderr,"[appearance] %s\n",error_.c_str());return false;
  }
+ if(index<2){std::string hair_error;add_preview_ponytail(asset,model,hair_error);}   // Claire's ponytail; the preview works without it
  if(catalog[index].hands){
   std::vector<Resource> hands;
   if(!load_archive_resources(directory_/(std::string(catalog[index].hands)+".arc"),hands,error)||!add_preview_hands(asset,hands,model,error)){
@@ -48,12 +50,20 @@ bool AppearancePreview::load(unsigned index){
 void AppearancePreview::select(unsigned index) {
  if(index<appearance_count&&selected_!=index){selected_=index;load(index);epoch_=std::chrono::steady_clock::now();pixels_.clear();last_={};}
 }
+void AppearancePreview::set_skin(int index){
+ if(index>=0&&index==skin_&&!skin_model_.triangles.empty())return;   // already built
+ skin_=-1;skin_model_={};pixels_.clear();last_={};
+ if(index<0||!ready_||!load(0))return;
+ std::string error;
+ if(skins::make_preview(index,models_[0],skin_model_,error))skin_=index;
+ else {skin_model_={};std::fprintf(stderr,"[appearance] skin preview: %s\n",error.c_str());}
+}
 void AppearancePreview::append(std::vector<rsx_ui_quad>& out,float x,float y,float w,float h) {
  if(!ready_||!assets_[selected_].body_nodes)return;
  auto now=std::chrono::steady_clock::now();
  if(pixels_.empty()||x!=px_||y!=py_||w!=pw_||h!=ph_||now-last_>=std::chrono::milliseconds(33)){
   const float angle=float(std::chrono::duration<double>(now-epoch_).count())*.7f;
-  pixels_.clear();render_preview(models_[selected_],angle,pixels_,x,y,w,h);
+  pixels_.clear();render_preview(selected_==0&&skin_>=0?skin_model_:models_[selected_],angle,pixels_,x,y,w,h);
   px_=x;py_=y;pw_=w;ph_=h;last_=now;
  }
  out.insert(out.end(),pixels_.begin(),pixels_.end());

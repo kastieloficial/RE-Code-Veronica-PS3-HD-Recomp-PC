@@ -119,4 +119,23 @@ bool compatible_claire_variant(const PlayerAsset& a,const PlayerAsset& b,std::st
   error.clear();return true;
  } catch(const std::exception& e) {error=e.what();return false;}
 }
+bool load_png_texture(const std::filesystem::path& file,unsigned max_dim,PreviewTexture& out,std::string& error){
+ try{
+  std::ifstream f(file,std::ios::binary|std::ios::ate);if(!f)throw std::runtime_error("PNG missing");
+  const auto size=f.tellg();if(size<=0||size>64*1024*1024)throw std::runtime_error("PNG size invalid");
+  Bytes bytes(static_cast<size_t>(size));f.seekg(0);if(!f.read(reinterpret_cast<char*>(bytes.data()),size))throw std::runtime_error("PNG unreadable");
+  int w=0,h=0,n=0;unsigned char* px=stbi_load_from_memory(bytes.data(),int(bytes.size()),&w,&h,&n,4);
+  if(!px)throw std::runtime_error("PNG invalid");
+  struct Free{unsigned char* p;~Free(){stbi_image_free(p);}} guard{px};
+  if(w<=0||h<=0||w>16384||h>16384)throw std::runtime_error("PNG dimensions invalid");
+  const unsigned factor=std::max(1u,std::max(unsigned(w),unsigned(h))/std::max(1u,max_dim));
+  out.width=unsigned(w)/factor;out.height=unsigned(h)/factor;if(!out.width||!out.height)throw std::runtime_error("PNG too small");
+  out.argb.assign(size_t(out.width)*out.height,0);
+  for(unsigned y=0;y<out.height;y++)for(unsigned x=0;x<out.width;x++){
+   unsigned sum[4]={};for(unsigned dy=0;dy<factor;dy++)for(unsigned dx=0;dx<factor;dx++){const unsigned char* q=px+(size_t(y*factor+dy)*w+x*factor+dx)*4;for(unsigned k=0;k<4;k++)sum[k]+=q[k];}
+   const unsigned c=factor*factor;out.argb[size_t(y)*out.width+x]=(sum[3]/c)<<24|(sum[0]/c)<<16|(sum[1]/c)<<8|(sum[2]/c);
+  }
+  error.clear();return true;
+ }catch(const std::exception& e){error=e.what();return false;}
+}
 }

@@ -37,7 +37,51 @@ static void flags_refresh(void)
     s_rep_on = s_user_rep_on || (translation && *translation);
     s_dump_on = d && d[0] == '1';
 }
-int texpack_replace_on(void) { flags_refresh(); return s_rep_on; }
+/* Character skins (Code Veronica port): a few hash -> file overrides set by the game at run
+ * time. They win over the user's pack and work even when the pack is switched off. */
+#define SKIN_MAX 16
+static struct { uint64_t hash; wchar_t path[PATH_CAP]; } s_skin[SKIN_MAX];
+static volatile LONG s_skin_n;
+static SRWLOCK s_skin_lock = SRWLOCK_INIT;
+int texpack_skin_has(uint64_t hash)
+{
+    int found = 0;
+    if (!s_skin_n) return 0;
+    AcquireSRWLockShared(&s_skin_lock);
+    for (LONG i = 0; i < s_skin_n; i++) if (s_skin[i].hash == hash) { found = 1; break; }
+    ReleaseSRWLockShared(&s_skin_lock);
+    return found;
+}
+static int skin_path(uint64_t hash, wchar_t* out)
+{
+    int found = 0;
+    if (!s_skin_n) return 0;
+    AcquireSRWLockShared(&s_skin_lock);
+    for (LONG i = 0; i < s_skin_n; i++) if (s_skin[i].hash == hash) { wcscpy(out, s_skin[i].path); found = 1; break; }
+    ReleaseSRWLockShared(&s_skin_lock);
+    return found;
+}
+void texpack_skin_clear(void)
+{
+    AcquireSRWLockExclusive(&s_skin_lock);
+    s_skin_n = 0;
+    ReleaseSRWLockExclusive(&s_skin_lock);
+    InterlockedIncrement(&s_user_gen);
+}
+int texpack_skin_add(uint64_t hash, const wchar_t* path)
+{
+    if (!hash || !path || wcslen(path) >= PATH_CAP) return 0;
+    int ok = 0;
+    AcquireSRWLockExclusive(&s_skin_lock);
+    if (s_skin_n < SKIN_MAX) {
+        s_skin[s_skin_n].hash = hash; wcscpy(s_skin[s_skin_n].path, path);
+        s_skin_n++; ok = 1;
+    }
+    ReleaseSRWLockExclusive(&s_skin_lock);
+    InterlockedIncrement(&s_user_gen);
+    return ok;
+}
+int texpack_replace_on(void) { flags_refresh(); return s_rep_on || s_skin_n > 0; }
 uint32_t texpack_user_generation(void) { return (uint32_t)s_user_gen; }
 void texpack_flags_changed(void) { s_flags_at = 0; }
 int texpack_dump_on(void) { flags_refresh(); return s_dump_on; }
@@ -264,6 +308,7 @@ int texpack_lookup(uint64_t hash)
         else InterlockedExchange(&s_idx_state, 2);
     }
     if (s_idx_state != 2) return -1;
+    if (texpack_skin_has(hash)) return 1;
     const IdxEnt* found=idx_find(hash);
     return found && (s_user_rep_on || translation_path(found->path)) ? 1 : 0;
 }
@@ -349,9 +394,13 @@ static DWORD WINAPI decode_thread(LPVOID arg)
         ReleaseSRWLockExclusive(&s_lock);
         /* The render thread takes a few a frame: hold back while plenty wait. */
         while (s_ready_bytes > (LONG64)READY_CAP_BYTES) Sleep(5);
+        wchar_t skin_file[PATH_CAP];
         const IdxEnt* e = idx_find(j->hash);
         j->img=NULL;
-        if(e) {
+        if(skin_path(j->hash, skin_file)) {
+            j->img=is_dds(skin_file) ? NULL : decode_png(skin_file);
+            if(!j->img) fprintf(stderr, "[TEXPACK] could not read skin %ls%c", skin_file, 10);
+        } else if(e) {
             if(is_dds(e->path)) { size_t n=0;uint8_t* file=read_file(e->path,&n);j->img=texpack_dds_parse(file,n);free(file); }
             else j->img=decode_png(e->path);
         }

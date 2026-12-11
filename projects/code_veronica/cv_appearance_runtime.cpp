@@ -2,6 +2,7 @@
 #include "cv_version.h"
 #include "cv_appearance_runtime.h"
 #include "cv_appearance_catalog.h"
+#include "cv_appearance_skins.h"
 #include "cv_items.h"
 #define NOMINMAX
 #include <windows.h>
@@ -84,7 +85,10 @@ Visual& visual(){return visuals[desired];}
 bool wanted(){return desired!=kOwnAppearance[character];}
 // Another character's body: hide the player's own auxiliary trees and hair,
 // and use the selected body's motions. For Claire this is entries 2 and up.
-bool foreign(){return character==0?desired>=2:desired!=kOwnAppearance[character];}
+// A skin with pieces is still Claire: her hair and motions stay.
+bool foreign(){return character==0?(desired>=2&&!is_skin_slot(desired)):desired!=kOwnAppearance[character];}
+// A skin that asks for it (sem_rabo=1) also hides Claire's ponytail and hair attachments, nothing else.
+bool skin_hides_hair(){return desired<appearance_count&&is_skin_slot(desired)&&skins::hides_hair(desired);}
 thread_local bool inside_frame=false;
 thread_local bool custom_path_scope=false;
 std::chrono::steady_clock::time_point requested_at;
@@ -185,7 +189,7 @@ bool prepare_motion(const PlayerAsset* asset){
 // Only the runtime copy is trimmed; the menu keeps the complete original mesh.
 // Alexia (human) has no hands of her own, so nothing is removed from her.
 bool equipment_hands(){
- if(desired<original_appearance_count)return true;
+ if(desired<original_appearance_count||is_skin_slot(desired))return true;   // Claire's own hands stay as they are
  auto& b=visual().model_bytes;
  auto h=[&](size_t p){return uint16_t(unsigned(b[p])*256+b[p+1]);};
  auto put=[&](std::vector<uint8_t>& out,unsigned v){out.push_back(uint8_t(v>>8));out.push_back(uint8_t(v));};
@@ -428,6 +432,13 @@ void install(ppu_context* ctx,uint32_t actor){
   vm_write32(actor+0x180+i*24,visual().variant_expressions[i]);
  }
  vm_write32(actor+0x98,visual().variant_skin);vm_write32(actor+0xd8,visual().variant[3]);vm_write32(actor+0x118,visual().variant[4]);
+ if(!foreign()&&skin_hides_hair()){
+  for(unsigned i=4;i<vm_read32(actor+0x90);i++){
+   const uint32_t slot=actor+0x158+i*24,source=vm_read32(slot+12),count=vm_read32(slot+4);
+   hide_tree(source,count);
+  }
+  hide_attached_claire_hair(actor);
+ }
  if(foreign()){
   // Auxiliary objects retain these source trees independently of the actor's
   // descriptors. Hide the actual geometry, without destroying skin/physics data.
@@ -609,6 +620,12 @@ bool busy(){return loading;}
 const char* status(){return message.c_str();}
 unsigned playing_character(){uint32_t sys=0,actor=0;return player(sys,actor)?character:4;}
 unsigned choice_of(unsigned slot){return slot<4?choice[slot]:0;}
+void forget_variant(unsigned choice){
+ if(!is_skin_slot(choice))return;
+ if(active&&current==choice)restore();
+ if(loading&&desired==choice)loading=false;
+ visuals[choice]=Visual{};   // new storage on the next load; the old block is simply left behind
+}
 void restore_all(ppu_context*){
  for(unsigned i=0;i<4;i++)choice[i]=kOwnAppearance[i];
  // restore() reads visuals[desired]: take the active body down before desired changes.
@@ -678,7 +695,7 @@ void frame(ppu_context* ctx,bool in_menu){
     std::fprintf(stderr,"[appearance] restored head accessory after pool reset entity=%08X\n",glasses_entity);
    }
   }
-  if(foreign())hide_attached_claire_hair(actor);
+  if(foreign()||skin_hides_hair())hide_attached_claire_hair(actor);
   for(const auto& node:hidden_nodes)vm_write32(node.address,vm_read32(node.address)|8u);
   return;
  }}

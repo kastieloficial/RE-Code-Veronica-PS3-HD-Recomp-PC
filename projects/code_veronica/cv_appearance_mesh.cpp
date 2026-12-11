@@ -166,6 +166,60 @@ bool make_preview(const PlayerAsset& asset,PreviewModel& out,std::string& error)
   if(!found||result.triangles.empty())throw std::runtime_error("Preview body missing");out=std::move(result);error.clear();return true;
  }catch(const std::exception& e){error=e.what();return false;}
 }
+bool add_preview_ponytail(const PlayerAsset& asset,PreviewModel& out,std::string& error){
+ try {
+  // Same rule as the Skin Studio: every non-body MDL that only uses the body's own textures, hung
+  // behind the nape and tilted back (the game does this live).
+  std::vector<std::pair<size_t,size_t>> blocks;size_t at=0;
+  while(at+4<=asset.model.size()){
+   size_t n=u32(asset.model,at);at+=4;if(n==0xffffffffu)break;check(asset.model,at,n);
+   if(n>=16&&asset.model[at]=='M'&&asset.model[at+1]=='D'&&asset.model[at+2]=='L')blocks.push_back({at,n});
+   at+=n;
+  }
+  auto names_of=[&](const Bytes& m){
+   std::vector<std::string> names;const size_t base=16+size_t(u32(m,8));check(m,base,8);
+   const size_t ptr=u32(m,base),count=u32(m,base+4);if(count>256)return names;
+   for(size_t i=0;i<count;i++){
+    const size_t a=16+ptr+12*i;check(m,a,4);
+    size_t name=16+(size_t(m[a])|size_t(m[a+1])<<8|size_t(m[a+2])<<16|size_t(m[a+3])<<24),end=name;
+    while(end<m.size()&&m[end])end++;names.emplace_back(m.begin()+std::min(name,m.size()),m.begin()+end);
+   }
+   return names;
+  };
+  Bytes body;std::vector<Bytes> extras;
+  for(const auto& [start,n]:blocks){
+   Bytes mdl(asset.model.begin()+start,asset.model.begin()+start+n);const unsigned nodes=u16(mdl,6);
+   if(nodes==22){if(body.empty())body=mdl;}else if(nodes>0)extras.push_back(std::move(mdl));
+  }
+  if(body.empty())throw std::runtime_error("Body missing");
+  std::vector<std::array<float,3>> joints;PreviewModel scratch;scratch.textures=out.textures;body_mesh(body,scratch,22,{0,0,0},0,&joints);
+  if(joints.size()!=22)throw std::runtime_error("Head joint missing");
+  const auto body_names=names_of(body);PreviewModel additions;
+  const std::array<float,3> anchor={0.f,joints[5][1]+1.45f,joints[5][2]+.80f};
+  for(const auto& mdl:extras){
+   const unsigned nodes=u16(mdl,6);std::vector<std::string> names;
+   try{names=names_of(mdl);}catch(...){continue;}
+   std::vector<unsigned> remap;bool ok=!names.empty();
+   for(const auto& name:names){auto it=std::find(body_names.begin(),body_names.end(),name);if(it==body_names.end()||size_t(it-body_names.begin())>=out.textures.size()){ok=false;break;}remap.push_back(unsigned(it-body_names.begin()));}
+   if(!ok)continue;
+   PreviewModel piece;piece.textures=out.textures;
+   try{body_mesh(mdl,piece,nodes,{0,0,0},0);}catch(...){continue;}
+   const float angle=nodes>1?1.05f:0.f,c=std::cos(angle),s=std::sin(angle);
+   for(auto triangle:piece.triangles){
+    triangle.texture=triangle.texture<remap.size()?remap[triangle.texture]:remap[0];
+    for(auto& v:triangle.vertices){
+     const float y=v.y,z=v.z;v.y=c*y-s*z;v.z=s*y+c*z;
+     const float ny=v.ny,nz=v.nz;v.ny=c*ny-s*nz;v.nz=s*ny+c*nz;
+     v.x+=anchor[0];v.y+=anchor[1];v.z+=anchor[2];
+    }
+    additions.triangles.push_back(triangle);
+   }
+  }
+  if(additions.triangles.empty())throw std::runtime_error("Ponytail missing");
+  out.triangles.insert(out.triangles.end(),additions.triangles.begin(),additions.triangles.end());
+  error.clear();return true;
+ }catch(const std::exception& e){error=e.what();return false;}
+}
 bool add_preview_glasses(const PlayerAsset& asset,PreviewModel& out,std::string& error){
  try {
   size_t at=0;unsigned index=0;std::vector<std::array<float,3>> joints;

@@ -37,8 +37,17 @@ inline constexpr AppearanceEntry catalog[]={
  {"ALEXIA - HUMAN","cvskin32","pl00w00",14,false},
  // Bonus: fan-made model, built at runtime with the game's own male motions.
  {"CJ","cvskin33",nullptr,14,true},
+ // Hidden: Claire's own body with a skin's 3D pieces added (generated at runtime, never listed in the menu).
+ {"CLAIRE - SKIN","cvskin34",nullptr,14,false},
+ {"CLAIRE - SKIN","cvskin35",nullptr,14,false},
+ {"CLAIRE - SKIN","cvskin36",nullptr,14,false},
+ {"CLAIRE - SKIN","cvskin37",nullptr,14,false},
 };
 inline constexpr unsigned appearance_count=sizeof(catalog)/sizeof(catalog[0]);
 inline constexpr unsigned original_appearance_count=5;
-inline constexpr unsigned cj_choice=appearance_count-1;
+inline constexpr unsigned skin_slot_count=4;
+inline constexpr unsigned visible_appearance_count=appearance_count-skin_slot_count;   // what the menu lists
+inline constexpr unsigned skin_first=visible_appearance_count;                          // first hidden Claire-with-pieces slot
+inline constexpr unsigned cj_choice=visible_appearance_count-1;
+inline constexpr bool is_skin_slot(unsigned choice){return choice>=skin_first&&choice<appearance_count;}
 }

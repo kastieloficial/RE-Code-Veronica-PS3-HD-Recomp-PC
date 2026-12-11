@@ -15,6 +15,7 @@
 #include "cv_appearance_menu_preview.h"
 #include "cv_appearance_prepare.h"
 #include "cv_appearance_runtime.h"
+#include "cv_appearance_skins.h"
 #include "../../libs/video/rsx_ui_batch.h"
 #include "../../libs/video/rsx_ui_cadence.h"
 #ifdef _WIN32
@@ -58,6 +59,8 @@ constexpr uint32_t kScreen=CV_MENU_CURSOR+4, kFade=CV_MENU_CURSOR+0x4C;
 bool pc_selected=false, pc_open=false, drawing_main=false;
 int pc_row=0;
 cv_appearance::AppearancePreview appearance_preview;
+// Claire's chosen skin (-1: none). A skin is Claire's original body with other textures.
+int skin_pick=-1;
 bool appearance_assets_attempted=false;
 constexpr int kSettingCount=9, kResetColorsRow=kSettingCount;
 constexpr int kBackRow=kResetColorsRow+1, kPcRowCount=kBackRow+1;
@@ -204,7 +207,9 @@ void open_preview_assets(){
     if(appearance_assets_attempted)return;
     appearance_assets_attempted=true;
     if(const char* root=std::getenv("PS3_VFS_ROOT"))try{
-        if(!appearance_preview.open(cv_appearance::appearance_system_directory(std::filesystem::path(root))))
+        const auto system=cv_appearance::appearance_system_directory(std::filesystem::path(root));
+        cv_appearance::skins::refresh(system);
+        if(!appearance_preview.open(system))
             std::fprintf(stderr,"[appearance] Preview unavailable: %s\n",appearance_preview.error().c_str());
     }catch(const std::exception& e){std::fprintf(stderr,"[appearance] Preview unavailable: %s\n",e.what());}
 }
@@ -246,10 +251,11 @@ void draw_appearance_tab(cv_menu_text::TextBatch& batch){
                 const float width=std::min(160.f,cv_menu_text::raster(tag).width*.42f);
                 batch.text(tag,370-width,y+3,0xFFE0BB6C,.42f,false,160);
             }
-            batch.text(std::string("< ")+cv_appearance::catalog[cv_appearance::choice_of(unsigned(row))].name+" >",32,y+21,color,.43f,false,335);
+            batch.text(std::string("< ")+(row==0&&skin_pick>=0?cv_appearance::skins::name(unsigned(skin_pick)):cv_appearance::catalog[cv_appearance::choice_of(unsigned(row))].name)+" >",32,y+21,color,.43f,false,335);
         }else batch.text(tr(row==3?RestoreAll:Back),32,y,color,.62f,false,335);
     }
-    const unsigned shown=pc_row<3?cv_appearance::choice_of(unsigned(pc_row)):cv_appearance::choice_of(playing<3?playing:0);
+    unsigned shown=pc_row<3?cv_appearance::choice_of(unsigned(pc_row)):cv_appearance::choice_of(playing<3?playing:0);
+    if(cv_appearance::is_skin_slot(shown))shown=0;   // a skin with pieces is drawn by the skin preview
     draw_preview(batch,shown);
     const std::string help=pc_row<3?(playing<4&&unsigned(pc_row)!=playing?tr(AppliesLater):status_text(cv_appearance::status())):pc_row==3?tr(AppearanceHelp):std::string();
     if(pc_row<3){
@@ -301,10 +307,27 @@ bool appearance_input(ppu_context* ctx,uint32_t input,uint32_t repeat){
  else if(repeat&kDown){pc_row=(pc_row+1)%5;sound(ctx,2);}
  else if(pc_row<3&&((repeat&(kLeft|kRight))||(input&kConfirm))){
   unsigned choice=cv_appearance::choice_of(unsigned(pc_row));
-  if(repeat&(kLeft|kRight))choice=(choice+((repeat&kRight)?1:cv_appearance::appearance_count-1))%cv_appearance::appearance_count;
+  if(pc_row==0){
+   // Claire's list is the catalog followed by the skins (they only exist on her original body).
+   const unsigned skins=cv_appearance::skins::count(),total=cv_appearance::visible_appearance_count+skins;
+   // Order: Claire original, then the skins, then the alternate and everything after it.
+   if(cv_appearance::is_skin_slot(choice))choice=0;
+   unsigned at=skin_pick>=0?1+unsigned(skin_pick):choice==0?0:skins+choice;
+   if(repeat&(kLeft|kRight))at=(at+((repeat&kRight)?1:total-1))%total;
+   int pick=at>=1&&at<=skins?int(at-1):-1;
+   if(pick>=0||at==0)choice=0;else choice=at-skins;
+   const bool applied=cv_appearance::skins::select(pick);skin_pick=applied?pick:-1;appearance_preview.set_skin(skin_pick);
+   // A skin with 3D pieces plays on its own slot (Claire's body plus the pieces); one with textures only stays on her original.
+   if(applied&&pick>=0){const unsigned slot=cv_appearance::skins::game_slot(pick);if(slot){appearance_preview.invalidate(slot);choice=slot;}}
+   const bool ok=cv_appearance::request(ctx,0,choice,appearance_preview.asset(choice))&&(pick<0||applied);
+   if(!ok&&cv_appearance::is_skin_slot(choice)){choice=0;cv_appearance::request(ctx,0,0,appearance_preview.asset(0));}   // pieces could not be built: textures only
+   sound(ctx,ok?3:0);
+  }else{
+  if(repeat&(kLeft|kRight))choice=(choice+((repeat&kRight)?1:cv_appearance::visible_appearance_count-1))%cv_appearance::visible_appearance_count;
   const bool ok=cv_appearance::request(ctx,unsigned(pc_row),choice,appearance_preview.asset(choice));sound(ctx,ok?3:0);
+  }
  }
- else if(pc_row==3&&(input&kConfirm)){cv_appearance::restore_all(ctx);sound(ctx,3);}
+ else if(pc_row==3&&(input&kConfirm)){cv_appearance::restore_all(ctx);cv_appearance::skins::select(-1);skin_pick=-1;appearance_preview.set_skin(-1);sound(ctx,3);}
  return true;
 }
 bool extra_input(ppu_context* ctx,uint32_t input,uint32_t repeat){

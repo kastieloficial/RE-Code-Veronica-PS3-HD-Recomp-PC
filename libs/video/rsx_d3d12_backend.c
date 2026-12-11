@@ -7471,6 +7471,7 @@ static ID3D12Resource* texrep_for_slot(int ts, u32* opaque)
         if (has < 0) return NULL;
         e->gen = gen; e->allowed = has;
         if (has && e->state == REP_NONE) { e->state = REP_LOADING; texpack_request(e->hash); }
+        else if (has && e->state == REP_READY && texpack_skin_has(e->hash)) { rep_drop(e); e->state = REP_LOADING; texpack_request(e->hash); return NULL; }   /* a character skin changed: load its file again */
     }
     if (!e->allowed) return NULL;   /* off: the original texture, while the loaded copy stays for switching back */
     if (e->state == REP_DROPPED) { e->state = REP_LOADING; texpack_request(e->hash); return NULL; }

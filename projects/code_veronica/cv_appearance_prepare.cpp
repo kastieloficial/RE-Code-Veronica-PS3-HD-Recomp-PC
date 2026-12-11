@@ -3,6 +3,7 @@
 #include "cv_appearance_prepare.h"
 #include "cv_appearance_assets.h"
 #include "cv_appearance_catalog.h"
+#include "cv_appearance_skin_data.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -128,7 +129,7 @@ B convert(const B& source,const B& skin,const B& baseline,const std::string& id)
 struct Selection{const char* id;const char* room;};
 constexpr Selection selections[]={
  {"en01a00","rm_0070.arc"},{"en01a01","rm_0070.arc"},{"en01a02","rm_0030.arc"},{"en01a03","rm_1070.arc"},{"en01a04","rm_5610.arc"},{"en01a05","rm_3200.arc"},{"en01a06","rm_1120.arc"},{"en01a07","rm_1021.arc"},{"en01a08","rm_1100.arc"},{"en01a09","rm_0020.arc"},{"en01a10","rm_0021.arc"},{"en01a21","rm_9030.arc"},{"en01a31","rm_5520.arc"},{"en01a32","rm_0020.arc"},{"en01a33","rm_5530.arc"},{"en01a34","rm_9030.arc"},{"en01a35","rm_6020.arc"},{"en01a36","rm_6050.arc"},{"en01a37","rm_5610.arc"},{"en01a38","rm_5680.arc"},{"en01a39","rm_3140.arc"},{"en01a40","rm_3050.arc"},{"en01a41","rm_5630.arc"},{"en01a42","rm_5620.arc"},{"en26a00","rm_0110.arc"},{"en51a00","rm_3000.arc"},{"en12a00","rm_5820.arc"},{"en95a00","rm_2030.arc"}};
-static_assert(std::size(selections)+original_appearance_count==cj_choice&&cj_choice+1==appearance_count);
+static_assert(std::size(selections)+original_appearance_count==cj_choice&&cj_choice+1==skin_first&&skin_first+skin_slot_count==appearance_count);
 B humanoid(const std::filesystem::path& system,unsigned choice){
  const auto& item=selections[choice-original_appearance_count];std::string id=item.id;auto claire=load(system/"pl00.arc"),chris=load(system/"pl01.arc"),room=load(system.parent_path()/"rdx_lnk"/item.room);
  auto base_player=player(claire);B baseline;for(const auto& part:parts(base_player[0]))if(part.size()>=8&&u(part,0)>>8==0x4d444c&&h(part,6)==22){baseline=part;break;}require(!baseline.empty(),"Player conversion template missing");
@@ -180,6 +181,174 @@ B cj(const std::filesystem::path& system,unsigned choice,const B& blob){
  require(replaced==tex_count,"Chris material table differs");dds.name=prefix;records.push_back(std::move(dds));records.push_back({prefix+"_tex",SCRA,std::move(script)});
  return archive(records);
 }
+
+// ---- Claire with a skin's 3D pieces -------------------------------------------------------------
+// Claire's own body is already one geometry on hip node 1, with one rigid bone per vertex. The pieces
+// are appended to that geometry (vertices, one more material, their bone weights); the texture list
+// gains a sixth entry that the pieces' atlas fills. Everything else is Claire's own data.
+uint32_t block_place(B& block,const B& bytes,size_t alignment){   // appends at an aligned offset; returns it relative to the block payload
+ size_t at=(block.size()-16+alignment-1)/alignment*alignment+16;block.resize(at);append(block,bytes);return uint32_t(at-16);
+}
+B texlist_with_skin(const B& block){   // a texture-only block (blink state) with the extra entry
+ auto names=texlist(block);names.push_back({B{'s','k','i','n'},0});
+ B data(8+12*names.size());put(data,0,8);put(data,4,unsigned(names.size()));
+ for(size_t j=0;j<names.size();j++){size_t pos=data.size();B n=names[j].name;n.push_back(0);append(data,n);putle(data,8+12*j,uint32_t(pos));putle(data,12+12*j,names[j].attr);}
+ data.resize((data.size()+3)&~size_t(3));B out=slice(block,0,16);put(out,8,0);append(out,data);return out;
+}
+B encode_dxt1(const std::vector<uint8_t>& rgba,unsigned size){
+ const unsigned mips=[&]{unsigned n=0;for(unsigned s=size;s>1;s>>=1)++n;return n;}();
+ std::vector<std::vector<uint8_t>> level{rgba};
+ for(unsigned m=1;m<mips;m++){
+  const unsigned w=size>>m;std::vector<uint8_t> next(size_t(w)*w*4);const auto& src=level.back();
+  for(unsigned y=0;y<w;y++)for(unsigned x=0;x<w;x++)for(unsigned c=0;c<4;c++){
+   unsigned sum=0;for(unsigned d=0;d<4;d++)sum+=src[(size_t(2*y+d/2)*(2*w)+2*x+d%2)*4+c];next[(size_t(y)*w+x)*4+c]=uint8_t((sum+2)/4);}
+  level.push_back(std::move(next));
+ }
+ B data;std::vector<uint32_t> offsets;
+ const size_t start=16+4*size_t(mips);
+ for(unsigned m=0;m<mips;m++){
+  const unsigned w=size>>m,blocks=std::max(1u,w/4);offsets.push_back(uint32_t(start+data.size()));
+  for(unsigned by=0;by<blocks;by++)for(unsigned bx=0;bx<blocks;bx++){
+   int lo[3]={255,255,255},hi[3]={0,0,0};uint8_t px[16][3];
+   for(unsigned k=0;k<16;k++){const unsigned x=std::min(w-1,bx*4+k%4),y=std::min(w-1,by*4+k/4);for(unsigned c=0;c<3;c++){px[k][c]=level[m][(size_t(y)*w+x)*4+c];lo[c]=std::min<int>(lo[c],px[k][c]);hi[c]=std::max<int>(hi[c],px[k][c]);}}
+   auto pack=[](const int c[3]){return uint16_t(((c[0]*31+127)/255)<<11|((c[1]*63+127)/255)<<5|((c[2]*31+127)/255));};
+   auto expand=[](uint16_t v,int out[3]){const int r=(v>>11)&31,g=(v>>5)&63,b=v&31;out[0]=(r<<3)|(r>>2);out[1]=(g<<2)|(g>>4);out[2]=(b<<3)|(b>>2);};
+   int inset[3];for(int c=0;c<3;c++)inset[c]=(hi[c]-lo[c])/16;
+   int top[3]={hi[0]-inset[0],hi[1]-inset[1],hi[2]-inset[2]},bottom[3]={lo[0]+inset[0],lo[1]+inset[1],lo[2]+inset[2]};
+   uint16_t c0=pack(top),c1=pack(bottom);if(c0<c1)std::swap(c0,c1);
+   int palette[4][3];expand(c0,palette[0]);expand(c1,palette[1]);
+   for(int c=0;c<3;c++){palette[2][c]=(2*palette[0][c]+palette[1][c])/3;palette[3][c]=(palette[0][c]+2*palette[1][c])/3;}
+   uint32_t bits=0;
+   if(c0!=c1)for(unsigned k=0;k<16;k++){int best=0,score=1<<30;for(int p=0;p<4;p++){int d=0;for(int c=0;c<3;c++)d+=(px[k][c]-palette[p][c])*(px[k][c]-palette[p][c]);if(d<score){score=d;best=p;}}bits|=uint32_t(best)<<(2*k);}
+   data.push_back(uint8_t(c0));data.push_back(uint8_t(c0>>8));data.push_back(uint8_t(c1));data.push_back(uint8_t(c1>>8));
+   for(int k=0;k<4;k++)data.push_back(uint8_t(bits>>(8*k)));
+  }
+ }
+ B out(16);put(out,0,0x00584554);put(out,4,0x20000098);put(out,8,(size<<6)|(size<<19)|mips);put(out,12,0x00011401);
+ for(uint32_t o:offsets){word(out,o);}append(out,data);return out;
+}
+// Claire's own polygons, without the triangles lying wholly on transparent parts of the skin's textures
+// (the original shoes or trousers the pieces replace). Strips are cut only around removed triangles.
+B filter_polygons(const B& mdl,size_t from,size_t to,const skin_data::GameGeometry& g){
+ B out;size_t at=from;unsigned material=0;size_t removed=0;
+ auto transparent=[&](const skin_data::AlphaMap& map,float u,float v){
+  u-=std::floor(u);v-=std::floor(v);
+  const unsigned x=std::min(map.w-1,unsigned(u*map.w)),y=std::min(map.h-1,unsigned(v*map.h));return map.a[size_t(y)*map.w+x]<8;};
+ while(at<to){
+  const unsigned op=mdl[at];
+  if(op==8){material=h(mdl,at+2)&0x1fff;out.insert(out.end(),mdl.begin()+at,mdl.begin()+at+4);at+=4;continue;}
+  const size_t size=4+size_t(h(mdl,at+2))*2;bounds(mdl,at,size);
+  const auto map=g.alpha.find(material);
+  if((op!=65&&op!=66)||map==g.alpha.end()){out.insert(out.end(),mdl.begin()+at,mdl.begin()+at+size);at+=size;continue;}
+  const float scale=op==65?256.f:1024.f;const unsigned header=h(mdl,at+4);const unsigned strips=header&0x3fff;
+  B body;unsigned kept=0;size_t q=at+6;
+  for(unsigned st=0;st<strips;st++){
+   const int signed_count=int16_t(h(mdl,q));const unsigned n=unsigned(std::abs(signed_count));q+=2;
+   auto uv=[&](unsigned j,float& u,float& v){u=float(int16_t(h(mdl,q+j*6+2)))/scale;v=float(int16_t(h(mdl,q+j*6+4)))/scale;};
+   auto emit=[&](unsigned first_triangle,unsigned last_triangle){
+    const unsigned start=first_triangle-2,count=last_triangle-start+1;const bool negative=(signed_count<0)!=bool(start&1);
+    const int c=negative?-int(count):int(count);body.push_back(uint8_t(uint16_t(c)>>8));body.push_back(uint8_t(uint16_t(c)));
+    body.insert(body.end(),mdl.begin()+q+start*6,mdl.begin()+q+(last_triangle+1)*6);++kept;
+   };
+   unsigned run=0;
+   for(unsigned k=2;k<n;k++){
+    float u[3],v[3];uv(k-2,u[0],v[0]);uv(k-1,u[1],v[1]);uv(k,u[2],v[2]);
+    const float cu=(u[0]+u[1]+u[2])/3,cv=(v[0]+v[1]+v[2])/3;
+    const bool gone=transparent(map->second,u[0],v[0])&&transparent(map->second,u[1],v[1])&&transparent(map->second,u[2],v[2])&&transparent(map->second,cu,cv);
+    if(gone){++removed;if(run)emit(run,k-1);run=0;}else if(!run)run=k;
+   }
+   if(run)emit(run,n-1);
+   q+=size_t(n)*6;
+  }
+  if(kept){
+   if((body.size()+2)%4)body.insert(body.end(),{0,0});
+   const unsigned words=unsigned((body.size()+2)/2);require(words<65536&&kept<0x4000,"Filtered strip chunk too large");
+   out.push_back(uint8_t(op));out.push_back(mdl[at+1]);out.push_back(uint8_t(words>>8));out.push_back(uint8_t(words));
+   const unsigned head=(header&0xc000)|kept;out.push_back(uint8_t(head>>8));out.push_back(uint8_t(head));out.insert(out.end(),body.begin(),body.end());
+  }
+  at+=size;
+ }
+ std::fprintf(stderr,"[appearance] skin hides %zu original triangles\n",removed);
+ return out;
+}
+void add_pieces(B& mdl,B& sk,const skin_data::GameGeometry& g){
+ require(u(mdl,0)==0x4d444cbc&&h(mdl,6)==22&&u(mdl,8)==0,"Claire model differs");
+ auto nodes=rig(mdl);const size_t root=16+u(mdl,12);
+ const uint32_t geometry=u(mdl,root+52+4);require(geometry!=0xffffffff,"Claire geometry node differs");
+ const size_t gp=16+geometry,vp=16+u(mdl,gp),pp=16+u(mdl,gp+4);
+ require(mdl[vp]==0x33&&h(mdl,vp+4)==0,"Claire vertex format differs");
+ const unsigned count=h(mdl,vp+6),added=unsigned(g.vertices.size());
+ require(u(sk,0)==0x534b494e&&u(sk,4)==0&&u(sk,8)==3&&u(sk,16)==count&&sk.size()>=20+size_t(count)*4,"Claire skin table differs");
+ require(added&&count+added<60000,"Piece vertex count invalid");
+ const V& hip=nodes[1].world;   // the geometry is stored relative to node 1; the pieces are placed in the rest pose
+ B vertices=slice(mdl,vp,64+size_t(count)*32);
+ const float center[3]={float(real(mdl,gp+8)),float(real(mdl,gp+12)),float(real(mdl,gp+16))};float radius=std::fabs(float(real(mdl,gp+20)));
+ for(const auto& v:g.vertices){
+  B b(32);float stored[3];
+  for(int a=0;a<3;a++){stored[a]=float(v.p[a]-hip[a]);putf(b,size_t(a)*4,stored[a]);putf(b,16+size_t(a)*4,v.n[a]);}
+  putf(b,12,1.0);putf(b,28,1.0);append(vertices,b);
+  double d=0;for(int a=0;a<3;a++)d+=double(stored[a]-center[a])*(stored[a]-center[a]);radius=std::max(radius,float(std::sqrt(d)));
+ }
+ puth(vertices,2,unsigned((vertices.size())/4-1));puth(vertices,6,count+added);append(vertices,B{255,0,0,0});
+ // Polygons: the original stream, then one material and the pieces (each triangle its own strip).
+ size_t end=pp;bool ended=false;
+ for(unsigned guard=0;guard<4096;guard++){bounds(mdl,end,4);const unsigned op=mdl[end];if(op==255){ended=true;break;}end+=op==8?4:4+size_t(h(mdl,end+2))*2;}
+ require(ended,"Claire polygons unterminated");
+ B polygons=filter_polygons(mdl,pp,end,g);append(polygons,B{8,0x34,0x40,5});   // material 5: the pieces' texture
+ for(size_t first=0;first<g.triangles.size();first+=3000){
+  const size_t n=std::min<size_t>(3000,g.triangles.size()-first);B body;
+  for(size_t t=0;t<n;t++){
+   body.push_back(0);body.push_back(3);   // three vertices
+   for(int c=0;c<3;c++){const unsigned index=count+g.triangles[first+t][size_t(c)];
+    body.push_back(uint8_t(index>>8));body.push_back(uint8_t(index));
+    const auto& w=g.vertices[g.triangles[first+t][size_t(c)]];
+    const int iu=int(std::lround(std::clamp(w.u,0.f,.999f)*1024)),iv=int(std::lround(std::clamp(w.v,0.f,.999f)*1024));
+    body.push_back(uint8_t(iu>>8));body.push_back(uint8_t(iu));body.push_back(uint8_t(iv>>8));body.push_back(uint8_t(iv));}
+  }
+  if((body.size()+2)%4)body.insert(body.end(),{0,0});
+  const unsigned words=unsigned((body.size()+2)/2);require(words<65536&&n<0x4000,"Piece strip chunk too large");
+  B chunk{66,2,uint8_t(words>>8),uint8_t(words),uint8_t(n>>8),uint8_t(n)};append(chunk,body);append(polygons,chunk);
+ }
+ append(polygons,B{255,0,0,0});
+ auto names=texlist(mdl);names.push_back({B{'s','k','i','n'},0});
+ const uint32_t vertices_at=block_place(mdl,vertices,16),polygons_at=block_place(mdl,polygons,4);
+ const uint32_t table_at=block_place(mdl,B(8+12*names.size()),4);
+ put(mdl,16+table_at,table_at+8);put(mdl,16+table_at+4,unsigned(names.size()));
+ for(size_t j=0;j<names.size();j++){B n=names[j].name;n.push_back(0);const uint32_t at=block_place(mdl,n,1);putle(mdl,16+table_at+8+12*j,at);putle(mdl,16+table_at+12+12*j,names[j].attr);}
+ mdl.resize((mdl.size()+3)&~size_t(3));
+ put(mdl,8,table_at);put(mdl,gp,vertices_at);put(mdl,gp+4,polygons_at);putf(mdl,gp+20,-double(radius));
+ // Bone weights: every piece vertex rigid on its bone (the game's default pair).
+ B weights;for(const auto& v:g.vertices)append(weights,B{uint8_t(v.bone),9,uint8_t(v.bone),9});
+ const size_t insert_at=20+size_t(count)*4;sk.insert(sk.begin()+insert_at,weights.begin(),weights.end());put(sk,16,count+added);
+}
+B skin_archive(const std::filesystem::path& system,unsigned choice,const skin_data::GameGeometry& g){
+ require(is_skin_slot(choice)&&g.atlas_size==skin_data::kAtlasSize&&g.atlas_rgba.size()==size_t(g.atlas_size)*g.atlas_size*4,"Skin pieces invalid");
+ auto claire=load(system/"pl00.arc");auto bp=player(claire);auto blocks=parts(bp[0]);
+ require(blocks.size()>=4&&u(blocks[0],0)==0x534b494e&&u(blocks[1],0)==0x4d444cbc&&h(blocks[1],6)==22&&u(blocks[2],0)>>8==0x4d444c&&u(blocks[3],0)>>8==0x4d444c,"Claire model layout differs");
+ add_pieces(blocks[1],blocks[0],g);blocks[2]=texlist_with_skin(blocks[2]);blocks[3]=texlist_with_skin(blocks[3]);
+ B data;for(unsigned i=0;i<4;i++){word(data,unsigned(blocks[i].size()));append(data,blocks[i]);}word(data,0xffffffff);
+ require(data.size()<0x30000,"Claire with pieces exceeds player allocation");
+ const auto& primary=find(claire,ALD);const std::string dir=primary.name.substr(0,primary.name.find_last_of('\\')+1);
+ std::vector<Resource> records;B ald;for(const auto* b:{&data,&bp[1],&bp[2]}){word(ald,unsigned(b->size()));append(ald,*b);}records.push_back({dir+catalog[choice].archive,ALD,std::move(ald)});
+ auto dds=find(claire,DDS);const std::string donor=dds.name;char tag[8];std::snprintf(tag,sizeof tag,"sk%02u",choice);const std::string prefix=dir+tag;
+ require(prefix.size()==donor.size(),"Skin texture prefix length differs");
+ B script{'S','C','R','A',0,8,0,7};
+ for(unsigned i=0;i<6;i++){
+  char tail[16];std::snprintf(tail,sizeof tail,"\\tex%04u_BM",i);const std::string name=prefix+tail;
+  Resource tex=find(claire,TEX,donor+tail);tex.name=name;
+  if(i==5)tex.bytes=encode_dxt1(g.atlas_rgba,g.atlas_size);
+  records.push_back(std::move(tex));
+  word(script,TEX);word(script,~uint32_t(crc32(0,(const Bytef*)name.data(),uInt(name.size()))));
+ }
+ word(script,DDS);word(script,~uint32_t(crc32(0,(const Bytef*)prefix.data(),uInt(prefix.size()))));
+ size_t replaced=0;for(size_t p=0;p+donor.size()<=dds.bytes.size();){if(std::equal(donor.begin(),donor.end(),dds.bytes.begin()+p)){std::copy(prefix.begin(),prefix.end(),dds.bytes.begin()+p);p+=donor.size();++replaced;}else ++p;}
+ require(replaced==6,"Claire material table differs");
+ // Entry 5 (an unused flame texture in Claire's file) now carries the pieces. Texture ids are game-wide slots:
+ // give it its own free one inside Claire's block (sharing entry 4's id made the boots and legs lose their texture).
+ {const unsigned entries=le(dds.bytes,8);size_t p=12;for(unsigned j=0;j<entries;j++){const unsigned n=le(dds.bytes,p+8);if(j==5)putle(dds.bytes,p+4,0x6c);p+=20+n;}}
+ dds.name=prefix;records.push_back(std::move(dds));records.push_back({prefix+"_tex",SCRA,std::move(script)});
+ return archive(records);
+}
 bool valid(const std::filesystem::path& p){std::vector<Resource> records;std::string error;return load_archive_resources(p,records,error)&&std::any_of(records.begin(),records.end(),[](const auto& r){return r.type==ALD;});}
 }
 std::filesystem::path appearance_system_directory(const std::filesystem::path& game_root){
@@ -200,12 +369,16 @@ bool prepare_appearance_asset(const std::filesystem::path& system,const std::fil
  static std::mutex mutex;std::lock_guard<std::mutex> guard(mutex);
  try{require(choice<appearance_count,"Invalid appearance selection");result=system/(std::string(catalog[choice].archive)+".arc");if(choice<original_appearance_count&&choice!=4){error.clear();return true;}
   std::vector<std::filesystem::path> sources;B blob;
-  if(choice==cj_choice){blob=cj_blob();sources={system/"pl01.arc"};}
+  skin_data::GameGeometry pieces;
+  if(is_skin_slot(choice)){
+   require(skin_data::load_slot(choice-skin_first,pieces),"No skin pieces selected");
+   const auto& f=pieces.fingerprint;blob=B(f.begin(),f.end());sources={system/"pl00.arc"};
+  }else if(choice==cj_choice){blob=cj_blob();sources={system/"pl01.arc"};}
   else if(choice==4)sources={system/"pl03.arc",system.parent_path()/"rdx_lnk/rm_1002.arc"};
   else sources={system/"pl00.arc",system/"pl01.arc",system.parent_path()/"rdx_lnk"/selections[choice-original_appearance_count].room};
   std::string expected=key(sources,blob);result=root/system.parent_path().filename()/(std::string(catalog[choice].archive)+".arc");auto stamp=result;stamp+=L".key";
   std::ifstream f(stamp);std::string saved;std::getline(f,saved);f.close();if(saved==expected&&valid(result)){error.clear();return true;}
-  B generated=choice==cj_choice?cj(system,choice,blob):choice==4?lens(system):humanoid(system,choice);atomic_write(result,generated);require(valid(result),"Generated appearance archive validation failed");atomic_write(stamp,B(expected.begin(),expected.end()));
+  B generated=is_skin_slot(choice)?skin_archive(system,choice,pieces):choice==cj_choice?cj(system,choice,blob):choice==4?lens(system):humanoid(system,choice);atomic_write(result,generated);require(valid(result),"Generated appearance archive validation failed");atomic_write(stamp,B(expected.begin(),expected.end()));
   std::fprintf(stderr,"[appearance] prepared %s from selected game in local cache\n",catalog[choice].archive);error.clear();return true;
  }catch(const std::exception& e){error=e.what();result.clear();return false;}
 }
