@@ -1,0 +1,9 @@
+# Skin Studio
+newmtl cartola_preta
+Kd 1 1 1
+map_Kd peca1_0.png
+
+newmtl cartola_faixa
+Kd 1 1 1
+map_Kd peca1_1.png
+

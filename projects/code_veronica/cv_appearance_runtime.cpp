@@ -69,6 +69,12 @@ struct Visual {
  bool ready=false,textures_bound=false;
 };
 Visual visuals[appearance_count];
+// Short trace of why an appearance was refused, kept next to the exe (appearance_debug.txt) for support.
+void note(const char* what,unsigned a=0,unsigned b=0,unsigned c=0){
+ wchar_t exe[1024]{};const unsigned long n=GetModuleFileNameW(nullptr,exe,1024);if(!n||n>=1024)return;
+ std::wstring path(exe);path.erase(path.find_last_of(L"\\/")+1);path+=L"appearance_debug.txt";
+ if(std::FILE* f=_wfopen(path.c_str(),L"ab")){std::fprintf(f,"%s %u %u %u\n",what,a,b,c);std::fclose(f);}
+}
 unsigned desired=0,current=0;
 bool loading=false,failed=false,active=false;
 // Playing character (CV_SRT_CHARACTER: Claire, Chris, Steve, Wesker) and the
@@ -86,9 +92,10 @@ bool wanted(){return desired!=kOwnAppearance[character];}
 // Another character's body: hide the player's own auxiliary trees and hair,
 // and use the selected body's motions. For Claire this is entries 2 and up.
 // A skin with pieces is still Claire: her hair and motions stay.
-bool foreign(){return character==0?(desired>=2&&!is_skin_slot(desired)):desired!=kOwnAppearance[character];}
+// A skin with pieces on Chris's own body (his hidden slots) is not another body either: his own trees stay.
+bool foreign(){return character==0?(desired>=2&&(!is_skin_slot(desired)||is_chris_skin_slot(desired))):(character==1&&is_chris_skin_slot(desired)?false:desired!=kOwnAppearance[character]);}
 // A skin that asks for it (sem_rabo=1) also hides Claire's ponytail and hair attachments, nothing else.
-bool skin_hides_hair(){return desired<appearance_count&&is_skin_slot(desired)&&skins::hides_hair(desired);}
+bool skin_hides_hair(){return desired<appearance_count&&is_skin_slot(desired)&&!is_chris_skin_slot(desired)&&skins::hides_hair(desired);}   // Claire's ponytail only
 thread_local bool inside_frame=false;
 thread_local bool custom_path_scope=false;
 std::chrono::steady_clock::time_point requested_at;
@@ -189,7 +196,7 @@ bool prepare_motion(const PlayerAsset* asset){
 // Only the runtime copy is trimmed; the menu keeps the complete original mesh.
 // Alexia (human) has no hands of her own, so nothing is removed from her.
 bool equipment_hands(){
- if(desired<original_appearance_count||is_skin_slot(desired))return true;   // Claire's own hands stay as they are
+ if(desired<original_appearance_count||(is_skin_slot(desired)&&!is_chris_skin_slot(desired)))return true;   // Claire's own hands stay as they are
  auto& b=visual().model_bytes;
  auto h=[&](size_t p){return uint16_t(unsigned(b[p])*256+b[p+1]);};
  auto put=[&](std::vector<uint8_t>& out,unsigned v){out.push_back(uint8_t(v>>8));out.push_back(uint8_t(v));};
@@ -474,7 +481,7 @@ void install(ppu_context* ctx,uint32_t actor){
  current=desired;active=true;message="Appearance applied";
  std::fprintf(stderr,"[appearance] visual body and both blink texture states applied actor=%08X character=%u choice=%u; campaign identity retained; selected motion table active\n",actor,character,desired);
 }
-void fail(const char* why){failed=true;loading=false;message=why;std::fprintf(stderr,"[appearance] %s\n",why);}
+void fail(const char* why){note(why,desired,character,unsigned(visual().storage!=0));failed=true;loading=false;message=why;std::fprintf(stderr,"[appearance] %s\n",why);}
 bool allocate(Call& call){
  if(visual().storage)return true;
  const uint32_t result=uint32_t(call.c.gpr[1])+0x100;
@@ -484,7 +491,17 @@ bool allocate(Call& call){
   if(!visual().model_offset||visual().capacity>kCapacity)return false;
  }
  call.c.gpr[3]=visual().capacity;call.c.gpr[4]=0x200;call.c.gpr[5]=result;
- if(sys_memory_allocate(&call.c)!=0)return false;
+ if(sys_memory_allocate(&call.c)!=0){
+  // The guest allocator never gives addresses back. When it is full, take over the block of another
+  // appearance that is loaded but not being worn (it is simply reloaded if it is chosen again).
+  for(unsigned i=0;i<appearance_count;i++){
+   if(i==desired||!visuals[i].storage||visuals[i].capacity<visual().capacity||(active&&current==i))continue;
+   const uint32_t block=visuals[i].storage,size=visuals[i].capacity;visuals[i]=Visual{};
+   visual().storage=block;visual().capacity=size;note("memory full: reused block of appearance",i,desired);
+   return mapped(block,size);
+  }
+  return false;
+ }
  visual().storage=vm_read32(result);return mapped(visual().storage,visual().capacity);
 }
 bool right_resource(Call& call,uint32_t sys){
@@ -638,7 +655,7 @@ void restore_all(ppu_context*){
 // (and its asset prepared) for when that character enters.
 bool request(ppu_context* ctx,unsigned slot,unsigned selection,const PlayerAsset* asset){
  std::fprintf(stderr,"[appearance] request slot=%u choice=%u asset=%u loading=%u current=%u\n",slot,selection,unsigned(asset!=nullptr),unsigned(loading),current);
- if(slot>3||selection>=appearance_count||loading)return false;
+ if(slot>3||selection>=appearance_count||loading){note("request refused (loading or bad slot)",slot,selection,unsigned(loading));return false;}
  uint32_t sys=0,actor=0;const bool present=player(sys,actor);   // may switch to the character now playing
  choice[slot]=selection;
  if(slot!=character){
@@ -646,7 +663,7 @@ bool request(ppu_context* ctx,unsigned slot,unsigned selection,const PlayerAsset
   const unsigned keep=desired;desired=selection;
   const bool ready_asset=prepare(asset);
   desired=keep;
-  if(!ready_asset){choice[slot]=kOwnAppearance[slot];message="Incompatible model; original appearance retained";return false;}
+  if(!ready_asset){note("prepare failed for other character",slot,selection);choice[slot]=kOwnAppearance[slot];message="Incompatible model; original appearance retained";return false;}
   message="Selected; applies when that character enters";
   std::fprintf(stderr,"[appearance] slot %u prepared for later (playing %u)\n",slot,character);
   return true;
@@ -658,7 +675,7 @@ bool request(ppu_context* ctx,unsigned slot,unsigned selection,const PlayerAsset
  if(!wanted()){
   failed=!prepared;restore();message="Original appearance applied";return true;
  }
- if(!prepared){failed=true;message="Incompatible model; original appearance retained";return false;}
+ if(!prepared){note("prepare failed",slot,selection,asset?asset->model.size():0);failed=true;message="Incompatible model; original appearance retained";return false;}
  failed=false;
  if(!present){
   message="Selected; applies when gameplay starts";

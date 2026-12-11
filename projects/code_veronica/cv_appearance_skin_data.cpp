@@ -18,7 +18,7 @@ std::string trim(std::string s){
 bool read_skin(const fs::path& dir,Skin& out){
  std::ifstream f(dir/"skin.ini");if(!f)return false;
  out.dir=dir;out.name=dir.filename().string();
- std::string line,section;bool claire=true;
+ std::string line,section;bool known=true;
  while(std::getline(f,line)){
   line=trim(line);if(line.empty()||line[0]==';'||line[0]=='#')continue;
   if(line[0]=='['){section=line.substr(1,line.find(']')==std::string::npos?std::string::npos:line.find(']')-1);continue;}
@@ -36,7 +36,7 @@ bool read_skin(const fs::path& dir,Skin& out){
   }
   if(section=="skin"){
    if(key=="nome"&&!value.empty())out.name=value;
-   else if(key=="personagem")claire=value=="pl00";
+   else if(key=="personagem"){known=value=="pl00"||value=="pl01";out.character=value=="pl01"?1u:0u;}
    else if(key=="sem_rabo")out.hide_hair=value=="1";
   }else if(section=="texturas"){
    if(key.rfind("Corpo/",0)!=0)continue;   // hands and other groups use other archives
@@ -46,7 +46,7 @@ bool read_skin(const fs::path& dir,Skin& out){
    out.textures[number]=dir/fs::u8path(value);
   }
  }
- return claire&&!out.textures.empty();
+ return known&&!out.textures.empty();
 }
 }
 std::vector<Skin> scan(const fs::path& folder){

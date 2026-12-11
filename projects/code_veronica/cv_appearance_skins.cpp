@@ -19,12 +19,19 @@ using skin_data::Skin;
 constexpr uint32_t TEX=0x241f5deb;
 std::vector<Skin> list;
 fs::path system_dir;
-std::map<unsigned,uint64_t> hashes;   // Claire's texNNNN -> hash the renderer uses
-int current=-1;
+std::map<unsigned,uint64_t> hashes[2];   // texNNNN -> hash the renderer uses; [0] Claire (pl00), [1] Chris (pl01)
+int current[2]={-1,-1};                  // list index of the skin applied to each character
+// The k-th skin of a character (k counts only that character's skins) as an index into `list`; -1 when there is none.
+int nth(unsigned character,int k){
+ if(k<0)return -1;
+ for(size_t i=0;i<list.size();i++)if(list[i].character==character&&k--==0)return int(i);
+ return -1;
+}
+const char* archive_of(unsigned character){return character==1?"pl01.arc":"pl00.arc";}
 std::mutex lock;
 struct Slot{int skin=-1;};
 Slot slots[skin_slot_count];
-unsigned next_slot=0;
+unsigned next_slot[2]={0,0};   // round-robin inside each character's four slots (Claire 0-3, Chris 4-7)
 std::atomic<bool> slot_hides_hair[skin_slot_count];   // read by the game thread without taking `lock`
 // Everything slow about a skin (images, OBJ pieces, reduction) is done once, off the menu thread when possible.
 struct Prepared{
@@ -62,10 +69,10 @@ std::shared_ptr<const Prepared> ensure(const Skin& skin){
 
 uint32_t be32(const std::vector<uint8_t>& b,size_t p){return p+4<=b.size()?uint32_t(b[p])<<24|uint32_t(b[p+1])<<16|uint32_t(b[p+2])<<8|b[p+3]:0;}
 // Claire's textures as the renderer sees them (same rule as the Skin Studio and the texture export).
-std::map<unsigned,uint64_t> compute_hashes(const fs::path& system){
+std::map<unsigned,uint64_t> compute_hashes(const fs::path& system,unsigned character){
  std::map<unsigned,uint64_t> hashes;
  std::vector<Resource> resources;std::string error;
- if(system.empty()||!load_archive_resources(system/"pl00.arc",resources,error))return hashes;
+ if(system.empty()||!load_archive_resources(system/archive_of(character),resources,error))return hashes;
  for(const auto& r:resources){
   if(r.type!=TEX)continue;
   const auto at=r.name.rfind("\\tex");if(at==std::string::npos||r.name.size()<at+8)continue;
@@ -82,56 +89,74 @@ std::map<unsigned,uint64_t> compute_hashes(const fs::path& system){
 }
 // Reading Claire's whole archive takes about a second, so refresh() already does it in the background
 // thread; this only runs it here when that has not finished (or was never started).
-bool load_hashes(){
- if(!hashes.empty())return true;
- hashes=compute_hashes(system_dir);
- return !hashes.empty();
+bool load_hashes(unsigned character){
+ if(!hashes[character].empty())return true;
+ hashes[character]=compute_hashes(system_dir,character);
+ return !hashes[character].empty();
+}
+// Puts the textures of the skin applied to `character` into the renderer's replacement table.
+unsigned add_textures(unsigned character){
+ unsigned added=0;std::error_code ec;
+ if(current[character]<0||current[character]>=int(list.size())||hashes[character].empty())return 0;
+ for(const auto& [number,path]:list[size_t(current[character])].textures){
+  const auto found=hashes[character].find(number);
+  if(found==hashes[character].end()||!fs::is_regular_file(path,ec))continue;
+  if(texpack_skin_add(found->second,path.c_str()))++added;
+ }
+ return added;
 }
 }
 void refresh(const fs::path& system){
  std::lock_guard<std::mutex> guard(lock);
- system_dir=system;hashes.clear();list.clear();for(auto& slot:slots)slot={};
+ system_dir=system;hashes[0].clear();hashes[1].clear();list.clear();for(auto& slot:slots)slot={};
  const char* folder=std::getenv("CV_SKIN_DIR");if(!folder||!*folder)return;
  list=skin_data::scan(fs::u8path(folder));
- if(current>=int(list.size()))current=-1;
+ for(auto& c:current)if(c>=int(list.size()))c=-1;
  std::fprintf(stderr,"[appearance] %zu skin(s) found\n",list.size());
  {std::lock_guard<std::mutex> p(prep_lock);prepared.clear();}
  const unsigned mine=++generation;
  std::vector<Skin> copy=list;const fs::path system_copy=system_dir;
  std::thread([copy,mine,system_copy]{
   for(const auto& skin:copy){if(generation.load()!=mine)return;ensure(skin);}
-  auto ready=compute_hashes(system_copy);
-  {std::lock_guard<std::mutex> guard(lock);if(generation.load()==mine&&hashes.empty())hashes=std::move(ready);}
+  for(unsigned who=0;who<2;who++){
+   auto ready=compute_hashes(system_copy,who);
+   std::lock_guard<std::mutex> guard(lock);if(generation.load()==mine&&hashes[who].empty())hashes[who]=std::move(ready);
+  }
  }).detach();
 }
-unsigned count(){std::lock_guard<std::mutex> guard(lock);return unsigned(list.size());}
-const char* name(unsigned index){std::lock_guard<std::mutex> guard(lock);return index<list.size()?list[index].name.c_str():"";}
-int active(){std::lock_guard<std::mutex> guard(lock);return current;}
-bool has_pieces(int index){
+unsigned count(unsigned character){std::lock_guard<std::mutex> guard(lock);unsigned n=0;for(const auto& s:list)n+=s.character==character;return n;}
+const char* name(unsigned index,unsigned character){std::lock_guard<std::mutex> guard(lock);const int i=nth(character,int(index));return i>=0?list[size_t(i)].name.c_str():"";}
+int active(unsigned character){
  std::lock_guard<std::mutex> guard(lock);
- if(index<0||index>=int(list.size()))return false;
+ if(character>1||current[character]<0)return -1;
+ int k=0;for(int i=0;i<current[character];i++)k+=list[size_t(i)].character==character;
+ return k;
+}
+bool has_pieces(int k,unsigned character){
+ std::lock_guard<std::mutex> guard(lock);
+ const int index=nth(character,k);
+ if(index<0)return false;
  return std::any_of(list[size_t(index)].pieces.begin(),list[size_t(index)].pieces.end(),[](const auto& p){return p.bone>=1&&p.bone<=21;});
 }
-bool select(int index){
+bool select(int k,unsigned character){
  std::lock_guard<std::mutex> guard(lock);
- texpack_skin_clear();current=-1;
- if(index<0)return true;
- if(index>=int(list.size())||!load_hashes()){std::fprintf(stderr,"[appearance] skin unavailable; original textures kept\n");return false;}
- unsigned added=0;std::error_code ec;
- for(const auto& [number,path]:list[size_t(index)].textures){
-  const auto found=hashes.find(number);
-  if(found==hashes.end()||!fs::is_regular_file(path,ec))continue;
-  if(texpack_skin_add(found->second,path.c_str()))++added;
- }
- if(!added){texpack_skin_clear();return false;}
- current=index;std::fprintf(stderr,"[appearance] skin '%s' applied (%u textures)\n",list[size_t(index)].name.c_str(),added);return true;
+ if(character>1)return false;
+ texpack_skin_clear();current[character]=-1;
+ add_textures(1-character);   // the other character keeps her/his skin
+ if(k<0)return true;
+ const int index=nth(character,k);
+ if(index<0||!load_hashes(character)){std::fprintf(stderr,"[appearance] skin unavailable; original textures kept\n");return false;}
+ current[character]=index;
+ const unsigned added=add_textures(character);
+ if(!added){current[character]=-1;texpack_skin_clear();add_textures(1-character);return false;}
+ std::fprintf(stderr,"[appearance] skin '%s' applied (%u textures)\n",list[size_t(index)].name.c_str(),added);return true;
 }
 bool hides_hair(unsigned choice){
  return choice>=skin_first&&choice<skin_first+skin_slot_count&&slot_hides_hair[choice-skin_first].load();
 }
-unsigned game_slot(int index){
- Skin skin;
- {std::lock_guard<std::mutex> guard(lock);if(index<0||index>=int(list.size()))return 0;skin=list[size_t(index)];
+unsigned game_slot(int k,unsigned character){
+ Skin skin;int index;
+ {std::lock_guard<std::mutex> guard(lock);if(character>1)return 0;index=nth(character,k);if(index<0)return 0;skin=list[size_t(index)];
   for(unsigned i=0;i<skin_slot_count;i++)if(slots[i].skin==index)return skin_first+i;}
  const auto data=ensure(skin);
  std::lock_guard<std::mutex> guard(lock);
@@ -139,15 +164,15 @@ unsigned game_slot(int index){
  if(!data->geometry_ok){
   std::fprintf(stderr,"[appearance] skin '%s' has no pieces for the game: %s\n",skin.name.c_str(),data->geometry_error.c_str());return 0;
  }
- const unsigned i=next_slot;next_slot=(next_slot+1)%skin_slot_count;
+ const unsigned per=skin_slot_count/2,i=character*per+next_slot[character];next_slot[character]=(next_slot[character]+1)%per;
  if(slots[i].skin>=0)forget_variant(skin_first+i);   // another skin used this slot: its loaded body is stale
  slots[i].skin=index;slot_hides_hair[i]=skin.hide_hair;skin_data::store_slot(i,data->geometry);
  std::fprintf(stderr,"[appearance] skin '%s' carries %zu vertices / %zu triangles of pieces (slot %u)\n",skin.name.c_str(),data->geometry.vertices.size(),data->geometry.triangles.size(),i);
  return skin_first+i;
 }
-bool make_preview(int index,const PreviewModel& base,PreviewModel& out,std::string& error){
+bool make_preview(int k,const PreviewModel& base,PreviewModel& out,std::string& error,unsigned character){
  Skin skin;
- {std::lock_guard<std::mutex> guard(lock);if(index<0||index>=int(list.size())){error="Skin missing";return false;}skin=list[size_t(index)];}
+ {std::lock_guard<std::mutex> guard(lock);const int index=nth(character,k);if(index<0){error="Skin missing";return false;}skin=list[size_t(index)];}
  const auto data=ensure(skin);
  out=base;error.clear();
  for(const auto& [number,texture]:data->body)if(number<out.textures.size())out.textures[number]=texture;
@@ -155,5 +180,19 @@ bool make_preview(int index,const PreviewModel& base,PreviewModel& out,std::stri
  for(const auto& t:data->piece_textures)out.textures.push_back(t);
  for(auto triangle:data->piece_tris){triangle.texture+=first;out.triangles.push_back(triangle);}
  return true;
+}
+std::string preview_key(int k,unsigned character){
+ Skin skin;
+ {std::lock_guard<std::mutex> guard(lock);const int index=nth(character,k);if(index<0)return {};skin=list[size_t(index)];}
+ uint64_t hash=14695981039346656037ull;
+ auto feed=[&](const std::string& text){for(unsigned char c:text){hash^=c;hash*=1099511628211ull;}};
+ auto feed_file=[&](const fs::path& path){
+  std::error_code ec;feed(path.filename().string());
+  feed(std::to_string(fs::file_size(path,ec)));feed(std::to_string(fs::last_write_time(path,ec).time_since_epoch().count()));
+ };
+ feed_file(skin.dir/"skin.ini");
+ for(const auto& [number,path]:skin.textures){feed(std::to_string(number));feed_file(path);}
+ for(const auto& piece:skin.pieces)feed_file(piece.model);
+ char text[32];std::snprintf(text,sizeof text,"%016llx",static_cast<unsigned long long>(hash));return text;
 }
 }}

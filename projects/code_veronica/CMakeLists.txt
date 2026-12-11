@@ -427,19 +427,11 @@ if(WIN32)
             "${CMAKE_CURRENT_SOURCE_DIR}" "${PS3RECOMP_DIR}/include"
             "${PS3RECOMP_DIR}/libs/codec" "${PS3RECOMP_DIR}/libs/video")
         target_link_libraries(code_veronica_skin_pieces_tests PRIVATE cv_appearance_zlib)
-        # CJ bonus appearance: fan-made mesh and textures only (appearance-assets/build_cj_mod.py).
-        set(CV_CJ_MOD "${CMAKE_CURRENT_SOURCE_DIR}/assets/cj/cj_mod.bin")
-        # CJ voice (cv_cj_voice.cpp): burn, zombie grab, other enemy attack.
-        set(CV_CJ_VOZ "${CMAKE_CURRENT_SOURCE_DIR}/assets/cj/voz")
-        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/cv_cj_mod.rc" "CV_CJ_MOD RCDATA \"${CV_CJ_MOD}\"\nCJ_VOZ_FOGO WAVE \"${CV_CJ_VOZ}/fogo.wav\"\nCJ_VOZ_AGARRAO WAVE \"${CV_CJ_VOZ}/agarrao.wav\"\nCJ_VOZ_DANO WAVE \"${CV_CJ_VOZ}/dano.wav\"\n")
-        set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/cv_cj_mod.rc" PROPERTIES OBJECT_DEPENDS "${CV_CJ_MOD};${CV_CJ_VOZ}/fogo.wav;${CV_CJ_VOZ}/agarrao.wav;${CV_CJ_VOZ}/dano.wav")
-        target_sources(code_veronica_appearance_prepare_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/cv_cj_mod.rc")
-        target_sources(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/cv_cj_mod.rc")
 
         target_sources(${PROJECT_NAME} PRIVATE cv_appearance_assets.cpp cv_appearance_mesh.cpp
             cv_appearance_preview.cpp cv_appearance_menu_preview.cpp cv_appearance_runtime.cpp cv_appearance_prepare.cpp cv_appearance_skins.cpp
  cv_appearance_skin_data.cpp
-            cv_se_log.cpp cv_cj_voice.cpp)
+            cv_se_log.cpp)
         set_source_files_properties(cv_appearance_assets.cpp cv_appearance_prepare.cpp PROPERTIES INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/libs/codec")
     endif()
     target_sources(${PROJECT_NAME} PRIVATE ${CV_MENU_SOURCE} boot_skip.cpp cv_fast_door.cpp cv_test_tools.cpp cv_save_library.cpp cv_archives_ui.cpp cv_fps_experimental.cpp cv_play_time.cpp cv_native_libc.cpp cv_focus_pause.cpp cv_items.cpp cv_item_menu.cpp)

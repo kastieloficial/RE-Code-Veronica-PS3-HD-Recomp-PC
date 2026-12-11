@@ -78,9 +78,11 @@ B lens(const std::filesystem::path& system){
  p.insert(p.begin()+d,std::move(texture));B out=archive(p,u(original,8));require(out.size()==original.size(),"Wesker overlay must preserve original file length");return out;
 }
 struct Node{B raw;V local{},world{};int parent=-1,child=-1,sibling=-1;};
-std::vector<Node> rig(const B& mdl){
+// strict: every node has no rotation and scale 1. Skin pieces only need the hip's rest position, so Chris's body
+// (a node scaled 0.97) is read with strict=false: translations are still summed down the tree.
+std::vector<Node> rig(const B& mdl,bool strict=true){
  unsigned count=h(mdl,6),header=h(mdl,4);uint32_t root=u(mdl,12);require(header==16&&count>0&&count<64,"Unsupported appearance skeleton");std::vector<Node> nodes(count);std::vector<bool> seen(count);
- for(unsigned i=0;i<count;i++){auto& n=nodes[i];n.raw=slice(mdl,header+root+52*i,52);for(unsigned a=0;a<3;a++){n.local[a]=real(n.raw,8+a*4);require(u(n.raw,20+a*4)==0&&std::abs(real(n.raw,32+a*4)-1)<1e-5,"Unsupported appearance bone transform");}
+ for(unsigned i=0;i<count;i++){auto& n=nodes[i];n.raw=slice(mdl,header+root+52*i,52);for(unsigned a=0;a<3;a++){n.local[a]=real(n.raw,8+a*4);require(!strict||(u(n.raw,20+a*4)==0&&std::abs(real(n.raw,32+a*4)-1)<1e-5),"Unsupported appearance bone transform");}
   auto link=[&](size_t p){uint32_t ref=u(n.raw,p);if(ref==0xffffffff)return -1;require(ref>=root&&(ref-root)%52==0&&(ref-root)/52<count,"Invalid appearance bone link");return int((ref-root)/52);};n.child=link(44);n.sibling=link(48);
  }
  auto walk=[&](auto& self,int i,int parent)->void{require(i>=0&&size_t(i)<nodes.size()&&!seen[i],"Cyclic appearance skeleton");seen[i]=true;auto& n=nodes[i];n.parent=parent;for(unsigned a=0;a<3;a++)n.world[a]=n.local[a]+(parent>=0?nodes[parent].world[a]:0);if(n.child>=0)self(self,n.child,i);if(n.sibling>=0)self(self,n.sibling,parent);};walk(walk,0,-1);require(std::all_of(seen.begin(),seen.end(),[](bool v){return v;}),"Disconnected appearance skeleton");return nodes;
@@ -90,7 +92,8 @@ std::vector<unsigned> mapping(const std::string& id,size_t count){std::vector<un
  else if(id.rfind("en01",0)==0)m={0,1,14,15,16,18,19,20,2,3,4,5,7,8,9,11,12,13};
  else if(id=="en26a00")m={0,1,14,15,16,14,18,19,20,18,2,3,4,5,7,8,9,11,12,13};
  else if(id=="en12a00")for(unsigned i=0;i<22;i++)m.push_back(i);
- else if(id=="en95a00")m={0,1,2,3,4,5,5,5,5,5,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21};
+ else if(id.rfind("en9",0)==0&&count==27)m={   // the 27-joint people of the story (Alexia, Alfred...)
+  0,1,2,3,4,5,5,5,5,5,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21};
  require(m.size()==count,"Unsupported humanoid skeleton mapping");return m;
 }
 struct TexName{B name;uint32_t attr;};
@@ -128,8 +131,8 @@ B convert(const B& source,const B& skin,const B& baseline,const std::string& id)
 }
 struct Selection{const char* id;const char* room;};
 constexpr Selection selections[]={
- {"en01a00","rm_0070.arc"},{"en01a01","rm_0070.arc"},{"en01a02","rm_0030.arc"},{"en01a03","rm_1070.arc"},{"en01a04","rm_5610.arc"},{"en01a05","rm_3200.arc"},{"en01a06","rm_1120.arc"},{"en01a07","rm_1021.arc"},{"en01a08","rm_1100.arc"},{"en01a09","rm_0020.arc"},{"en01a10","rm_0021.arc"},{"en01a21","rm_9030.arc"},{"en01a31","rm_5520.arc"},{"en01a32","rm_0020.arc"},{"en01a33","rm_5530.arc"},{"en01a34","rm_9030.arc"},{"en01a35","rm_6020.arc"},{"en01a36","rm_6050.arc"},{"en01a37","rm_5610.arc"},{"en01a38","rm_5680.arc"},{"en01a39","rm_3140.arc"},{"en01a40","rm_3050.arc"},{"en01a41","rm_5630.arc"},{"en01a42","rm_5620.arc"},{"en26a00","rm_0110.arc"},{"en51a00","rm_3000.arc"},{"en12a00","rm_5820.arc"},{"en95a00","rm_2030.arc"}};
-static_assert(std::size(selections)+original_appearance_count==cj_choice&&cj_choice+1==skin_first&&skin_first+skin_slot_count==appearance_count);
+ {"en01a00","rm_0070.arc"},{"en01a01","rm_0070.arc"},{"en01a02","rm_0030.arc"},{"en01a03","rm_1070.arc"},{"en01a04","rm_5610.arc"},{"en01a05","rm_3200.arc"},{"en01a06","rm_1120.arc"},{"en01a07","rm_1021.arc"},{"en01a08","rm_1100.arc"},{"en01a09","rm_0020.arc"},{"en01a10","rm_0021.arc"},{"en01a21","rm_9030.arc"},{"en01a31","rm_5520.arc"},{"en01a32","rm_0020.arc"},{"en01a33","rm_5530.arc"},{"en01a34","rm_9030.arc"},{"en01a35","rm_6020.arc"},{"en01a36","rm_6050.arc"},{"en01a37","rm_5610.arc"},{"en01a38","rm_5680.arc"},{"en01a39","rm_3140.arc"},{"en01a40","rm_3050.arc"},{"en01a41","rm_5630.arc"},{"en01a42","rm_5620.arc"},{"en26a00","rm_0110.arc"},{"en51a00","rm_3000.arc"},{"en12a00","rm_5820.arc"},{"en95a00","rm_2030.arc"},{"en94a00","rm_1020.arc"},{"en96a01","rm_9180.arc"},{"en98a00","rm_0000.arc"}};
+static_assert(std::size(selections)+original_appearance_count==skin_first&&skin_first+skin_slot_count==appearance_count);
 B humanoid(const std::filesystem::path& system,unsigned choice){
  const auto& item=selections[choice-original_appearance_count];std::string id=item.id;auto claire=load(system/"pl00.arc"),chris=load(system/"pl01.arc"),room=load(system.parent_path()/"rdx_lnk"/item.room);
  auto base_player=player(claire);B baseline;for(const auto& part:parts(base_player[0]))if(part.size()>=8&&u(part,0)>>8==0x4d444c&&h(part,6)==22){baseline=part;break;}require(!baseline.empty(),"Player conversion template missing");
@@ -271,9 +274,9 @@ B filter_polygons(const B& mdl,size_t from,size_t to,const skin_data::GameGeomet
  std::fprintf(stderr,"[appearance] skin hides %zu original triangles\n",removed);
  return out;
 }
-void add_pieces(B& mdl,B& sk,const skin_data::GameGeometry& g){
- require(u(mdl,0)==0x4d444cbc&&h(mdl,6)==22&&u(mdl,8)==0,"Claire model differs");
- auto nodes=rig(mdl);const size_t root=16+u(mdl,12);
+void add_pieces(B& mdl,B& sk,const skin_data::GameGeometry& g,unsigned material){   // material: index of the new entry in the texture list
+ require(u(mdl,0)==0x4d444cbc&&h(mdl,6)==22&&u(mdl,8)==0,"Body model differs");
+ auto nodes=rig(mdl,false);const size_t root=16+u(mdl,12);
  const uint32_t geometry=u(mdl,root+52+4);require(geometry!=0xffffffff,"Claire geometry node differs");
  const size_t gp=16+geometry,vp=16+u(mdl,gp),pp=16+u(mdl,gp+4);
  require(mdl[vp]==0x33&&h(mdl,vp+4)==0,"Claire vertex format differs");
@@ -294,7 +297,7 @@ void add_pieces(B& mdl,B& sk,const skin_data::GameGeometry& g){
  size_t end=pp;bool ended=false;
  for(unsigned guard=0;guard<4096;guard++){bounds(mdl,end,4);const unsigned op=mdl[end];if(op==255){ended=true;break;}end+=op==8?4:4+size_t(h(mdl,end+2))*2;}
  require(ended,"Claire polygons unterminated");
- B polygons=filter_polygons(mdl,pp,end,g);append(polygons,B{8,0x34,0x40,5});   // material 5: the pieces' texture
+ B polygons=filter_polygons(mdl,pp,end,g);append(polygons,B{8,0x34,0x40,uint8_t(material)});   // the pieces' texture
  for(size_t first=0;first<g.triangles.size();first+=3000){
   const size_t n=std::min<size_t>(3000,g.triangles.size()-first);B body;
   for(size_t t=0;t<n;t++){
@@ -323,29 +326,40 @@ void add_pieces(B& mdl,B& sk,const skin_data::GameGeometry& g){
 }
 B skin_archive(const std::filesystem::path& system,unsigned choice,const skin_data::GameGeometry& g){
  require(is_skin_slot(choice)&&g.atlas_size==skin_data::kAtlasSize&&g.atlas_rgba.size()==size_t(g.atlas_size)*g.atlas_size*4,"Skin pieces invalid");
- auto claire=load(system/"pl00.arc");auto bp=player(claire);auto blocks=parts(bp[0]);
+ auto claire=load(system/(is_chris_skin_slot(choice)?"pl01.arc":"pl00.arc"));auto bp=player(claire);auto blocks=parts(bp[0]);   // the body the skin's pieces ride on: Claire's, or Chris's for his slots
  require(blocks.size()>=4&&u(blocks[0],0)==0x534b494e&&u(blocks[1],0)==0x4d444cbc&&h(blocks[1],6)==22&&u(blocks[2],0)>>8==0x4d444c&&u(blocks[3],0)>>8==0x4d444c,"Claire model layout differs");
- add_pieces(blocks[1],blocks[0],g);blocks[2]=texlist_with_skin(blocks[2]);blocks[3]=texlist_with_skin(blocks[3]);
+ // Claire's texture list has 5 entries and her DDS table a spare sixth (entry 5) that the atlas takes over.
+ // Chris uses all six of his, so the atlas becomes a seventh entry (index 6) added to the tables below.
+ const bool chris=is_chris_skin_slot(choice);const unsigned atlas=chris?6u:5u;
+ add_pieces(blocks[1],blocks[0],g,atlas);blocks[2]=texlist_with_skin(blocks[2]);blocks[3]=texlist_with_skin(blocks[3]);
  B data;for(unsigned i=0;i<4;i++){word(data,unsigned(blocks[i].size()));append(data,blocks[i]);}word(data,0xffffffff);
  require(data.size()<0x30000,"Claire with pieces exceeds player allocation");
  const auto& primary=find(claire,ALD);const std::string dir=primary.name.substr(0,primary.name.find_last_of('\\')+1);
  std::vector<Resource> records;B ald;for(const auto* b:{&data,&bp[1],&bp[2]}){word(ald,unsigned(b->size()));append(ald,*b);}records.push_back({dir+catalog[choice].archive,ALD,std::move(ald)});
  auto dds=find(claire,DDS);const std::string donor=dds.name;char tag[8];std::snprintf(tag,sizeof tag,"sk%02u",choice);const std::string prefix=dir+tag;
  require(prefix.size()==donor.size(),"Skin texture prefix length differs");
- B script{'S','C','R','A',0,8,0,7};
- for(unsigned i=0;i<6;i++){
+ B script{'S','C','R','A',0,8,0,uint8_t(atlas+2)};
+ for(unsigned i=0;i<=atlas;i++){
   char tail[16];std::snprintf(tail,sizeof tail,"\\tex%04u_BM",i);const std::string name=prefix+tail;
-  Resource tex=find(claire,TEX,donor+tail);tex.name=name;
-  if(i==5)tex.bytes=encode_dxt1(g.atlas_rgba,g.atlas_size);
+  char from[16];std::snprintf(from,sizeof from,"\\tex%04u_BM",std::min(i,5u));   // Chris's seventh texture is modelled on his sixth
+  Resource tex=find(claire,TEX,donor+from);tex.name=name;
+  if(i==atlas)tex.bytes=encode_dxt1(g.atlas_rgba,g.atlas_size);
   records.push_back(std::move(tex));
   word(script,TEX);word(script,~uint32_t(crc32(0,(const Bytef*)name.data(),uInt(name.size()))));
  }
  word(script,DDS);word(script,~uint32_t(crc32(0,(const Bytef*)prefix.data(),uInt(prefix.size()))));
+ if(chris){   // a seventh DDS entry: a copy of the sixth, renamed, carrying the atlas
+  const unsigned entries=le(dds.bytes,8);size_t p=12,last=0;for(unsigned j=0;j<entries;j++){if(j==entries-1)last=p;p+=20+le(dds.bytes,p+8);}
+  require(entries==6&&p<=dds.bytes.size(),"Chris material table differs");
+  B copy=slice(dds.bytes,last,p-last);const std::string from="\\tex0005_BM",to="\\tex0006_BM";
+  auto at=std::search(copy.begin(),copy.end(),from.begin(),from.end());require(at!=copy.end(),"Chris material table differs");std::copy(to.begin(),to.end(),at);
+  dds.bytes.insert(dds.bytes.begin()+p,copy.begin(),copy.end());putle(dds.bytes,8,entries+1);
+ }
  size_t replaced=0;for(size_t p=0;p+donor.size()<=dds.bytes.size();){if(std::equal(donor.begin(),donor.end(),dds.bytes.begin()+p)){std::copy(prefix.begin(),prefix.end(),dds.bytes.begin()+p);p+=donor.size();++replaced;}else ++p;}
- require(replaced==6,"Claire material table differs");
+ require(replaced==atlas+1,"Body material table differs");
  // Entry 5 (an unused flame texture in Claire's file) now carries the pieces. Texture ids are game-wide slots:
  // give it its own free one inside Claire's block (sharing entry 4's id made the boots and legs lose their texture).
- {const unsigned entries=le(dds.bytes,8);size_t p=12;for(unsigned j=0;j<entries;j++){const unsigned n=le(dds.bytes,p+8);if(j==5)putle(dds.bytes,p+4,0x6c);p+=20+n;}}
+ {const unsigned entries=le(dds.bytes,8);size_t p=12;for(unsigned j=0;j<entries;j++){const unsigned n=le(dds.bytes,p+8);if(j==atlas)putle(dds.bytes,p+4,chris?0x1a2u:0x6cu);p+=20+n;}}   // a free texture id inside the character's own block
  dds.name=prefix;records.push_back(std::move(dds));records.push_back({prefix+"_tex",SCRA,std::move(script)});
  return archive(records);
 }
@@ -372,7 +386,7 @@ bool prepare_appearance_asset(const std::filesystem::path& system,const std::fil
   skin_data::GameGeometry pieces;
   if(is_skin_slot(choice)){
    require(skin_data::load_slot(choice-skin_first,pieces),"No skin pieces selected");
-   const auto& f=pieces.fingerprint;blob=B(f.begin(),f.end());sources={system/"pl00.arc"};
+   const auto& f=pieces.fingerprint;blob=B(f.begin(),f.end());sources={system/(is_chris_skin_slot(choice)?"pl01.arc":"pl00.arc")};
   }else if(choice==cj_choice){blob=cj_blob();sources={system/"pl01.arc"};}
   else if(choice==4)sources={system/"pl03.arc",system.parent_path()/"rdx_lnk/rm_1002.arc"};
   else sources={system/"pl00.arc",system/"pl01.arc",system.parent_path()/"rdx_lnk"/selections[choice-original_appearance_count].room};

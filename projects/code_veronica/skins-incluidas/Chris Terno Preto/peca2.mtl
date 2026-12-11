@@ -1,0 +1,9 @@
+# Skin Studio
+newmtl escuta_fio
+Kd 1 1 1
+map_Kd peca2_0.png
+
+newmtl escuta_fone
+Kd 1 1 1
+map_Kd peca2_1.png
+

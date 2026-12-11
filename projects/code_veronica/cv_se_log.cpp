@@ -82,7 +82,6 @@ SE_FN(SE_DECLARE)
 #define SE_HOOK(a) void func_##a(ppu_context* ctx){if(enabled())log(#a,ctx);cv_original_##a(ctx);}
 SE_FN(SE_HOOK)
 
-bool cv_cj_voice(const ppu_context* ctx);
 #define SE_PASTE(a,b) a##b
 #define SE_NAME(a,b) SE_PASTE(a,b)
 #define SE_STR2(a) #a
@@ -90,5 +89,5 @@ bool cv_cj_voice(const ppu_context* ctx);
 void SE_NAME(cv_original_,SE_VOICE)(ppu_context*);
 void SE_NAME(func_,SE_VOICE)(ppu_context* ctx){
  if(enabled())log(SE_STR(SE_VOICE),ctx);
- if(!cv_cj_voice(ctx))SE_NAME(cv_original_,SE_VOICE)(ctx);
+ SE_NAME(cv_original_,SE_VOICE)(ctx);
 }

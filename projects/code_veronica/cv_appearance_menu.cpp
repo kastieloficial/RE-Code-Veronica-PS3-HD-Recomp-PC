@@ -60,7 +60,18 @@ bool pc_selected=false, pc_open=false, drawing_main=false;
 int pc_row=0;
 cv_appearance::AppearancePreview appearance_preview;
 // Claire's chosen skin (-1: none). A skin is Claire's original body with other textures.
-int skin_pick=-1;
+int skin_pick=-1;         // Claire's skin (index among her skins), -1 = none
+int chris_skin_pick=-1;   // Chris's skin (index among his skins), -1 = none
+int claire_chris_pick=-1; // a Chris skin Claire wears from her own row (same index), -1 = none
+int steve_chris_pick=-1;  // the same for Steve's row
+int chris_claire_pick=-1; // a Claire skin Chris wears from his row (index among her skins), -1 = none
+int steve_claire_pick=-1; // the same for Steve's row
+// Chris and Steve rows that wear a Claire skin follow her row (textures are shared by the whole game).
+void claire_followers(ppu_context* ctx,unsigned choice){
+ const unsigned target=skin_pick>=0?choice:0u;
+ if(chris_claire_pick>=0){chris_claire_pick=skin_pick;cv_appearance::request(ctx,1,target,appearance_preview.asset(target));}
+ if(steve_claire_pick>=0){steve_claire_pick=skin_pick;cv_appearance::request(ctx,2,target,appearance_preview.asset(target));}
+}
 bool appearance_assets_attempted=false;
 constexpr int kSettingCount=9, kResetColorsRow=kSettingCount;
 constexpr int kBackRow=kResetColorsRow+1, kPcRowCount=kBackRow+1;
@@ -230,6 +241,7 @@ std::string status_text(const char* status){
 void draw_preview(cv_menu_text::TextBatch& batch,unsigned choice){
     appearance_preview.select(choice);
     appearance_preview.append(batch.quads,390,135,230,225);
+    if(!appearance_preview.is_static()||!appearance_preview.error().empty())   // the still image does not turn: no "360°" caption
     batch.text(tr(appearance_preview.error().empty()?cv_enhanced_text::Preview:cv_enhanced_text::NoPreview),505,364,0xCFDCCEB1,.45f,true,230);
 }
 // The Appearance tab: one entry per playable character, applied as soon as it changes; the preview
@@ -251,11 +263,18 @@ void draw_appearance_tab(cv_menu_text::TextBatch& batch){
                 const float width=std::min(160.f,cv_menu_text::raster(tag).width*.42f);
                 batch.text(tag,370-width,y+3,0xFFE0BB6C,.42f,false,160);
             }
-            batch.text(std::string("< ")+(row==0&&skin_pick>=0?cv_appearance::skins::name(unsigned(skin_pick)):cv_appearance::catalog[cv_appearance::choice_of(unsigned(row))].name)+" >",32,y+21,color,.43f,false,335);
+            batch.text(std::string("< ")+(row==0&&skin_pick>=0?cv_appearance::skins::name(unsigned(skin_pick)):row==0&&claire_chris_pick>=0?cv_appearance::skins::name(unsigned(claire_chris_pick),1):row==2&&steve_chris_pick>=0?cv_appearance::skins::name(unsigned(steve_chris_pick),1):row==1&&chris_claire_pick>=0?cv_appearance::skins::name(unsigned(chris_claire_pick)):row==2&&steve_claire_pick>=0?cv_appearance::skins::name(unsigned(steve_claire_pick)):row==1&&chris_skin_pick>=0?cv_appearance::skins::name(unsigned(chris_skin_pick),1):cv_appearance::catalog[cv_appearance::choice_of(unsigned(row))].name)+" >",32,y+21,color,.43f,false,335);
         }else batch.text(tr(row==3?RestoreAll:Back),32,y,color,.62f,false,335);
     }
     unsigned shown=pc_row<3?cv_appearance::choice_of(unsigned(pc_row)):cv_appearance::choice_of(playing<3?playing:0);
-    if(cv_appearance::is_skin_slot(shown))shown=0;   // a skin with pieces is drawn by the skin preview
+    if(cv_appearance::is_skin_slot(shown))shown=cv_appearance::is_chris_skin_slot(shown)?2u:0u;   // a skin with pieces is drawn by the skin preview (Chris's on his own body)
+    {   // The skins' textures are shared by the whole game, but the preview only wears the one this row chose.
+     const unsigned who=pc_row<3?unsigned(pc_row):(playing<3?playing:0u);
+     const int own_claire=who==0?skin_pick:who==1?chris_claire_pick:steve_claire_pick;
+     const int own_chris=who==0?claire_chris_pick:who==1?chris_skin_pick:steve_chris_pick;
+     appearance_preview.set_skin(shown==0?own_claire:-1);
+     appearance_preview.set_chris_skin(shown==2?own_chris:-1);
+    }
     draw_preview(batch,shown);
     const std::string help=pc_row<3?(playing<4&&unsigned(pc_row)!=playing?tr(AppliesLater):status_text(cv_appearance::status())):pc_row==3?tr(AppearanceHelp):std::string();
     if(pc_row<3){
@@ -308,26 +327,102 @@ bool appearance_input(ppu_context* ctx,uint32_t input,uint32_t repeat){
  else if(pc_row<3&&((repeat&(kLeft|kRight))||(input&kConfirm))){
   unsigned choice=cv_appearance::choice_of(unsigned(pc_row));
   if(pc_row==0){
-   // Claire's list is the catalog followed by the skins (they only exist on her original body).
-   const unsigned skins=cv_appearance::skins::count(),total=cv_appearance::visible_appearance_count+skins;
-   // Order: Claire original, then the skins, then the alternate and everything after it.
-   if(cv_appearance::is_skin_slot(choice))choice=0;
-   unsigned at=skin_pick>=0?1+unsigned(skin_pick):choice==0?0:skins+choice;
+   // Claire's list: her original, her skins, Chris's skins (she plays with his body and motions), then the alternate and the rest.
+   const unsigned skins=cv_appearance::skins::count(),chris_skins=cv_appearance::skins::count(1),extra=skins+chris_skins,total=cv_appearance::visible_appearance_count+extra;
+   if(cv_appearance::is_skin_slot(choice))choice=cv_appearance::is_chris_skin_slot(choice)?2u:0u;
+   unsigned at=skin_pick>=0?1+unsigned(skin_pick):claire_chris_pick>=0?1+skins+unsigned(claire_chris_pick):choice==0?0:extra+choice;
    if(repeat&(kLeft|kRight))at=(at+((repeat&kRight)?1:total-1))%total;
    int pick=at>=1&&at<=skins?int(at-1):-1;
-   if(pick>=0||at==0)choice=0;else choice=at-skins;
-   const bool applied=cv_appearance::skins::select(pick);skin_pick=applied?pick:-1;appearance_preview.set_skin(skin_pick);
+   int chris_pick=at>skins&&at<=extra?int(at-skins-1):-1;
+   if(pick>=0||chris_pick>=0||at==0)choice=0;else choice=at-extra;
+   bool applied=true;
+   if(chris_pick>=0){
+    // Chris's skin on Claire: his body (catalog entry 2) plus the skin; textures are shared with Chris's own row.
+    skin_pick=-1;cv_appearance::skins::select(-1);
+    applied=cv_appearance::skins::select(chris_pick,1);chris_skin_pick=applied?chris_pick:-1;claire_chris_pick=chris_skin_pick;
+    appearance_preview.set_skin(-1);appearance_preview.set_chris_skin(chris_skin_pick);
+    choice=2;
+    if(applied){const unsigned slot=cv_appearance::skins::game_slot(chris_pick,1);if(slot){appearance_preview.invalidate(slot);choice=slot;}}
+    const bool ok=cv_appearance::request(ctx,0,choice,appearance_preview.asset(choice))&&applied;
+    if(!ok&&cv_appearance::is_skin_slot(choice)){choice=2;cv_appearance::request(ctx,0,2,appearance_preview.asset(2));}
+    if(applied){cv_appearance::request(ctx,1,choice,appearance_preview.asset(choice));   // his own row follows, so the textures and the pieces match
+     if(steve_chris_pick>=0){steve_chris_pick=chris_skin_pick;cv_appearance::request(ctx,2,choice,appearance_preview.asset(choice));}}
+    claire_followers(ctx,choice);
+    sound(ctx,ok?3:0);
+   }else{
+   claire_chris_pick=-1;
+   applied=cv_appearance::skins::select(pick);skin_pick=applied?pick:-1;appearance_preview.set_skin(skin_pick);
    // A skin with 3D pieces plays on its own slot (Claire's body plus the pieces); one with textures only stays on her original.
    if(applied&&pick>=0){const unsigned slot=cv_appearance::skins::game_slot(pick);if(slot){appearance_preview.invalidate(slot);choice=slot;}}
    const bool ok=cv_appearance::request(ctx,0,choice,appearance_preview.asset(choice))&&(pick<0||applied);
    if(!ok&&cv_appearance::is_skin_slot(choice)){choice=0;cv_appearance::request(ctx,0,0,appearance_preview.asset(0));}   // pieces could not be built: textures only
+   claire_followers(ctx,choice);
    sound(ctx,ok?3:0);
+   }
+  }else if(pc_row==1){
+   // Chris's list is the catalog with his skins right after his own appearance (they are textures over his original body).
+   constexpr unsigned chris=2;
+   const unsigned skins=cv_appearance::skins::count(1),claire_skins=cv_appearance::skins::count(0),visible=cv_appearance::visible_appearance_count,total=visible+skins+claire_skins;
+   if(cv_appearance::is_skin_slot(choice))choice=cv_appearance::is_chris_skin_slot(choice)?chris:0u;
+   unsigned at=chris_claire_pick>=0?visible+skins+unsigned(chris_claire_pick):chris_skin_pick>=0?chris+1+unsigned(chris_skin_pick):choice<=chris?choice:choice+skins;
+   if(repeat&(kLeft|kRight))at=(at+((repeat&kRight)?1:total-1))%total;
+   if(at>=visible+skins){
+    // A Claire skin on Chris: her body and motions, with her skin's pieces.
+    const int cp=int(at-visible-skins);choice=0;chris_claire_pick=-1;
+    cv_appearance::skins::select(-1,1);chris_skin_pick=-1;appearance_preview.set_chris_skin(-1);
+    const bool applied=cv_appearance::skins::select(cp,0);skin_pick=applied?cp:-1;chris_claire_pick=skin_pick;appearance_preview.set_skin(skin_pick);
+    if(applied){const unsigned slot=cv_appearance::skins::game_slot(cp,0);if(slot){appearance_preview.invalidate(slot);choice=slot;}}
+    const bool ok=cv_appearance::request(ctx,1,choice,appearance_preview.asset(choice))&&applied;
+    if(!ok&&cv_appearance::is_skin_slot(choice)){choice=0;cv_appearance::request(ctx,1,0,appearance_preview.asset(0));}
+    if(applied){cv_appearance::request(ctx,0,choice,appearance_preview.asset(choice));claire_followers(ctx,choice);}
+    sound(ctx,ok?3:0);
+   }else{
+   chris_claire_pick=-1;
+   int pick=-1;
+   if(at>chris&&at<=chris+skins){pick=int(at-chris-1);choice=chris;}else choice=at<=chris?at:at-skins;
+   const bool applied=cv_appearance::skins::select(pick,1);chris_skin_pick=applied?pick:-1;appearance_preview.set_chris_skin(chris_skin_pick);
+   // A skin with 3D pieces plays on its own slot (Chris's body plus the pieces); one with textures only stays on his original.
+   if(applied&&pick>=0){const unsigned slot=cv_appearance::skins::game_slot(pick,1);if(slot){appearance_preview.invalidate(slot);choice=slot;}}
+   const bool ok=cv_appearance::request(ctx,1,choice,appearance_preview.asset(choice))&&(pick<0||applied);
+   if(!ok&&cv_appearance::is_skin_slot(choice)){choice=chris;cv_appearance::request(ctx,1,chris,appearance_preview.asset(chris));}   // pieces could not be built: textures only
+   if(claire_chris_pick>=0){claire_chris_pick=chris_skin_pick;cv_appearance::request(ctx,0,choice,appearance_preview.asset(choice));}   // Claire and Steve wearing his skin follow it
+   if(steve_chris_pick>=0){steve_chris_pick=chris_skin_pick;cv_appearance::request(ctx,2,choice,appearance_preview.asset(choice));}
+   sound(ctx,ok?3:0);
+   }
+  }else if(pc_row==2){
+   // Steve's list: the catalog, then Chris's skins (he plays with Chris's body and motions).
+   const unsigned visible=cv_appearance::visible_appearance_count,chris_skins=cv_appearance::skins::count(1),claire_skins=cv_appearance::skins::count(0),total=visible+chris_skins+claire_skins;
+   if(cv_appearance::is_skin_slot(choice))choice=cv_appearance::is_chris_skin_slot(choice)?2u:0u;
+   unsigned at=steve_claire_pick>=0?visible+chris_skins+unsigned(steve_claire_pick):steve_chris_pick>=0?visible+unsigned(steve_chris_pick):choice;
+   if(repeat&(kLeft|kRight))at=(at+((repeat&kRight)?1:total-1))%total;
+   if(at>=visible+chris_skins){
+    // A Claire skin on Steve: her body and motions, with her skin's pieces.
+    const int cp=int(at-visible-chris_skins);choice=0;steve_chris_pick=-1;
+    const bool applied=cv_appearance::skins::select(cp,0);skin_pick=applied?cp:-1;steve_claire_pick=skin_pick;appearance_preview.set_skin(skin_pick);
+    if(applied){const unsigned slot=cv_appearance::skins::game_slot(cp,0);if(slot){appearance_preview.invalidate(slot);choice=slot;}}
+    const bool ok=cv_appearance::request(ctx,2,choice,appearance_preview.asset(choice))&&applied;
+    if(!ok&&cv_appearance::is_skin_slot(choice)){choice=0;cv_appearance::request(ctx,2,0,appearance_preview.asset(0));}
+    if(applied){cv_appearance::request(ctx,0,choice,appearance_preview.asset(choice));claire_followers(ctx,choice);}
+    sound(ctx,ok?3:0);
+   }else if(at>=visible){
+    const int pick=int(at-visible);choice=2;steve_claire_pick=-1;
+    const bool applied=cv_appearance::skins::select(pick,1);chris_skin_pick=applied?pick:-1;steve_chris_pick=chris_skin_pick;
+    appearance_preview.set_chris_skin(chris_skin_pick);
+    if(applied){const unsigned slot=cv_appearance::skins::game_slot(pick,1);if(slot){appearance_preview.invalidate(slot);choice=slot;}}
+    const bool ok=cv_appearance::request(ctx,2,choice,appearance_preview.asset(choice))&&applied;
+    if(!ok&&cv_appearance::is_skin_slot(choice)){choice=2;cv_appearance::request(ctx,2,2,appearance_preview.asset(2));}
+    if(applied)cv_appearance::request(ctx,1,choice,appearance_preview.asset(choice));
+    sound(ctx,ok?3:0);
+   }else{
+    steve_chris_pick=-1;steve_claire_pick=-1;choice=at;
+    const bool ok=cv_appearance::request(ctx,2,choice,appearance_preview.asset(choice));sound(ctx,ok?3:0);
+   }
   }else{
   if(repeat&(kLeft|kRight))choice=(choice+((repeat&kRight)?1:cv_appearance::visible_appearance_count-1))%cv_appearance::visible_appearance_count;
   const bool ok=cv_appearance::request(ctx,unsigned(pc_row),choice,appearance_preview.asset(choice));sound(ctx,ok?3:0);
   }
  }
- else if(pc_row==3&&(input&kConfirm)){cv_appearance::restore_all(ctx);cv_appearance::skins::select(-1);skin_pick=-1;appearance_preview.set_skin(-1);sound(ctx,3);}
+ else if(pc_row==3&&(input&kConfirm)){cv_appearance::restore_all(ctx);cv_appearance::skins::select(-1);cv_appearance::skins::select(-1,1);skin_pick=-1;chris_skin_pick=-1;claire_chris_pick=-1;steve_chris_pick=-1;chris_claire_pick=-1;steve_claire_pick=-1;appearance_preview.set_skin(-1);appearance_preview.set_chris_skin(-1);sound(ctx,3);}
  return true;
 }
 bool extra_input(ppu_context* ctx,uint32_t input,uint32_t repeat){
