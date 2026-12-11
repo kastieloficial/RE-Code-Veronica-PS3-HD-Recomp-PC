@@ -96,11 +96,11 @@ def main():
     if seed.is_dir():
         for p in sorted(seed.rglob('*')):
             if p.is_file() and p.suffix=='.list':sources['assets/shader-seed/'+p.relative_to(seed).as_posix()]=p
-    # Ready-made skins (fan-made pieces and textures) go beside the launcher, in the folder the launcher reads.
+    # Ready-made skins (fan-made pieces and textures) go in bin/mods/skins, the folder the launcher reads by default.
     ready=root/'skins-incluidas'
     if args.distribution and ready.is_dir():
         for p in sorted(ready.rglob('*')):
-            if p.is_file() and p.suffix.lower() in ('.ini','.png','.obj','.mtl'):sources['mods/skins/'+p.relative_to(ready).as_posix()]=p
+            if p.is_file() and p.suffix.lower() in ('.ini','.png','.obj','.mtl'):sources['bin/mods/skins/'+p.relative_to(ready).as_posix()]=p
     for n in sources:
         with sources[n].open('rb') as f:manifest['files'][n]=hashlib.file_digest(f,'sha256').hexdigest()
     try:

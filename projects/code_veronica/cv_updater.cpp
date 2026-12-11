@@ -499,11 +499,15 @@ static bool is_new_skin_file(const fs::path& rel, const fs::path& install_dir)
     if (!safe_path(rel)) return false;
     std::vector<std::wstring> parts;
     for (const auto& part : rel) parts.push_back(part.wstring());
-    if (parts.size() < 4 || lower(parts[0]) != L"mods" || lower(parts[1]) != L"skins") return false;
+    // Organized packages keep the port's data below bin/, so the skins sit in bin/mods/skins.
+    const size_t at = (!parts.empty() && lower(parts[0]) == L"bin") ? 1 : 0;
+    if (parts.size() < at + 4 || lower(parts[at]) != L"mods" || lower(parts[at + 1]) != L"skins") return false;
     const std::wstring ext = lower(rel.extension().wstring());
     if (ext != L".ini" && ext != L".png" && ext != L".obj" && ext != L".mtl") return false;
+    fs::path skin_folder = install_dir;
+    for (size_t i = 0; i <= at + 2; i++) skin_folder /= parts[i];
     std::error_code ec;
-    return !fs::exists(install_dir / parts[0] / parts[1] / parts[2], ec);
+    return !fs::exists(skin_folder, ec);
 }
 
 Error install(const fs::path& zip, const fs::path& install_dir, const std::wstring& exe_name)

@@ -131,6 +131,9 @@ int main()
     put(pkg / L"mods/skins/Minha/extra.png", "packaged extra");
     put(port / L"mods/skins/Minha/skin.ini", "my own skin");
     put(pkg / L"mods/outro.txt", "not a skin");
+    put(pkg / L"bin/mods/skins/NovaBin/skin.ini", "packaged skin in bin");
+    put(pkg / L"bin/mods/skins/MinhaBin/skin.ini", "packaged over mine");
+    put(port / L"bin/mods/skins/MinhaBin/skin.ini", "my own skin in bin");
     put(port / L"shader_cache/a.cso", "cache");
     put(pkg / L"CodeVeronicaPort.exe", "new exe");
     put(pkg / L"avcodec-61.dll", "new dll");
@@ -169,6 +172,8 @@ int main()
     assert(get(port / L"mods/skins/Nova/skin.ini") == "packaged skin");
     assert(get(port / L"mods/skins/Nova/peca1.obj") == "packaged piece");
     assert(get(port / L"mods/skins/Minha/skin.ini") == "my own skin");
+    assert(get(port / L"bin/mods/skins/NovaBin/skin.ini") == "packaged skin in bin");
+    assert(get(port / L"bin/mods/skins/MinhaBin/skin.ini") == "my own skin in bin");
     assert(!fs::exists(port / L"mods/skins/Minha/extra.png") && !fs::exists(port / L"mods/outro.txt"));
     assert(get(port / L"shader_cache/a.cso") == "cache");
     for(const auto& file:personal_files)assert(get(port/file)=="personal progress must survive");
