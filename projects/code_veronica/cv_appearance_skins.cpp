@@ -100,11 +100,13 @@ unsigned add_textures(unsigned character){
  if(current[character]<0||current[character]>=int(list.size())||hashes[character].empty())return 0;
  for(const auto& [number,path]:list[size_t(current[character])].textures){
   const auto found=hashes[character].find(number);
-  // [cena]: the texture the game's own model shows (cutscenes draw it, with no pieces). The skin's pieces-model
+  // [cena]: the texture the game's own model shows (or `original`: the game's own texture, untouched) (cutscenes draw it, with no pieces). The skin's pieces-model
   // still hides what the plain texture leaves transparent, so gameplay is unchanged.
   const auto& skin=list[size_t(current[character])];
   const auto scene=skin.scene_textures.find(number);
   const fs::path& use=scene!=skin.scene_textures.end()?scene->second:path;
+  // `original`: leave the game's own texture in place (nothing is shipped; the player's own game provides it).
+  if(scene!=skin.scene_textures.end()&&scene->second.filename()==fs::path("original"))continue;
   if(found==hashes[character].end()||!fs::is_regular_file(use,ec))continue;
   if(texpack_skin_add(found->second,use.c_str()))++added;
  }

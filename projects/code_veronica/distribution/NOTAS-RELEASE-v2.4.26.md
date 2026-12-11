@@ -3,8 +3,8 @@
 ## English
 
 **Skins**
-- Claire Terno Scarpin: in cutscenes the game draws Claire's own model, so the stiletto heels (3D pieces) are not there and the plain boot showed without a texture. The skin now carries a cutscene texture for that part (`[cena]` in `skin.ini`): Claire's original boot texture. Gameplay is unchanged: the heels still show and the original boot is still hidden.
-- Skins can now include a `[cena]` section with `Corpo/texNNNN=file.png` to set what the game's own model wears in cutscenes where the skin leaves a part transparent. It is optional.
+- Claire Terno Scarpin: in cutscenes the game draws Claire's own model, so the stiletto heels (3D pieces) are not there and the plain boot showed without a texture. The skin now tells the game to keep its own boot texture for that part (`[cena]` in `skin.ini`: `Corpo/tex0004=original`); nothing from the game is shipped. Gameplay is unchanged: the heels still show and the original boot is still hidden.
+- Skins can now include a `[cena]` section with `Corpo/texNNNN=file.png` (or `original`) to set what the game's own model wears in cutscenes where the skin leaves a part transparent. It is optional.
 - **Updating from an older version updates the ready-made skins.** The launcher replaces its five skin folders in `bin/mods/skins` with the new versions the first time it opens. Your other skins and texture mods are not touched. If you edited one of these five, keep a copy under another name first.
 
 Everything from v2.4.25 is included (shooting FPS fix, lighter skins).
@@ -14,8 +14,8 @@ Downloads: extract the complete **CodeVeronica-PC-v2.4.26.zip** and open **Code 
 ## Português
 
 **Skins**
-- Claire Terno Scarpin: nas cenas o jogo desenha o modelo próprio da Claire, então os saltos (peças 3D) não aparecem e a bota simples ficava sem textura. A skin agora traz uma textura de cena para essa parte (`[cena]` no `skin.ini`): a textura original da bota da Claire. A gameplay não muda: o salto continua aparecendo e a bota original continua escondida.
-- As skins agora podem ter uma seção `[cena]` com `Corpo/texNNNN=arquivo.png` para definir o que o modelo do jogo veste nas cenas onde a skin deixa uma parte transparente. É opcional.
+- Claire Terno Scarpin: nas cenas o jogo desenha o modelo próprio da Claire, então os saltos (peças 3D) não aparecem e a bota simples ficava sem textura. A skin agora manda o jogo manter a textura de bota dele para essa parte (`[cena]` no `skin.ini`: `Corpo/tex0004=original`); nada do jogo vai no pacote. A gameplay não muda: o salto continua aparecendo e a bota original continua escondida.
+- As skins agora podem ter uma seção `[cena]` com `Corpo/texNNNN=arquivo.png` (ou `original`) para definir o que o modelo do jogo veste nas cenas onde a skin deixa uma parte transparente. É opcional.
 - **Atualizar de uma versão antiga atualiza as skins prontas.** O launcher substitui as cinco pastas de skin em `bin/mods/skins` pelas versões novas na primeira vez que abre. Suas outras skins e mods de textura não são mexidos. Se você editou uma dessas cinco, guarde uma cópia com outro nome antes.
 
 Inclui tudo da v2.4.25 (correção de FPS ao atirar, skins mais leves).
