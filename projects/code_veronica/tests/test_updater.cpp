@@ -124,6 +124,13 @@ int main()
         L"trophies/local.json",L"bin/trophies/local.json",L"CodeVeronicaLibrary/a.cvsav",L"custom/place/a.cvsav"};
     for(const auto& file:personal_files){assert(is_protected(file));put(port/file,"personal progress must survive");put(pkg/file,"must never replace personal data");}
 
+    /* shipped skins: a missing folder is added, a folder the player already has is left alone */
+    put(pkg / L"mods/skins/Nova/skin.ini", "packaged skin");
+    put(pkg / L"mods/skins/Nova/peca1.obj", "packaged piece");
+    put(pkg / L"mods/skins/Minha/skin.ini", "packaged over mine");
+    put(pkg / L"mods/skins/Minha/extra.png", "packaged extra");
+    put(port / L"mods/skins/Minha/skin.ini", "my own skin");
+    put(pkg / L"mods/outro.txt", "not a skin");
     put(port / L"shader_cache/a.cso", "cache");
     put(pkg / L"CodeVeronicaPort.exe", "new exe");
     put(pkg / L"avcodec-61.dll", "new dll");
@@ -159,6 +166,10 @@ int main()
     assert(get(port / L"novo.dll") == "added");
     assert(get(port / L"cv_launcher.ini") == "settings");
     assert(get(port / L"gamedata/dev_hdd0/save.bin") == "my save");
+    assert(get(port / L"mods/skins/Nova/skin.ini") == "packaged skin");
+    assert(get(port / L"mods/skins/Nova/peca1.obj") == "packaged piece");
+    assert(get(port / L"mods/skins/Minha/skin.ini") == "my own skin");
+    assert(!fs::exists(port / L"mods/skins/Minha/extra.png") && !fs::exists(port / L"mods/outro.txt"));
     assert(get(port / L"shader_cache/a.cso") == "cache");
     for(const auto& file:personal_files)assert(get(port/file)=="personal progress must survive");
     assert(get(port / L"CodeVeronicaPort.exe.cvupd-old") == "old exe");

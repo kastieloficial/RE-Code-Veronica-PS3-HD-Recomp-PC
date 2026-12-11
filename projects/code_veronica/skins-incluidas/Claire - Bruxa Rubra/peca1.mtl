@@ -1,0 +1,9 @@
+# Skin Studio
+newmtl veludo
+Kd 1 1 1
+map_Kd peca1_0.png
+
+newmtl creme
+Kd 1 1 1
+map_Kd peca1_1.png
+

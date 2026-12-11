@@ -492,6 +492,20 @@ Error download(const Release& r, const fs::path& dest_dir, Progress* p, fs::path
     return OK;
 }
 
+// The skins that ship in the package (mods/skins/<name>/...) reach players who update: `mods` is
+// otherwise never touched, so a skin folder is added only when the player has no folder of that name.
+static bool is_new_skin_file(const fs::path& rel, const fs::path& install_dir)
+{
+    if (!safe_path(rel)) return false;
+    std::vector<std::wstring> parts;
+    for (const auto& part : rel) parts.push_back(part.wstring());
+    if (parts.size() < 4 || lower(parts[0]) != L"mods" || lower(parts[1]) != L"skins") return false;
+    const std::wstring ext = lower(rel.extension().wstring());
+    if (ext != L".ini" && ext != L".png" && ext != L".obj" && ext != L".mtl") return false;
+    std::error_code ec;
+    return !fs::exists(install_dir / parts[0] / parts[1] / parts[2], ec);
+}
+
 Error install(const fs::path& zip, const fs::path& install_dir, const std::wstring& exe_name)
 {
     std::error_code ec;
@@ -531,7 +545,7 @@ Error install(const fs::path& zip, const fs::path& install_dir, const std::wstri
         if(reparse_in_path(staging,it->path()))return ERR_BAD_PACKAGE;
         if (!it->is_regular_file(ec)) continue;
         const fs::path rel = fs::relative(it->path(), root, ec);
-        if (!ec && !is_protected(rel)) {
+        if (!ec && (!is_protected(rel) || is_new_skin_file(rel, install_dir))) {
             if(reparse_in_path(install_dir,install_dir/rel))return ERR_BAD_PACKAGE;
             files.push_back(rel);
         }

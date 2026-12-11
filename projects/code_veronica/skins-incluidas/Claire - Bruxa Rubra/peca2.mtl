@@ -1,0 +1,13 @@
+# Skin Studio
+newmtl felt
+Kd 1 1 1
+map_Kd peca2_0.png
+
+newmtl garnet
+Kd 1 1 1
+map_Kd peca2_1.png
+
+newmtl brass
+Kd 1 1 1
+map_Kd peca2_2.png
+
