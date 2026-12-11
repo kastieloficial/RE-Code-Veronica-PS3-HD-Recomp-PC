@@ -6,7 +6,7 @@
 
 A native Windows port of **Resident Evil Code: Veronica X HD** for the PS3 PSN
 releases (EU `NPEB00553`, US `NPUB30467`, JP `NPJB00135`, all 01.00), built with
-[ps3recomp](https://github.com/sp00nznet/ps3recomp). Current release: **v2.4.24**.
+[ps3recomp](https://github.com/sp00nznet/ps3recomp). Current release: **v2.4.25**.
 
 > **This repository contains no game data and no code from the game.**
 > You must own the game and supply your own decrypted copy. Everything lifted
@@ -143,7 +143,7 @@ version and save folder), [SRT-NATIVO.md](SRT-NATIVO.md) (native SRT overlay).
 ## Resumo em português
 
 Port nativo para PC do **Resident Evil Code: Veronica X HD** de PS3 (versões PSN
-EU, US e JP), feito com o ps3recomp. Versão atual: **v2.4.24**. **Não tem nenhum
+EU, US e JP), feito com o ps3recomp. Versão atual: **v2.4.25**. **Não tem nenhum
 arquivo do jogo aqui.** Você precisa ter o jogo e gerar o código recompilado na
 sua própria máquina.
 

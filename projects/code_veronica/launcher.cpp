@@ -1490,7 +1490,7 @@ void section(Graphics& gr, const std::wstring& t, float x, float y, float w, con
 
 
 /* Release shown under the sidebar, beside the credit. Bump it per release. */
-const wchar_t* const k_launcher_version = L"v2.4.24";
+const wchar_t* const k_launcher_version = L"v2.4.25";
 extern "C" const wchar_t* cv_launcher_version(void) { return k_launcher_version; }   /* cv_discord.cpp */
 
 /* ---------------------------------------------------------------- updates
@@ -3841,31 +3841,46 @@ void install_included_skins() {
     std::error_code ec;
     const fs::path src=texture_executable_directory().parent_path()/L"assets"/L"skins-incluidas";
     if(!fs::is_directory(src,ec))return;
-    const fs::path dst=skin_folder(),marker=dst/L".incluidas.txt";
+    const fs::path dst=skin_folder(),marker=dst/L".incluidas.txt",revision_file=dst/L".incluidas-rev.txt";
     fs::create_directories(dst,ec);if(ec)return;
+    /* Each time the package improves the ready-made skins (lighter models, fixed textures) kRevision goes up and
+     * the launcher replaces its own copies of them, so older installs get the new versions too. Only the folders
+     * that ship in assets/skins-incluidas are replaced; every other skin and texture mod is left alone. */
+    const int kRevision=2;
+    int saved_revision=0;
+    {std::ifstream in(revision_file,std::ios::binary);if(in)in>>saved_revision;}
+    const bool refresh=saved_revision<kRevision;
     std::set<std::string> done;
     {std::ifstream in(marker,std::ios::binary);std::string line;while(std::getline(in,line)){while(!line.empty()&&(line.back()=='\r'||line.back()=='\n'))line.pop_back();if(!line.empty())done.insert(line);}}
     std::vector<std::string> added;
+    bool all_ok=true;
     for(const auto& e:fs::directory_iterator(src,ec)){
         std::error_code e2;if(!e.is_directory(e2))continue;
         const std::string key=save_utf8(e.path().filename());
-        if(done.count(key))continue;
+        if(!refresh&&done.count(key))continue;
         const fs::path target=dst/e.path().filename();
-        if(!fs::exists(target,e2)){
+        if(refresh||!fs::exists(target,e2)){
+            /* Copy to a side folder first, then swap, so a failure never leaves a half-written skin. */
+            const fs::path side=dst/(e.path().filename().wstring()+L".novo");
+            fs::remove_all(side,e2);
             bool ok=true;
             for(auto it=fs::recursive_directory_iterator(e.path(),e2);!e2&&it!=fs::recursive_directory_iterator();it.increment(e2)){
                 std::error_code e3;if(!it->is_regular_file(e3))continue;
                 fs::path rel=fs::relative(it->path(),e.path(),e3);if(e3)continue;
                 if(rel.filename()==L"skin.cvskin")rel.replace_filename(L"skin.ini");
-                fs::create_directories((target/rel).parent_path(),e3);
-                fs::copy_file(it->path(),target/rel,fs::copy_options::skip_existing,e3);
+                fs::create_directories((side/rel).parent_path(),e3);
+                fs::copy_file(it->path(),side/rel,fs::copy_options::overwrite_existing,e3);
                 if(e3)ok=false;
             }
-            if(e2||!ok)continue;   /* try again next time */
+            if(e2||!ok){fs::remove_all(side,e2);all_ok=false;continue;}   /* try again next time */
+            if(fs::exists(target,e2)){fs::remove_all(target,e2);if(e2){fs::remove_all(side,e2);all_ok=false;continue;}}
+            fs::rename(side,target,e2);
+            if(e2){fs::remove_all(side,e2);all_ok=false;continue;}
         }
-        added.push_back(key);
+        if(!done.count(key))added.push_back(key);
     }
     if(!added.empty()){std::ofstream out(marker,std::ios::binary|std::ios::app);for(const auto& n:added)out<<n<<"\n";}
+    if(refresh&&all_ok){std::ofstream out(revision_file,std::ios::binary|std::ios::trunc);out<<kRevision<<"\n";}
 }
 fs::path tex_replacement_folder() {
     return cv_texture_paths::replacement_folder(tex_folder(),texture_game_code());

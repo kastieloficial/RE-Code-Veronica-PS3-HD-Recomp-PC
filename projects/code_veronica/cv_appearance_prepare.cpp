@@ -11,6 +11,7 @@
 #include <cstring>
 #include <fstream>
 #include <iomanip>
+#include <map>
 #include <mutex>
 #include <sstream>
 #include <stdexcept>
@@ -39,7 +40,7 @@ B read(const std::filesystem::path& p){std::ifstream f(p,std::ios::binary|std::i
 std::string key(const std::vector<std::filesystem::path>& sources,const B& extra={}){
  uint64_t hash=14695981039346656037ull;
  auto feed=[&](const void* data,size_t size){auto p=(const uint8_t*)data;for(size_t i=0;i<size;i++){hash^=p[i];hash*=1099511628211ull;}};
- const std::string recipe="native-appearance-v1";feed(recipe.data(),recipe.size());
+ const std::string recipe="native-appearance-v2";feed(recipe.data(),recipe.size());
  for(const auto& p:sources){auto s=std::filesystem::absolute(p).lexically_normal().u8string();feed(s.data(),s.size());B b=read(p);const auto n=b.size();feed(&n,sizeof n);feed(b.data(),b.size());}
  if(!extra.empty()){const auto n=extra.size();feed(&n,sizeof n);feed(extra.data(),extra.size());}
  std::ostringstream out;out<<std::hex<<std::setw(16)<<std::setfill('0')<<hash;return out.str();
@@ -298,19 +299,66 @@ void add_pieces(B& mdl,B& sk,const skin_data::GameGeometry& g,unsigned material)
  for(unsigned guard=0;guard<4096;guard++){bounds(mdl,end,4);const unsigned op=mdl[end];if(op==255){ended=true;break;}end+=op==8?4:4+size_t(h(mdl,end+2))*2;}
  require(ended,"Claire polygons unterminated");
  B polygons=filter_polygons(mdl,pp,end,g);append(polygons,B{8,0x34,0x40,uint8_t(material)});   // the pieces' texture
- for(size_t first=0;first<g.triangles.size();first+=3000){
-  const size_t n=std::min<size_t>(3000,g.triangles.size()-first);B body;
-  for(size_t t=0;t<n;t++){
-   body.push_back(0);body.push_back(3);   // three vertices
-   for(int c=0;c<3;c++){const unsigned index=count+g.triangles[first+t][size_t(c)];
+ // Triangles are chained into strips (one draw per strip): the game replays every strip for the muzzle-flash and
+ // shadow passes, so one strip per triangle made big pieces cost thousands of draws and dropped the frame rate when shooting.
+ std::vector<std::array<unsigned,3>> strips;
+ {
+  const size_t total=g.triangles.size();std::vector<char> used(total,0);
+  std::map<std::pair<unsigned,unsigned>,std::vector<size_t>> edges;   // directed edge a->b of triangle t (as written)
+  for(size_t t=0;t<total;t++){const auto& tri=g.triangles[t];for(int c=0;c<3;c++)edges[{tri[size_t(c)],tri[size_t((c+1)%3)]}].push_back(t);}
+  auto take=[&](unsigned a,unsigned b,unsigned& third)->bool{   // an unused triangle holding the directed edge a->b
+   auto it=edges.find({a,b});if(it==edges.end())return false;
+   for(size_t t:it->second){if(used[t])continue;const auto& tri=g.triangles[t];for(int c=0;c<3;c++)if(tri[size_t(c)]==a&&tri[size_t((c+1)%3)]==b){third=tri[size_t((c+2)%3)];used[t]=1;return true;}}
+   return false;
+  };
+  std::vector<std::vector<unsigned>> list;
+  std::vector<size_t> claimed;   // triangles taken by the strip being tried (released again when another start is better)
+  auto grow=[&](size_t t,int rotation,std::vector<unsigned>& strip){
+   const auto& tri=g.triangles[t];strip={tri[size_t(rotation)],tri[size_t((rotation+1)%3)],tri[size_t((rotation+2)%3)]};
+   used[t]=1;claimed.push_back(t);
+   for(;;){
+    const size_t k=strip.size()-2;const unsigned u=strip[strip.size()-2],w=strip[strip.size()-1];unsigned next=0;
+    const size_t before=claimed.size();
+    bool ok=false;{auto it=edges.find(k%2==0?std::make_pair(u,w):std::make_pair(w,u));
+     if(it!=edges.end())for(size_t c:it->second){if(used[c])continue;const auto& q=g.triangles[c];
+      for(int e=0;e<3;e++)if(q[size_t(e)]==(k%2==0?u:w)&&q[size_t((e+1)%3)]==(k%2==0?w:u)){next=q[size_t((e+2)%3)];used[c]=1;claimed.push_back(c);ok=true;break;}
+      if(ok)break;}}
+    (void)before;if(!ok||strip.size()>=240)break;strip.push_back(next);
+   }
+  };
+  for(size_t t=0;t<total;t++){
+   if(used[t])continue;
+   std::vector<unsigned> best;size_t best_triangles=0;
+   for(int rotation=0;rotation<3;rotation++){   // try the three ways to start from this triangle, keep the longest
+    claimed.clear();std::vector<unsigned> strip;grow(t,rotation,strip);
+    const size_t made=strip.size()-2;
+    for(size_t c:claimed)used[c]=0;
+    if(made>best_triangles){best_triangles=made;best=strip;}
+   }
+   claimed.clear();std::vector<unsigned> final_strip;
+   // Claim the winning start again (same rotation found by matching its first vertex).
+   {const auto& tri=g.triangles[t];int rotation=0;for(int r=0;r<3;r++)if(tri[size_t(r)]==best[0]){rotation=r;break;}grow(t,rotation,final_strip);}
+   list.push_back(std::move(final_strip));
+  }
+  std::vector<unsigned> flat;(void)flat;
+  B body;unsigned n=0;
+  auto flush=[&](){
+   if(!n)return;if((body.size()+2)%4)body.insert(body.end(),{0,0});
+   const unsigned words=unsigned((body.size()+2)/2);require(words<65536&&n<0x4000,"Piece strip chunk too large");
+   B chunk{66,2,uint8_t(words>>8),uint8_t(words),uint8_t(n>>8),uint8_t(n)};append(chunk,body);append(polygons,chunk);body.clear();n=0;
+  };
+  for(const auto& strip:list){
+   if(n>=3000||body.size()>100000)flush();
+   body.push_back(uint8_t(strip.size()>>8));body.push_back(uint8_t(strip.size()));
+   for(unsigned vertex:strip){const unsigned index=count+vertex;
     body.push_back(uint8_t(index>>8));body.push_back(uint8_t(index));
-    const auto& w=g.vertices[g.triangles[first+t][size_t(c)]];
+    const auto& w=g.vertices[vertex];
     const int iu=int(std::lround(std::clamp(w.u,0.f,.999f)*1024)),iv=int(std::lround(std::clamp(w.v,0.f,.999f)*1024));
     body.push_back(uint8_t(iu>>8));body.push_back(uint8_t(iu));body.push_back(uint8_t(iv>>8));body.push_back(uint8_t(iv));}
+   ++n;
   }
-  if((body.size()+2)%4)body.insert(body.end(),{0,0});
-  const unsigned words=unsigned((body.size()+2)/2);require(words<65536&&n<0x4000,"Piece strip chunk too large");
-  B chunk{66,2,uint8_t(words>>8),uint8_t(words),uint8_t(n>>8),uint8_t(n)};append(chunk,body);append(polygons,chunk);
+  flush();
+  std::fprintf(stderr,"[appearance] pieces: %zu triangles in %zu strips\n",total,list.size());
  }
  append(polygons,B{255,0,0,0});
  auto names=texlist(mdl);names.push_back({B{'s','k','i','n'},0});
