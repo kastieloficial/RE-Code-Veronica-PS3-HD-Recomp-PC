@@ -1490,7 +1490,7 @@ void section(Graphics& gr, const std::wstring& t, float x, float y, float w, con
 
 
 /* Release shown under the sidebar, beside the credit. Bump it per release. */
-const wchar_t* const k_launcher_version = L"v2.4.27";
+const wchar_t* const k_launcher_version = L"v2.4.28";
 extern "C" const wchar_t* cv_launcher_version(void) { return k_launcher_version; }   /* cv_discord.cpp */
 
 /* ---------------------------------------------------------------- updates
@@ -5921,7 +5921,12 @@ DWORD WINAPI launcher_thread(void*)
     delete g.castle;g.castle=nullptr;for(int i=0;i<3;i++){delete g.cover[i];delete g.cover_bg[i];g.cover[i]=g.cover_bg[i]=nullptr;}
     release_surfaces(); g_uf = UiFonts{}; g_adv_cache.clear();   /* GDI+ objects go before GDI+ does */
     cv_item_menu::release();cv_archives_release();cv_title_return_release();   /* the menus' images and embedded fonts go before GDI+ does */
-    GdiplusShutdown(gtok);
+    /* GDI+ is left running (no GdiplusShutdown): several function-static
+     * caches (font families, keycaps, ...) still hold GDI+ objects and are
+     * destroyed at process exit; shutting GDI+ down here made those destructors
+     * read freed memory (0xC0000005 on close, issues #68/#69). The game's own
+     * modules never shut it down either; Windows cleans up when the process ends. */
+    (void)gtok;
     return 0;
 }
 
