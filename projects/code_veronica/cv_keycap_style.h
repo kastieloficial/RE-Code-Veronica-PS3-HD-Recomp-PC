@@ -62,7 +62,11 @@ inline void paint(Gdiplus::Graphics& g, const std::wstring& label,
 inline void draw(Gdiplus::Graphics& g, const std::wstring& label, float x,float y,float w,float h) {
     using namespace Gdiplus;
     using Key = std::tuple<std::wstring,int,int>;
-    static std::map<Key,std::unique_ptr<Bitmap>> cache;
+    /* Kept on the heap and never destroyed: at process exit GDI+ may already be
+     * shut down (the launcher's GdiplusShutdown, or gdiplus.dll unloading), and
+     * deleting the Bitmaps then read freed memory (issues #68/#69: 0xC0000005 on
+     * close). Windows frees the memory when the process ends. */
+    static auto& cache=*new std::map<Key,std::unique_ptr<Bitmap>>;
     const int W=std::max(1,(int)std::ceil(w*4)), H=std::max(1,(int)std::ceil(h*4));
     Key key(label,W,H); auto it=cache.find(key);
     if (it==cache.end()) {
