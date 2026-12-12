@@ -415,14 +415,16 @@ int64_t sys_time_get_current_time(ppu_context* ctx)
     uint64_t sec, nsec;
 
 #ifdef _WIN32
-    ensure_qpc_init();
-    LARGE_INTEGER now;
-    QueryPerformanceCounter(&now);
-
-    /* Convert QPC to seconds + nanoseconds */
-    sec  = (uint64_t)(now.QuadPart / s_qpc_freq.QuadPart);
-    uint64_t remainder = (uint64_t)(now.QuadPart % s_qpc_freq.QuadPart);
-    nsec = (remainder * 1000000000ULL) / (uint64_t)s_qpc_freq.QuadPart;
+    /* Wall-clock time since 1970-01-01 UTC, as on a PS3 (and the #else
+     * branch). QueryPerformanceCounter was used here before: that is the
+     * time since the PC booted, so games that show the date/time (the
+     * in-game computers in Code Veronica) read "uptime" as a 1970 date. */
+    FILETIME ft;
+    GetSystemTimePreciseAsFileTime(&ft);
+    uint64_t t100 = ((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+    t100 -= 116444736000000000ULL;          /* 1601-01-01 -> 1970-01-01 */
+    sec  = t100 / 10000000ULL;
+    nsec = (t100 % 10000000ULL) * 100ULL;
 #else
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
@@ -437,6 +439,43 @@ int64_t sys_time_get_current_time(ppu_context* ctx)
         write_be64(nsec_addr, nsec);
     }
 
+    return CELL_OK;
+}
+
+/* ---------------------------------------------------------------------------
+ * sys_time_get_timezone (syscall 144)
+ *
+ * r3 = pointer to receive the time zone, minutes east of UTC (s32*)
+ * r4 = pointer to receive the summer-time offset, minutes (s32*)
+ *
+ * Games add both to the UTC time of sys_time_get_current_time to show the
+ * local clock. Unregistered before, so the in-game clocks stayed in UTC.
+ * -----------------------------------------------------------------------*/
+int64_t sys_time_get_timezone(ppu_context* ctx)
+{
+    uint32_t tz_addr     = LV2_ARG_PTR(ctx, 0);
+    uint32_t summer_addr = LV2_ARG_PTR(ctx, 1);
+    int32_t zone = 0, summer = 0;
+
+#ifdef _WIN32
+    TIME_ZONE_INFORMATION tzi;
+    DWORD id = GetTimeZoneInformation(&tzi);
+    if (id != TIME_ZONE_ID_INVALID) {
+        /* Windows: UTC = local + Bias (+ StandardBias or DaylightBias) */
+        zone = -(int32_t)(tzi.Bias + tzi.StandardBias);
+        if (id == TIME_ZONE_ID_DAYLIGHT)
+            summer = (int32_t)(tzi.StandardBias - tzi.DaylightBias);
+    }
+#else
+    time_t now = time(NULL);
+    struct tm lt;
+    localtime_r(&now, &lt);
+    zone = (int32_t)(lt.tm_gmtoff / 60);
+    if (lt.tm_isdst > 0) { summer = 60; zone -= 60; }
+#endif
+
+    if (tz_addr != 0)     write_be32(tz_addr, (uint32_t)zone);
+    if (summer_addr != 0) write_be32(summer_addr, (uint32_t)summer);
     return CELL_OK;
 }
 
@@ -804,4 +843,5 @@ void sys_timer_init(lv2_syscall_table* tbl)
     lv2_syscall_register(tbl, SYS_TIMER_USLEEP,            sys_timer_usleep);
     lv2_syscall_register(tbl, SYS_TIMER_SLEEP,             sys_timer_sleep);
     lv2_syscall_register(tbl, SYS_TIME_GET_CURRENT_TIME,   sys_time_get_current_time);
+    lv2_syscall_register(tbl, SYS_TIME_GET_TIMEZONE,       sys_time_get_timezone);
 }
