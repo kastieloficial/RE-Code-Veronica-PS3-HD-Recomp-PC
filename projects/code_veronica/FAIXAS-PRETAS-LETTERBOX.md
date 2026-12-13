@@ -39,6 +39,12 @@ PLAY" e da contagem regressiva: **todo desenho 2D que o jogo faz no laço do
 quadro some no quadro refeito e precisa ser chamado de novo lá.** Se outro
 elemento 2D piscar em 60 FPS, a causa provável é essa.
 
+## Cenas sem faixa no jogo original
+
+Algumas cenas curtas não têm faixas pretas no próprio jogo, em 30 e em 60 FPS.
+Exemplo: a cena curta no fim do jogo, do aviso "5 minutos para a explosão"
+(conferido em 13/12/2026). Nesses casos não há nada a corrigir.
+
 ## Como foi achado (para repetir com outro elemento)
 
 1. `CV_LETTERBOX_TRACE=1` (atalho executar-diagnostico-faixas.cmd) registra,
