@@ -6363,6 +6363,9 @@ static int fp_build_pso(FpJob* j)
         char* rp = strstr(hlsl, "return r[0];");
         if (rp) memcpy(rp, "return float4(1,0,1,1)", 23);
     }
+    if(uhash==0x0FC6822Au)
+        hlsl_replace_all(hlsl,hlsl_cap,"((input.tc3).xyzw).xy",
+            "(rsx_texaddr[7].w == -2417.0 ? input.tc3.xy * rsx_texaddr[7].x + rsx_texaddr[7].yz : input.tc3.xy)");
     if (s_lighter_probe && lighter_shadow_code(uhash)) {
         /* These programs export the light's visibility/attenuation in r0.
          * Override only in the explicit probe. Runtime uniform avoids PSO
@@ -7917,7 +7920,7 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
     t->thash_ok = 0;
     t->thash_can = !cube && texrep_eligible(basef) && !(restale && s_tex_frame - t->upload_frame < 60);
     t->thash_bytes = dxt ? blkrow * blkrows : w * h * bpp;
-    if (t->thash_can && (texpack_replace_on() || texpack_dump_on())) {
+    if ((t->thash_can && (texpack_replace_on() || texpack_dump_on())) || (!cube && basef==0x88 && w==256 && h==256)) {
         t->thash = texpack_hash(vm_base + off, t->thash_bytes, w, h, basef);
         t->thash_ok = 1;
     }
@@ -11894,6 +11897,39 @@ static float* prep_tsg_cells(const D3D12DrawRecord* dr){
     return s_d3d.vp_fpcb_mapped?(float*)((char*)s_d3d.vp_fpcb_mapped+((u64)s_rb.parity*MAX_DRAWS+dr->cb_slot)*VP_FPCB_STRIDE):NULL;
 }
 /* The draw's program is frozen (its used-unit mask comes from the arena) or absent (mask 0xFFFF). */
+/* Chris jet: the sprite stream occasionally uses a different atlas layout.
+ * Match original BC3 content and all six UV corners, never a VRAM address.
+ * Fragment program 0FC6822A only reads t0, leaving b1 slot 7 free. */
+static void jet_sky_uv(const D3D12DrawRecord* d,int slot)
+{
+    if(d->vertex_count!=6 || !d->is_vp || !d->blend || slot<0 ||
+       d->tex[0].w!=256 || d->tex[0].h!=256 || (d->tex[0].fmt&0x9f)!=0x88 ||
+       fp_snap_code(d)!=0x0FC6822Au) return;
+    const VPTexSlot* t=&s_d3d.vp_tex[slot];
+    if(!t->thash_ok) return;
+    int moon=t->thash==0x26A77F3BFF0F7B91ULL;
+    if(!moon && t->thash!=0xB3BABE2B4DC14415ULL) return;
+    float* hdr=prep_tsg_cells(d);
+    if(!hdr || (!s_vf_mapped&&!s_d3d.vp_vb_mapped)) return;
+    static const int corner[6]={0,1,2,1,3,2};
+    for(u32 i=0;i<6;i++){
+        float a[16][4];
+        if(s_vf_mapped) vf_capture_vertex(s_rb.parity,d->vb_byte_offset/256+i,a);
+        else memcpy(a,(const u8*)s_d3d.vp_vb_mapped+(u64)s_rb.parity*MAX_VERTICES*256u+d->vb_byte_offset+i*256u,sizeof a);
+        int x=corner[i]&1,y=corner[i]>>1;
+        if(a[15][0]!=(moon?2560+512*x:2560*x) || a[15][1]!=(moon?512*y:1920*y)) return;
+    }
+    hdr[28]=moon?8.0f:1.0f;
+    hdr[29]=moon?-5.0f:0.0f;
+    hdr[30]=moon?0.0f:0.5f;
+    hdr[31]=-2417.0f;
+#ifndef CV_DISTRIBUTION
+    static unsigned seen=0;
+    unsigned bit=moon?1u:2u;
+    if(!(seen&bit)){seen|=bit;fprintf(stderr,"[JET-SKY] corrected %s UVs\n",moon?"moon":"clouds");}
+#endif
+}
+
 static int prep_tex_eligible(const D3D12DrawRecord* dr){return dr->fp_addr==0||(dr->fp_snap&&s_rb.fp_arena);}
 static int prep_tex_memo_match(const PrepTexMemo* m,const D3D12DrawRecord* dr){
     return m->valid&&m->fp_snap==dr->fp_snap&&m->fp_bytes==dr->fp_bytes&&m->fp_addr==dr->fp_addr&&m->rt_off==dr->rt_off&&
@@ -12159,6 +12195,7 @@ static void prepass_range(u32 from, u32 to)
             }
         }
         PRX_T(2);
+        jet_sky_uv(dr,tm_hit>=0?tm_ring[tm_hit].tsl[0]:_tsl[0]);
         dm_note_prepass((u32)_d, _tsgm, _gvp, _fb_risk);
         srv_commit((u32)_d, _rq, _fb_risk);
         PRX_T(3);

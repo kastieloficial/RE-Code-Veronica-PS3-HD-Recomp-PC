@@ -343,6 +343,10 @@ def load_corrections(path):
             cols = line.split("\t")
             if len(cols) != 4: raise ValueError("%s:%d: expected 4 tab-separated columns" % (path, n))
             fixes.append(dict(line=n, key=cols[0], index=int(cols[1]), old=cols[2], new=cols[3], used=set()))
+    # A later line for the same message was written from the text as it stood
+    # then (editor_legendas.py copies the whole message), so it replaces this one.
+    for k, fx in enumerate(fixes):
+        fx['superseded'] = any(o['key'] == fx['key'] and o['index'] == fx['index'] for o in fixes[k + 1:])
     return fixes
 
 
@@ -355,6 +359,8 @@ def fix_messages(key, messages, fixes, title):
         if fx['new'] in text and (text.count(fx['old']) == text.count(fx['new']) if fx['old'] in fx['new']
                                   else fx['old'] not in text):
             fx['used'].add(title); continue          # already applied: the tool is idempotent
+        if fx.get('superseded') and fx['old'] not in text:
+            fx['used'].add(title); continue          # rewritten by a later line for this message
         if text.count(fx['old']) != 1:
             raise ValueError("line %d: %r occurs %d times in %s #%d (%s): %s"
                              % (fx['line'], fx['old'], text.count(fx['old']), key, fx['index'], title, text))

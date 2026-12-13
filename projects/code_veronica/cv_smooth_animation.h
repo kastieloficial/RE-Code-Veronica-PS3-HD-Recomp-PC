@@ -782,6 +782,18 @@ void render_scene_between_ticks(ppu_context* ctx, unsigned count, double phase) 
     }
     CV_SCENE_FN_00158620(ctx);drain_scene(ctx);
     CV_SCENE_FN_00146BE0(ctx);drain_scene(ctx);
+    // Cutscene black bars. Each logic tick the game eases their opacity
+    // (system+0x2A644) and, after the scene, draws them while it is above
+    // zero; 000155D0 above cleared them with the rest of the 2D layer, so the
+    // rebuilt image draws them the same way. Without this they showed only
+    // on the images that were not rebuilt: a flicker at 60 FPS.
+    {
+        float bars;const uint32_t bits=vm_read32(system+0x2A644);std::memcpy(&bars,&bits,4);
+        if(bars>0.0f) {
+            ctx->gpr[31]=CV_SCENE_LETTERBOX_BASE;
+            CV_SCENE_FN_LETTERBOX(ctx);drain_scene(ctx);
+        }
+    }
     if(current_pose.scope) {
         CV_SCENE_FN_SCOPE(ctx);drain_scene(ctx);
     }

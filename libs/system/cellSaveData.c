@@ -127,6 +127,304 @@ static void build_save_path(char* buf, size_t buf_size, const char* dirName)
 #endif
 }
 
+#ifdef _WIN32
+/* ---------------------------------------------------------------------------
+ * Safe save writes (Windows)
+ *
+ * A save file used to be opened with "wb" in place: the old contents were gone
+ * the moment the file was opened, so a write that failed half way (antivirus or
+ * a sync client holding the file, a full disk) left the player with no save at
+ * all -- and the next visit to a typewriter found "no saved data". Now every
+ * write goes to a temporary copy kept outside the save directory (a name that
+ * starts with '.', so it is never listed as a save), is flushed to disk, and
+ * only then replaces the real file. A failure leaves the previous save intact.
+ * Each step is retried a few times, since a scanner or sync client usually
+ * holds a just-written file for well under a second, and the reason of a final
+ * failure is logged.
+ * -----------------------------------------------------------------------*/
+static const char* save_error_text(DWORD e)
+{
+    switch (e) {
+    case ERROR_ACCESS_DENIED:        return "access denied (antivirus, Windows ransomware protection, or a read-only folder)";
+    case ERROR_SHARING_VIOLATION:    return "file in use by another program (antivirus or a sync client such as OneDrive)";
+    case ERROR_LOCK_VIOLATION:       return "file locked by another program";
+    case ERROR_DISK_FULL:
+    case ERROR_HANDLE_DISK_FULL:     return "disk full";
+    case ERROR_PATH_NOT_FOUND:       return "folder not found";
+    case ERROR_FILE_NOT_FOUND:       return "file not found";
+    case ERROR_WRITE_PROTECT:        return "disk is write protected";
+#ifdef ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING
+    case ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING:
+    case ERROR_CLOUD_FILE_NOT_IN_SYNC: return "cloud sync folder not available (OneDrive)";
+#endif
+    default:                         return "see Windows error code";
+    }
+}
+
+static void save_log_failure(const char* what, const char* path, DWORD e)
+{
+    printf("[cellSaveData] SAVE ERROR: %s '%s' failed: Windows error %lu -- %s\n",
+           what, path, (unsigned long)e, save_error_text(e));
+    fflush(stdout);
+}
+
+#define SAVE_RETRIES 6
+static void save_retry_wait(int attempt) { Sleep(attempt < 2 ? 100 : 250); }
+
+/* The private temp folder for safe writes: <root>/.cvtmp (never listed). */
+static void save_tmp_path(const char* name, char* out, size_t n)
+{
+    char dir[1024];
+    snprintf(dir, sizeof(dir), "%s/.cvtmp", s_save_root);
+    for (char* p = dir; *p; p++) if (*p == '/') *p = '\\';
+    ensure_dirs(dir);
+    snprintf(out, n, "%s\\%lu_%s.tmp", dir, (unsigned long)GetCurrentProcessId(), name);
+}
+
+/* Write `size` bytes at `offset` into `file_path` without ever leaving it
+ * half written. `truncate` (FILEOP_WRITE at offset 0) replaces the whole file;
+ * otherwise the existing bytes are kept around the written range. Returns the
+ * bytes written, or a negative CELL_SAVEDATA error. */
+static s32 save_write_safe(const char* file_path, const char* name, const void* buf,
+                           u32 offset, u32 size, int truncate)
+{
+    wchar_t wdst[1024], wtmp[1024];
+    char tmp[1024];
+    save_tmp_path(name, tmp, sizeof(tmp));
+    if (!save_wpath(file_path, wdst) || !save_wpath(tmp, wtmp))
+        return CELL_SAVEDATA_ERROR_PARAM;
+
+    for (int attempt = 0; attempt < SAVE_RETRIES; attempt++) {
+        if (attempt) save_retry_wait(attempt);
+        DeleteFileW(wtmp);
+        /* Start from the current contents when only part of the file changes. */
+        if (!truncate && GetFileAttributesW(wdst) != INVALID_FILE_ATTRIBUTES &&
+            !CopyFileW(wdst, wtmp, FALSE)) {
+            DWORD e = GetLastError();
+            if (attempt == SAVE_RETRIES - 1) { save_log_failure("copy for write", file_path, e); break; }
+            continue;
+        }
+        HANDLE h = CreateFileW(wtmp, GENERIC_WRITE, 0, NULL, OPEN_ALWAYS,
+                               FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h == INVALID_HANDLE_VALUE) {
+            DWORD e = GetLastError();
+            if (attempt == SAVE_RETRIES - 1) { save_log_failure("create temp", tmp, e); break; }
+            continue;
+        }
+        LARGE_INTEGER pos; pos.QuadPart = (LONGLONG)offset;
+        DWORD wrote = 0;
+        BOOL ok = SetFilePointerEx(h, pos, NULL, FILE_BEGIN) &&
+                  WriteFile(h, buf, size, &wrote, NULL) && wrote == size &&
+                  FlushFileBuffers(h);
+        DWORD e = ok ? 0 : GetLastError();
+        CloseHandle(h);
+        if (!ok) {
+            DeleteFileW(wtmp);
+            if (attempt == SAVE_RETRIES - 1) { save_log_failure("write temp", tmp, e); break; }
+            continue;
+        }
+        /* Swap it in. The old file stays until this succeeds. */
+        int moved = 0;
+        for (int m = 0; m < SAVE_RETRIES && !moved; m++) {
+            if (m) save_retry_wait(m);
+            moved = MoveFileExW(wtmp, wdst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH |
+                                            MOVEFILE_COPY_ALLOWED) != 0;
+            if (!moved) e = GetLastError();
+        }
+        if (!moved) {
+            save_log_failure("replace", file_path, e);
+            DeleteFileW(wtmp);
+            break;
+        }
+        if (attempt) printf("[cellSaveData] write of '%s' succeeded after %d retries\n", file_path, attempt);
+        return (s32)size;
+    }
+    return CELL_SAVEDATA_ERROR_ACCESS_ERROR;
+}
+
+/* Read up to `size` bytes at `offset`, retrying while another program holds
+ * the file (the same scanners and sync clients as above). The file is opened
+ * sharing read, write and delete, so the read itself never blocks anyone.
+ * Returns the bytes read, or a negative CELL_SAVEDATA error. */
+static s32 save_read_retry(const char* file_path, void* buf, u32 offset, u32 size)
+{
+    wchar_t w[1024];
+    if (!save_wpath(file_path, w)) return CELL_SAVEDATA_ERROR_PARAM;
+    DWORD e = 0;
+    for (int attempt = 0; attempt < SAVE_RETRIES; attempt++) {
+        if (attempt) save_retry_wait(attempt);
+        HANDLE h = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h == INVALID_HANDLE_VALUE) {
+            e = GetLastError();
+            /* Missing is an answer, not a hiccup: report it at once. */
+            if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) break;
+            continue;
+        }
+        LARGE_INTEGER pos; pos.QuadPart = (LONGLONG)offset;
+        DWORD got = 0;
+        BOOL ok = SetFilePointerEx(h, pos, NULL, FILE_BEGIN) && ReadFile(h, buf, size, &got, NULL);
+        if (!ok) e = GetLastError();
+        CloseHandle(h);
+        if (ok) {
+            if (attempt) printf("[cellSaveData] read of '%s' succeeded after %d retries\n", file_path, attempt);
+            return (s32)got;
+        }
+    }
+    save_log_failure("read", file_path, e);
+    return CELL_SAVEDATA_ERROR_ACCESS_ERROR;
+}
+
+/* ---------------------------------------------------------------------------
+ * Automatic backups
+ *
+ * After every completed save, the save's small files (the progress data,
+ * PARAM.SFO and PARAM.PFD; not the large PNG pictures) are copied to
+ *   <root>/Backup dos Saves/<dirName>/<YYYY-MM-DD_HH-MM-SS>/
+ * and only the newest SAVE_BACKUPS_KEEP are kept. The folder does not start
+ * with a title ID, so the game never lists it as a save. To restore one, copy
+ * its files back into <root>/<dirName>/, replacing what is there.
+ * -----------------------------------------------------------------------*/
+#define SAVE_BACKUPS_KEEP 10
+
+static int save_backup_skip(const wchar_t* name)
+{
+    const wchar_t* dot = wcsrchr(name, L'.');
+    return dot && (!_wcsicmp(dot, L".PNG") || !_wcsicmp(dot, L".PAM") || !_wcsicmp(dot, L".AT3"));
+}
+
+static void save_backup_readme(const wchar_t* base)
+{
+    wchar_t path[1100];
+    swprintf(path, 1100, L"%ls\\LEIA-ME.txt", base);
+    if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) return;
+    FILE* f = _wfopen(path, L"wb");
+    if (!f) return;
+    fputs("Backups automaticos dos saves (os 10 mais recentes de cada jogo).\r\n"
+          "Cada pasta tem a data e a hora em que o jogo salvou.\r\n\r\n"
+          "Para restaurar: feche o jogo, abra a pasta do backup desejado,\r\n"
+          "copie todos os arquivos dela e cole na pasta do save, que fica ao lado\r\n"
+          "da pasta \"Backup dos Saves\" e tem o mesmo nome da pasta do backup\r\n"
+          "(comeca com NPJB, NPUB ou NPEB),\r\n"
+          "substituindo os arquivos que ja estao la.\r\n\r\n"
+          "Automatic save backups (the 10 newest of each game), one folder per save.\r\n"
+          "To restore: close the game, copy every file of a backup folder into the\r\n"
+          "save folder next to \"Backup dos Saves\", replacing the files there.\r\n", f);
+    fclose(f);
+}
+
+static void save_backup(const char* dirName)
+{
+    char src_u8[1024], base_u8[1024];
+    build_save_path(src_u8, sizeof(src_u8), dirName);
+    snprintf(base_u8, sizeof(base_u8), "%s/Backup dos Saves/%s", s_save_root, dirName);
+    for (char* p = base_u8; *p; p++) if (*p == '/') *p = '\\';
+    wchar_t src[1024], base[1024];
+    if (!save_wpath(src_u8, src) || !save_wpath(base_u8, base)) return;
+    if (GetFileAttributesW(src) == INVALID_FILE_ATTRIBUTES) return;
+    ensure_dirs(base_u8);
+    {   /* the readme sits in "Backup dos Saves" itself */
+        wchar_t top[1024]; wcscpy(top, base);
+        wchar_t* cut = wcsrchr(top, L'\\'); if (cut) *cut = 0;
+        save_backup_readme(top);
+    }
+
+    SYSTEMTIME t; GetLocalTime(&t);
+    wchar_t dst[1100];
+    swprintf(dst, 1100, L"%ls\\%04u-%02u-%02u_%02u-%02u-%02u", base, t.wYear, t.wMonth, t.wDay,
+             t.wHour, t.wMinute, t.wSecond);
+    if (GetFileAttributesW(dst) != INVALID_FILE_ATTRIBUTES) {
+        /* two saves in one second: keep the folder name unique */
+        size_t n = wcslen(dst);
+        for (int k = 2; k < 100; k++) {
+            swprintf(dst + n, 1100 - n, L"_%02d", k);
+            if (GetFileAttributesW(dst) == INVALID_FILE_ATTRIBUTES) break;
+        }
+    }
+    if (!CreateDirectoryW(dst, NULL)) {
+        save_log_failure("create backup folder", base_u8, GetLastError());
+        return;
+    }
+
+    wchar_t search[1100];
+    swprintf(search, 1100, L"%ls\\*", src);
+    WIN32_FIND_DATAW fd;
+    HANDLE hf = FindFirstFileW(search, &fd);
+    int copied = 0;
+    if (hf != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            if (save_backup_skip(fd.cFileName)) continue;
+            wchar_t from[1400], to[1400];
+            swprintf(from, 1400, L"%ls\\%ls", src, fd.cFileName);
+            swprintf(to, 1400, L"%ls\\%ls", dst, fd.cFileName);
+            int ok = 0;
+            for (int a = 0; a < SAVE_RETRIES && !ok; a++) {
+                if (a) save_retry_wait(a);
+                ok = CopyFileW(from, to, FALSE) != 0;
+            }
+            if (ok) copied++;
+            else printf("[cellSaveData] backup: could not copy a file (Windows error %lu)\n",
+                        (unsigned long)GetLastError());
+        } while (FindNextFileW(hf, &fd));
+        FindClose(hf);
+    }
+    if (!copied) { RemoveDirectoryW(dst); return; }
+    printf("[cellSaveData] backup of '%s' written (%d files)\n", dirName, copied);
+
+    /* Keep the newest SAVE_BACKUPS_KEEP folders. Names sort by time. */
+    wchar_t names[64][64]; int count = 0;
+    swprintf(search, 1100, L"%ls\\*", base);
+    hf = FindFirstFileW(search, &fd);
+    if (hf == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == L'.') continue;
+        if (wcslen(fd.cFileName) >= 64 || count == 64) continue;
+        wcscpy(names[count++], fd.cFileName);
+    } while (FindNextFileW(hf, &fd));
+    FindClose(hf);
+    for (int i = 1; i < count; i++)
+        for (int j = i; j > 0 && wcscmp(names[j - 1], names[j]) > 0; j--) {
+            wchar_t tmp[64]; wcscpy(tmp, names[j]); wcscpy(names[j], names[j - 1]); wcscpy(names[j - 1], tmp);
+        }
+    for (int i = 0; i + SAVE_BACKUPS_KEEP < count; i++) {
+        wchar_t old[1200], f2[1400];
+        swprintf(old, 1200, L"%ls\\%ls", base, names[i]);
+        swprintf(search, 1100, L"%ls\\*", old);
+        hf = FindFirstFileW(search, &fd);
+        if (hf != INVALID_HANDLE_VALUE) {
+            do {
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                swprintf(f2, 1400, L"%ls\\%ls", old, fd.cFileName);
+                DeleteFileW(f2);
+            } while (FindNextFileW(hf, &fd));
+            FindClose(hf);
+        }
+        RemoveDirectoryW(old);
+    }
+}
+
+/* Has this save ever been backed up? (The first save after this feature
+ * arrives backs up the existing progress before touching it.) */
+static int save_has_backup(const char* dirName)
+{
+    char base_u8[1024];
+    snprintf(base_u8, sizeof(base_u8), "%s/Backup dos Saves/%s/*", s_save_root, dirName);
+    for (char* p = base_u8; *p; p++) if (*p == '/') *p = '\\';
+    wchar_t w[1024];
+    if (!save_wpath(base_u8, w)) return 1;
+    WIN32_FIND_DATAW fd;
+    HANDLE hf = FindFirstFileW(w, &fd);
+    if (hf == INVALID_HANDLE_VALUE) return 0;
+    int found = 0;
+    do {
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fd.cFileName[0] != L'.') { found = 1; break; }
+    } while (FindNextFileW(hf, &fd));
+    FindClose(hf);
+    return found;
+}
+#endif
+
 /* The generic HLE adapter passes PPC register values raw, so string args
  * arrive as GUEST addresses (< 4GB). Translate to a host pointer once at
  * the entry point; the internal helpers all expect host char*. */
@@ -836,6 +1134,13 @@ static s32 process_file_op(const char* save_path, CellSaveDataFileSet* set)
 
     switch (set->fileOperation) {
     case CELL_SAVEDATA_FILEOP_READ: {
+#ifdef _WIN32
+        {
+            u32 read_size = set->fileSize;
+            if (read_size > set->fileBufSize) read_size = set->fileBufSize;
+            return save_read_retry(file_path, set->fileBuf, set->fileOffset, read_size);
+        }
+#endif
         FILE* fp = save_fopen(file_path, "rb");
         if (!fp) {
             printf("[cellSaveData] file read: cannot open '%s'\n", file_path);
@@ -859,6 +1164,18 @@ static s32 process_file_op(const char* save_path, CellSaveDataFileSet* set)
     case CELL_SAVEDATA_FILEOP_WRITE:
     case CELL_SAVEDATA_FILEOP_WRITE_NOTRUNC: {
         ensure_dirs(save_path);
+#ifdef _WIN32
+        {
+            u32 write_size = set->fileSize;
+            if (write_size > set->fileBufSize) write_size = set->fileBufSize;
+            s32 r = save_write_safe(file_path, name, set->fileBuf, set->fileOffset, write_size,
+                                    set->fileOperation == CELL_SAVEDATA_FILEOP_WRITE &&
+                                    set->fileOffset == 0);
+            if (r >= 0 && set->fileType == CELL_SAVEDATA_FILETYPE_SECUREFILE)
+                pfd_add(save_path, name);
+            return r;
+        }
+#endif
         const char* mode;
         if (set->fileOperation == CELL_SAVEDATA_FILEOP_WRITE && set->fileOffset == 0) {
             mode = "wb";
@@ -912,6 +1229,22 @@ static void write_param_sfo(const char* save_path, const CellSaveDataSystemFileP
     }
 #endif
 
+#ifdef _WIN32
+    {
+        /* Same safe swap as the save files: a failed write keeps the old one. */
+        char text[4096];
+        int n = snprintf(text, sizeof(text),
+                         "TITLE=%.*s\nSUB_TITLE=%.*s\nDETAIL=%.*s\nATTRIBUTE=%u\nLIST_PARAM=%.*s\n",
+                         (int)sizeof(param->title), param->title,
+                         (int)sizeof(param->subTitle), param->subTitle,
+                         (int)sizeof(param->detail), param->detail,
+                         param->attribute,
+                         (int)sizeof(param->listParam), param->listParam);
+        if (n > 0 && n < (int)sizeof(text))
+            save_write_safe(sfo_path, "PARAM.SFO", text, 0, (u32)n, 1);
+        return;
+    }
+#endif
     FILE* fp = save_fopen(sfo_path, "wb");
     if (!fp) return;
 
@@ -983,6 +1316,11 @@ static s32 savedata_execute(const char* dirName, int is_save,
 
     printf("[cellSaveData] %s dir='%s' (new=%d)\n",
            is_save ? "SAVE" : "LOAD", dirName, is_new);
+#ifdef _WIN32
+    /* The first save with backups on keeps the progress that was already there. */
+    if (is_save && !is_new && !save_has_backup(dirName))
+        save_backup(dirName);
+#endif
 
     /* If loading and directory doesn't exist, it's not an error -
        the stat callback will see isNewData=1 and can handle it */
@@ -1102,6 +1440,9 @@ static s32 savedata_execute(const char* dirName, int is_save,
 
     printf("[cellSaveData] %s complete for '%s'\n",
            is_save ? "SAVE" : "LOAD", dirName);
+#ifdef _WIN32
+    if (is_save) save_backup(dirName);
+#endif
     return CELL_OK;
 }
 

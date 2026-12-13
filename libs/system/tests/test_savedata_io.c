@@ -26,6 +26,37 @@ static int test_rmdir(const char* path)
     return rmdir(path);
 #endif
 }
+#ifdef _WIN32
+/* Delete a folder and everything in it (test cleanup only). */
+static void test_rmtree(const char* path)
+{
+    wchar_t w[1024], search[1100], f[1400];
+    if (!save_wpath(path, w)) return;
+    swprintf(search, 1100, L"%ls\\*", w);
+    WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(search, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+            swprintf(f, 1400, L"%ls\\%ls", w, fd.cFileName);
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                char u8[1400]; WideCharToMultiByte(CP_UTF8, 0, f, -1, u8, sizeof u8, NULL, NULL);
+                test_rmtree(u8);
+            } else DeleteFileW(f);
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    RemoveDirectoryW(w);
+}
+static int test_count_dirs(const char* path)
+{
+    wchar_t w[1100]; char s2[1100]; snprintf(s2, sizeof s2, "%s/*", path);
+    if (!save_wpath(s2, w)) return -1;
+    WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(w, &fd); int n = 0;
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    do { if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fd.cFileName[0] != L'.') n++; } while (FindNextFileW(h, &fd));
+    FindClose(h); return n;
+}
+#endif
 static unsigned step;
 static int loading;
 static const char payload[] = "save round trip";
@@ -105,9 +136,63 @@ static void round_trip(const char* chosen)
     snprintf(path, sizeof(path), "%s/TEST00000/ICON0.PNG", root); assert(save_remove(path) == 0);
     snprintf(path, sizeof(path), "%s/TEST00000/PARAM.SFO", root); assert(save_remove(path) == 0);
     snprintf(path, sizeof(path), "%s/TEST00000", root); assert(test_rmdir(path) == 0);
+#ifdef _WIN32
+    /* A completed save leaves one backup, outside the save's own folder. */
+    snprintf(path, sizeof(path), "%s/Backup dos Saves/TEST00000", root);
+    assert(test_count_dirs(path) == 1);
+    snprintf(path, sizeof(path), "%s/Backup dos Saves", root); test_rmtree(path);
+    snprintf(path, sizeof(path), "%s/.cvtmp", root); test_rmtree(path);
+#endif
     assert(test_rmdir(root) == 0); free(vm_base);
 
 }
+
+#ifdef _WIN32
+/* A write that cannot finish must leave the previous save untouched; a
+ * transient lock must be retried; backups keep only the newest ten. */
+static DWORD WINAPI release_later(void* h) { Sleep(300); CloseHandle((HANDLE)h); return 0; }
+static void safety_tests(void)
+{
+    assert(cellSaveData_set_root("./safety") == CELL_OK);
+    ensure_dirs("./safety/TEST00000");
+    const char* file = "./safety/TEST00000/DATA0.DAT";
+    assert(save_write_safe(file, "DATA0.DAT", "OLD-SAVE", 0, 8, 1) == 8);
+
+    /* Held exclusively for the whole attempt: the write fails, old bytes stay. */
+    wchar_t w[1024]; assert(save_wpath(file, w));
+    HANDLE lock = CreateFileW(w, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+    assert(lock != INVALID_HANDLE_VALUE);
+    assert(save_write_safe(file, "DATA0.DAT", "NEW-SAVE", 0, 8, 1) == CELL_SAVEDATA_ERROR_ACCESS_ERROR);
+    CloseHandle(lock);
+    char got[16] = {0};
+    FILE* f = save_fopen(file, "rb"); assert(f); assert(fread(got, 1, 16, f) == 8); fclose(f);
+    assert(!memcmp(got, "OLD-SAVE", 8));
+
+    /* A read while another program holds the file for a moment succeeds
+     * once it lets go: a thread releases the lock after ~300 ms. */
+    lock = CreateFileW(w, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    assert(lock != INVALID_HANDLE_VALUE);
+    HANDLE releaser = CreateThread(NULL, 0, release_later, lock, 0, NULL);
+    memset(got, 0, sizeof got);
+    assert(save_read_retry(file, got, 0, 8) == 8 && !memcmp(got, "OLD-SAVE", 8));
+    WaitForSingleObject(releaser, INFINITE); CloseHandle(releaser);
+    /* A missing file is reported at once, without waiting. */
+    assert(save_read_retry("./safety/TEST00000/NONE.DAT", got, 0, 8) == CELL_SAVEDATA_ERROR_ACCESS_ERROR);
+
+    /* A partial write keeps the bytes around it. */
+    assert(save_write_safe(file, "DATA0.DAT", "xy", 2, 2, 0) == 2);
+    f = save_fopen(file, "rb"); assert(f); assert(fread(got, 1, 16, f) == 8); fclose(f);
+    assert(!memcmp(got, "OLxySAVE", 8));
+
+    /* Twelve backups requested: ten kept. */
+    write_param_sfo("./safety/TEST00000", &(CellSaveDataSystemFileParam){0});
+    for (int i = 0; i < 12; i++) save_backup("TEST00000");
+    assert(test_count_dirs("./safety/Backup dos Saves/TEST00000") == SAVE_BACKUPS_KEEP);
+    assert(save_has_backup("TEST00000"));
+    test_rmtree("./safety");
+    puts("Safe writes: locked file keeps the old save, a briefly locked file is read after a retry, partial writes keep the rest, ten backups kept");
+}
+#endif
 
 int main(void)
 {
@@ -141,6 +226,7 @@ int main(void)
 #ifdef _WIN32
     assert(cellSaveData_set_root("bad \xFF") == CELL_SAVEDATA_ERROR_PARAM);
     assert(!strcmp(before, s_save_root));
+    safety_tests();
     assert(SetCurrentDirectoryW(previous)); assert(RemoveDirectoryW(base));
 #else
     assert(chdir(previous) == 0); assert(rmdir(base) == 0);

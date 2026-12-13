@@ -24,6 +24,11 @@ inline constexpr uint32_t CV_SCENE_PSN_MODE=0x00BAE713;
 #define CV_SCENE_FN_00146BE0 func_00146110
 #define CV_SCENE_FN_00158620 func_00157A58
 #define CV_SCENE_FN_SCOPE func_00190238
+// Cutscene black bars: drawn after the scene while system+0x2A644 (their
+// opacity, eased each tick by the routine before it) is above zero. The
+// game calls it with r31 holding the base its globals are read from.
+#define CV_SCENE_FN_LETTERBOX func_0018FFA8
+inline constexpr uint32_t CV_SCENE_LETTERBOX_BASE=0x00A80000u;
 #define CV_SCENE_FN_SIN func_001CC260
 #define CV_SCENE_FN_MES_WIDTH func_00160300
 #define CV_SCENE_FN_DISP_FONT func_00161900
@@ -63,6 +68,11 @@ inline constexpr uint32_t CV_SCENE_PSN_MODE=0x00BAE693;
 #define CV_SCENE_FN_00146BE0 func_00145EE8
 #define CV_SCENE_FN_00158620 func_00157830
 #define CV_SCENE_FN_SCOPE func_001902A0
+// Cutscene black bars: drawn after the scene while system+0x2A644 (their
+// opacity, eased each tick by the routine before it) is above zero. The
+// game calls it with r31 holding the base its globals are read from.
+#define CV_SCENE_FN_LETTERBOX func_00190010
+inline constexpr uint32_t CV_SCENE_LETTERBOX_BASE=0x00A80000u;
 #define CV_SCENE_FN_SIN func_001CC0E0
 #define CV_SCENE_FN_MES_WIDTH func_00160050
 #define CV_SCENE_FN_DISP_FONT func_001617D0
@@ -102,6 +112,11 @@ inline constexpr uint32_t CV_SCENE_PSN_MODE=0x00BBE993;
 #define CV_SCENE_FN_00146BE0 func_00146BE0
 #define CV_SCENE_FN_00158620 func_00158620
 #define CV_SCENE_FN_SCOPE func_00191C38
+// Cutscene black bars: drawn after the scene while system+0x2A644 (their
+// opacity, eased each tick by the routine before it) is above zero. The
+// game calls it with r31 holding the base its globals are read from.
+#define CV_SCENE_FN_LETTERBOX func_001919A8
+inline constexpr uint32_t CV_SCENE_LETTERBOX_BASE=0x00A90000u;
 #define CV_SCENE_FN_SIN func_001CDF00
 #define CV_SCENE_FN_MES_WIDTH func_00160F90
 #define CV_SCENE_FN_DISP_FONT func_00162AB8
