@@ -318,58 +318,72 @@ extern "C" const rsx_ui_quad* cv_combat_hud_quads(uint32_t width,uint32_t height
  *count=uint32_t(combined.size());return combined.data();
 }
 
-/* Self-destruct countdown under native 60 FPS.
- * The game keeps the countdown in system+0x1B170 (non-zero while running,
- * set by 001B1674 in US) and system+0x1B174 (frames left at 60 per second:
- * 0x4650 = 5 minutes). Its own digits are queued during the logic tick and
- * the extra scene pass of native 60 FPS rebuilds the draw list without them,
- * so while that pass is active the port draws the same m'ss"cc readout here.
- * With the original frames (30 FPS, scope view, messages) the game draws its
- * own and this adds nothing. */
+/* Self-destruct countdown and Battle Game clock in the port's design.
+ * The game counts down as always; only its digit drawing call is replaced:
+ * that call (at 640x480 position 222,76, style 7) records what the game would
+ * show, and the overlay draws it in the same place and size, on every frame
+ * at 30 and 60 FPS. Other numbers drawn by the routine are untouched. */
 #include "cv_scene_region.h"
-extern "C" int cv_native_scene_replacing(void);
+#include "ppu_recomp.h"
+void CV_SCENE_FN_TIMER_DIGITS_ORIGINAL(ppu_context* ctx);
 namespace {
-std::wstring countdown_text(uint32_t frames){
+std::atomic<uint32_t> timer_value{0},timer_groups{3};
+std::atomic<uint64_t> timer_seen{0};
+std::wstring countdown_text(uint32_t frames,uint32_t groups){
  const unsigned minutes=frames/3600,seconds=frames/60%60,hundredths=frames%60*100/60;
- wchar_t text[32];swprintf(text,32,L"%u’%02u”%02u",minutes,seconds,hundredths);return text;
+ wchar_t text[32];
+ if(groups<3)swprintf(text,32,L"%02u”%02u",seconds,hundredths);
+ else swprintf(text,32,L"%u’%02u”%02u",minutes,seconds,hundredths);
+ return text;
 }
 void countdown_quads(uint32_t width,uint32_t height,std::vector<rsx_ui_quad>& out){
  static std::vector<rsx_ui_quad> glyphs;static std::wstring drawn;static uint32_t drawn_h=0;
- const uint32_t system=vm_read32(CV_SCENE_SYSTEM);
- if(!system||!cv_native_scene_replacing())return;
- // Self-destruct countdown, or the Battle Game clock: system+0x9C is 3 in the
- // Battle Game (0 in the story) and its time is the play-time counter
- // system+0x8B0, rising at 60 a second (checked against the game's own readout).
- uint32_t shown=0;
- if(vm_read32(system+0x1B170))shown=vm_read32(system+0x1B174);
- // Only in play: the selection screens before a stage keep the clock at 0
- // and no room loaded.
- else if(vm_read32(system+0x9C)==3&&vm_read32(CV_SRT_ROOM)!=0&&vm_read32(system+0x8B0)!=0)shown=vm_read32(system+0x8B0);
- else return;
+ // Shown while the game keeps asking for it (each logic tick, ~33 ms).
+ if(GetTickCount64()-timer_seen.load(std::memory_order_relaxed)>150)return;
+ const uint32_t shown=timer_value.load(std::memory_order_relaxed);
  if(shown>99u*3600u)return;
- const std::wstring text=countdown_text(shown);
- // Place and size as the game does at 1280x720: top centre, about 5% of the height.
- const float digit=std::max(12.f,height*0.052f);
- if(text!=drawn||drawn_h!=height){
+ const std::wstring text=countdown_text(shown,timer_groups.load(std::memory_order_relaxed));
+ // The game's own placement: it draws the readout at (222,76) in its 640x480
+ // 2D space, which the port scales by the window height and centres
+ // horizontally (the cutscene bars span x -160..800 the same way). Digit size
+ // about 25 of those 480 units, as the game's readout.
+ const float unit=float(height)/480.f;
+ const float digit=std::max(12.f,25.f*unit),advance=digit*0.82f;
+ // Drawn at the game's render resolution and enlarged to the window, like the
+ // combat HUD, so it is as sharp (or soft) as the game's own image.
+ static int resolution=2;static uint64_t settings_read=0;const uint64_t now=GetTickCount64();
+ if(!settings_read||now-settings_read>=250){resolution=(cv_pc_settings_read()>>4)&15;settings_read=now;}
+ const float f=std::min(1.f,cv_combat_hud::resolution_scale(resolution)*1080.f/float(height));
+ static float drawn_f=0;
+ if(text!=drawn||drawn_h!=height||drawn_f!=f){
   using namespace cv_combat_hud;init();
-  const int bw=int(digit*8),bh=int(digit*1.6f);
+  const float digit_r=digit*f,advance_r=advance*f;
+  const int bw=std::max(8,int(digit_r*8)),bh=std::max(8,int(digit_r*1.6f));
   Bitmap image(bw,bh,PixelFormat32bppARGB);
   {Graphics g(&image);g.Clear(Color(0,0,0,0));g.SetSmoothingMode(SmoothingModeAntiAlias);g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
    FontFamily family(L"Times New Roman");const auto* face=family.GetLastStatus()==Ok?&family:FontFamily::GenericSerif();
-   Font font(face,digit*1.25f,FontStyleRegular,UnitPixel);SolidBrush shadow(Color(170,0,0,0)),ink(Color(255,64,214,64));
+   Font font(face,digit_r*1.25f,FontStyleRegular,UnitPixel);SolidBrush shadow(Color(170,0,0,0)),ink(Color(255,64,214,64));
    StringFormat format(StringFormat::GenericTypographic());format.SetAlignment(StringAlignmentCenter);
-   // Fixed advance per character, like the game's spaced readout.
-   const float advance=digit*0.82f;float x=0;
-   for(wchar_t c:text){const wchar_t one[2]={c,0};const float cx=x+advance*.5f;
-    g.DrawString(one,1,&font,RectF(cx-advance+2,2,advance*2,float(bh)),&format,&shadow);
-    g.DrawString(one,1,&font,RectF(cx-advance,0,advance*2,float(bh)),&format,&ink);x+=advance;}
+   float x=0;
+   for(wchar_t c:text){const wchar_t one[2]={c,0};const float cx=x+advance_r*.5f;
+    g.DrawString(one,1,&font,RectF(cx-advance_r+2*f,2*f,advance_r*2,float(bh)),&format,&shadow);
+    g.DrawString(one,1,&font,RectF(cx-advance_r,0,advance_r*2,float(bh)),&format,&ink);x+=advance_r;}
   }
-  raster(image,glyphs,20000);drawn=text;drawn_h=height;
+  raster(image,glyphs,20000);drawn=text;drawn_h=height;drawn_f=f;
  }
- const float advance=digit*0.82f,total=advance*float(text.size());
- const float x0=width*0.477f-total*.5f,y0=height*0.165f;
- for(auto q:glyphs){q.x+=x0;q.y+=y0;out.push_back(q);}
+ const float x0=float(width)*.5f+(222.f-320.f)*unit,y0=76.f*unit;
+ for(auto q:glyphs){q.x=x0+q.x/drawn_f;q.y=y0+q.y/drawn_f;q.w/=drawn_f;q.h/=drawn_f;out.push_back(q);}
 }
+}
+void CV_SCENE_FN_TIMER_DIGITS(ppu_context* ctx){
+ const uint32_t at=uint32_t(ctx->gpr[3]);
+ if(uint32_t(ctx->gpr[4])==7&&at&&vm_read32(at)==0x435E0000u&&vm_read32(at+4)==0x42980000u){
+  timer_value.store(uint32_t(ctx->gpr[5]),std::memory_order_relaxed);
+  timer_groups.store(uint32_t(ctx->gpr[6]),std::memory_order_relaxed);
+  timer_seen.store(GetTickCount64(),std::memory_order_relaxed);
+  return;
+ }
+ CV_SCENE_FN_TIMER_DIGITS_ORIGINAL(ctx);
 }
 extern "C" const rsx_ui_quad* cv_hud_overlay_quads(uint32_t width,uint32_t height,uint32_t* count){
  const rsx_ui_quad* base=cv_combat_hud_quads(width,height,count);

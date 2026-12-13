@@ -782,6 +782,8 @@ void render_scene_between_ticks(ppu_context* ctx, unsigned count, double phase) 
     }
     CV_SCENE_FN_00158620(ctx);drain_scene(ctx);
     CV_SCENE_FN_00146BE0(ctx);drain_scene(ctx);
+    // Anything the game draws in its logic tick or after the scene must be
+    // drawn again here, or it flickers at 60 FPS: see PISCAR-EM-60FPS.md.
     // Cutscene black bars. Each logic tick the game eases their opacity
     // (system+0x2A644) and, after the scene, draws them while it is above
     // zero; 000155D0 above cleared them with the rest of the 2D layer, so the
@@ -793,6 +795,29 @@ void render_scene_between_ticks(ppu_context* ctx, unsigned count, double phase) 
             ctx->gpr[31]=CV_SCENE_LETTERBOX_BASE;
             CV_SCENE_FN_LETTERBOX(ctx);drain_scene(ctx);
         }
+    }
+    // Self-destruct countdown and Battle Game clock. The game draws their
+    // digits in the logic tick (US 001B12B8, after counting down), so the
+    // rebuilt image lost them like the bars; draw them the same way here.
+    {
+        const bool hud=(vm_read32(system+0x80)&0x200u)!=0;
+        auto digits=[&](uint32_t value,uint32_t count) {
+            const uint64_t sp=ctx->gpr[1];ctx->gpr[1]=sp-0x100;
+            const uint32_t at=uint32_t(ctx->gpr[1]+0x70);
+            vm_write32(at,0x435E0000u);vm_write32(at+4,0x42980000u);   // x 222, y 76
+            const uint32_t bits=vm_read32(CV_SCENE_TIMER_SCALE);float scale;std::memcpy(&scale,&bits,4);
+            ctx->gpr[3]=at;ctx->gpr[4]=7;ctx->gpr[5]=(uint64_t)(int64_t)(int32_t)value;ctx->gpr[6]=count;ctx->fpr[1]=scale;
+            CV_SCENE_FN_TIMER_DIGITS(ctx);drain_scene(ctx);
+            ctx->gpr[1]=sp;
+        };
+        const uint32_t left=vm_read32(system+0x1B174);
+        if(left&&hud) {
+            const uint32_t count=(int32_t)left<(int32_t)vm_read32(system+0x1B178)?2u:3u;
+            ctx->gpr[3]=system+0x1A0;ctx->gpr[4]=0x15D;CV_SCENE_FN_TIMER_HIDDEN(ctx);drain_scene(ctx);
+            if((uint32_t)ctx->gpr[3]==0)digits(left,count);
+        }
+        if(vm_read32(system+0x9C)==3&&hud&&!(vm_read32(system+0x68)&0x80u)&&(vm_read32(system+0x6C)&0x80000000u))
+            digits(vm_read32(system+0x8B0),3);
     }
     if(current_pose.scope) {
         CV_SCENE_FN_SCOPE(ctx);drain_scene(ctx);

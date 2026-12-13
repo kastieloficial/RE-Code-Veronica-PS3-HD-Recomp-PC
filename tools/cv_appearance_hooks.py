@@ -23,6 +23,12 @@ def appearance(text,region):
         if old in text:
             if text.count(old)!=1:raise SystemExit(f'Ambiguous SE log hook {address}')
             text=text.replace(old,f'void cv_original_{address}(ppu_context* ctx) {{')
+    # Countdown digits (cv_combat_hud.cpp draws the port's readout instead).
+    digits={'jp':'00161C80','us':'00161BD0','eu':'00162F28'}[region]
+    old=f'void func_{digits}(ppu_context* ctx) {{'
+    if old in text:
+        if text.count(old)!=1:raise SystemExit(f'Ambiguous countdown hook {digits}')
+        text=text.replace(old,f'void cv_original_{digits}(ppu_context* ctx) {{')
     pace=f'void cv_original_{hooks[2]}(ppu_context* ctx) {{'
     if pace in text:
         text=text.replace(pace,pace+'\n    cv_appearance::frame(ctx);')

@@ -28,6 +28,13 @@ inline constexpr uint32_t CV_SCENE_PSN_MODE=0x00BAE713;
 // opacity, eased each tick by the routine before it) is above zero. The
 // game calls it with r31 holding the base its globals are read from.
 #define CV_SCENE_FN_LETTERBOX func_0018FFA8
+// Self-destruct countdown and Battle Game clock: the logic tick draws the
+// digits with these (the same as the tick routine that counts down: flag
+// 0x15D at system+0x1A0 hides them, the scale is a float at the address).
+#define CV_SCENE_FN_TIMER_HIDDEN func_00145F5C
+#define CV_SCENE_FN_TIMER_DIGITS func_00161C80
+#define CV_SCENE_FN_TIMER_DIGITS_ORIGINAL cv_original_00161C80
+inline constexpr uint32_t CV_SCENE_TIMER_SCALE=0x001B135Cu;
 inline constexpr uint32_t CV_SCENE_LETTERBOX_BASE=0x00A80000u;
 #define CV_SCENE_FN_SIN func_001CC260
 #define CV_SCENE_FN_MES_WIDTH func_00160300
@@ -72,6 +79,13 @@ inline constexpr uint32_t CV_SCENE_PSN_MODE=0x00BAE693;
 // opacity, eased each tick by the routine before it) is above zero. The
 // game calls it with r31 holding the base its globals are read from.
 #define CV_SCENE_FN_LETTERBOX func_00190010
+// Self-destruct countdown and Battle Game clock: the logic tick draws the
+// digits with these (the same as the tick routine that counts down: flag
+// 0x15D at system+0x1A0 hides them, the scale is a float at the address).
+#define CV_SCENE_FN_TIMER_HIDDEN func_00145D34
+#define CV_SCENE_FN_TIMER_DIGITS func_00161BD0
+#define CV_SCENE_FN_TIMER_DIGITS_ORIGINAL cv_original_00161BD0
+inline constexpr uint32_t CV_SCENE_TIMER_SCALE=0x001B12B4u;
 inline constexpr uint32_t CV_SCENE_LETTERBOX_BASE=0x00A80000u;
 #define CV_SCENE_FN_SIN func_001CC0E0
 #define CV_SCENE_FN_MES_WIDTH func_00160050
@@ -116,6 +130,13 @@ inline constexpr uint32_t CV_SCENE_PSN_MODE=0x00BBE993;
 // opacity, eased each tick by the routine before it) is above zero. The
 // game calls it with r31 holding the base its globals are read from.
 #define CV_SCENE_FN_LETTERBOX func_001919A8
+// Self-destruct countdown and Battle Game clock: the logic tick draws the
+// digits with these (the same as the tick routine that counts down: flag
+// 0x15D at system+0x1A0 hides them, the scale is a float at the address).
+#define CV_SCENE_FN_TIMER_HIDDEN func_00146A2C
+#define CV_SCENE_FN_TIMER_DIGITS func_00162F28
+#define CV_SCENE_FN_TIMER_DIGITS_ORIGINAL cv_original_00162F28
+inline constexpr uint32_t CV_SCENE_TIMER_SCALE=0x001B2D24u;
 inline constexpr uint32_t CV_SCENE_LETTERBOX_BASE=0x00A90000u;
 #define CV_SCENE_FN_SIN func_001CDF00
 #define CV_SCENE_FN_MES_WIDTH func_00160F90
