@@ -1009,6 +1009,8 @@ extern "C" void ppu_log_host_chain(const char* tag);  /* fwd decl (defined below
 extern "C" int  spu_coh_is_reserved(uint32_t addr);
 extern "C" void spu_lockline_lock(void);
 extern "C" void spu_lockline_unlock(void);
+extern "C" void spu_lockline_lock_ea(uint32_t ea);
+extern "C" void spu_lockline_unlock_ea(uint32_t ea);
 extern "C" void spu_coh_notify_write(uint32_t addr);
 
 /* ---------------------------------------------------------------------------
@@ -1202,12 +1204,12 @@ extern "C" int ppu_stwcx32(uint64_t ea, uint32_t expected, uint32_t val)
             if ((++n % 100000) == 1)
                 fprintf(stderr, "[ppu-steals-resv] %llu: PPU CAS on reserved line 0x%08X\n",
                         n, (uint32_t)ea & ~127u); } }
-    if (coh) spu_lockline_lock();
+    if (coh) spu_lockline_lock_ea((uint32_t)ea);
     int ok = __atomic_compare_exchange_n((uint32_t*)(vm_base + ea), &exp_raw, new_raw,
                                          0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? 1 : 0;
     if (coh) {
         if (ok) spu_coh_notify_write((uint32_t)ea);
-        spu_lockline_unlock();
+        spu_lockline_unlock_ea((uint32_t)ea);
     }
     if (ok) ppu_resv_break(ea);
     resv_unlock(L);
@@ -1273,11 +1275,11 @@ extern "C" int ppu_stdcx64(uint64_t ea, uint64_t expected, uint64_t val)
     resv_lock(L);
     if (self && self->reserve_addr != (uint32_t)ea) { resv_unlock(L); return 0; }
     int coh = spu_coh_is_reserved((uint32_t)ea);
-    if (coh) spu_lockline_lock();
+    if (coh) spu_lockline_lock_ea((uint32_t)ea);
     int ok = __atomic_compare_exchange_n((uint64_t*)(vm_base + ea), &exp_raw, new_raw, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? 1 : 0;
     if (coh) {
         if (ok) spu_coh_notify_write((uint32_t)ea);
-        spu_lockline_unlock();
+        spu_lockline_unlock_ea((uint32_t)ea);
     }
     if (ok) { ppu_resv_break(ea); ppu_resv_break(ea + 4); }  /* 8-byte store spans two words */
     resv_unlock(L);
@@ -1753,10 +1755,10 @@ static PPU_THREAD_LOCAL int g_indirect_depth = 0;
 #define VM_WRITE_COH(a, src, n)                                               \
     do {                                                                      \
         if (vm_coh_reserved((uint32_t)(a))) {                                 \
-            spu_lockline_lock();                                              \
+            spu_lockline_lock_ea((uint32_t)(a));                              \
             memcpy(vm_base + (uint32_t)(a), (src), (n));                      \
             spu_coh_notify_write((uint32_t)(a));                              \
-            spu_lockline_unlock();                                            \
+            spu_lockline_unlock_ea((uint32_t)(a));                            \
         } else {                                                              \
             memcpy(vm_base + (uint32_t)(a), (src), (n));                      \
         }                                                                     \
@@ -2253,14 +2255,39 @@ static int vm_bulk_plain(uint32_t a, uint32_t n)
     return !vm_diag() && a >= 0x1000u && !g_null_sweep_hi && !ppu_vm_size &&
            (uint64_t)a + n <= 0x100000000ull;
 }
+static inline int vm_coh_range_reserved(uint32_t a, uint32_t n)
+{
+    if (!s_coh_armed || !n) return 0;
+    uint32_t l0 = a >> 7;
+    uint32_t l1 = (a + n - 1u) >> 7;
+    uint32_t b0 = l0 >> 3;
+    uint32_t b1 = l1 >> 3;
+    if (b0 == b1) {
+        uint8_t mask = (uint8_t)((0xFFu << (l0 & 7u)) & (0xFFu >> (7u - (l1 & 7u))));
+        return (s_coh_bitmap[b0] & mask) != 0;
+    }
+    if (s_coh_bitmap[b0] & (uint8_t)(0xFFu << (l0 & 7u))) return 1;
+    uint32_t cur = b0 + 1u;
+    while (cur + 8u <= b1) {
+        uint64_t w;
+        memcpy(&w, s_coh_bitmap + cur, 8);
+        if (w != 0) return 1;
+        cur += 8u;
+    }
+    while (cur < b1) {
+        if (s_coh_bitmap[cur++] != 0) return 1;
+    }
+    return (s_coh_bitmap[b1] & (uint8_t)(0xFFu >> (7u - (l1 & 7u)))) != 0;
+}
 void ppu_vm_fill(uint32_t a, uint8_t c, uint32_t n)
 {
+    if (!n) return;
     if (!vm_bulk_plain(a, n)) { for (uint32_t i = 0; i < n; i++) vm_write8(a + i, c); return; }
-    if (!s_coh_armed) { memset(vm_base + a, c, n); return; }
+    if (!vm_coh_range_reserved(a, n)) { memset(vm_base + a, c, n); return; }
     while (n) {
         const uint32_t k = ((a | 127u) + 1u - a) < n ? ((a | 127u) + 1u - a) : n;
         if (vm_coh_reserved(a)) {
-            spu_lockline_lock(); memset(vm_base + a, c, k); spu_coh_notify_write(a); spu_lockline_unlock();
+            spu_lockline_lock_ea(a); memset(vm_base + a, c, k); spu_coh_notify_write(a); spu_lockline_unlock_ea(a);
         } else memset(vm_base + a, c, k);
         a += k; n -= k;
     }
@@ -2273,10 +2300,7 @@ void ppu_vm_move(uint32_t d, uint32_t s, uint32_t n)
         else for (uint32_t i = n; i-- > 0;) vm_write8(d + i, vm_read8(s + i));
         return;
     }
-    int reserved = 0;
-    if (s_coh_armed)
-        for (uint32_t l = d >> 7; l <= (d + n - 1) >> 7 && !reserved; l++) reserved = vm_coh_reserved(l << 7);
-    if (!reserved) { memmove(vm_base + d, vm_base + s, n); return; }
+    if (!vm_coh_range_reserved(d, n)) { memmove(vm_base + d, vm_base + s, n); return; }
     /* Some destination line is reserved: copy the source first (it may
      * overlap), then store line by line. */
     uint8_t stack_buf[4096];
@@ -2779,6 +2803,50 @@ extern "C" void ps3_indirect_call(ppu_context* ctx)
 static void ps3_indirect_call_impl(ppu_context* ctx)
 {
     g_active_ctx = ctx;
+    /* Fast path for steady-state indirect calls (~4% of main PPU CPU):
+     * skips 12 diagnostic env-var checks and caches guest->host fn pointers
+     * in a lock-free thread-local 1024-entry direct-mapped cache.
+     * Set CV_FAST_DISPATCH=0 to force the full path for A/B testing. */
+    {
+        static int s_ind_diag = -1;
+        if (s_ind_diag < 0) {
+            const char* fd = getenv("CV_FAST_DISPATCH");
+            int off = (fd && *fd == '0');
+            s_ind_diag = (off
+                || getenv("BCTRL_RING") || getenv("PS3_BREADCRUMB")
+                || getenv("PPU_TOCWATCH") || getenv("PS3_CALLTRACE")
+                || getenv("PS3_CALLTRACE_LR") || getenv("PS3_CALLTRACE_TO")
+                || getenv("PS3_CALLTRACE_FROM") || getenv("PS3_CALLTRACE_R5")
+                || getenv("FLOW_FORCE_RTCFG") || getenv("SPURS_TRACE")
+                || getenv("PS3_PRX_CALLTRACE") || getenv("PPU_TOCFIX")
+                || getenv("PPU_RETWATCH")) ? 1 : 0;
+        }
+        uint32_t addr = (uint32_t)ctx->ctr;
+        if (!s_ind_diag && addr != 0u && g_indirect_depth <= 4000) {
+            struct IndCacheEntry { uint32_t addr; ppu_fn fn; };
+            static PPU_THREAD_LOCAL IndCacheEntry s_ind_cache[1024];
+            IndCacheEntry& ce = s_ind_cache[(addr >> 2) & 1023u];
+            ppu_fn fn = (ce.addr == addr) ? ce.fn : nullptr;
+            if (!fn) {
+                fn = ppu_lookup(addr);
+                if (fn) { ce.addr = addr; ce.fn = fn; }
+            }
+            if (fn) {
+                g_indirect_depth++;
+                if (g_vcall_sp < 128) g_vcall_stk[g_vcall_sp] = addr;
+                g_vcall_sp++;
+                fn(ctx);
+                while (g_trampoline_fn) {
+                    void (*tf)(void*) = g_trampoline_fn;
+                    g_trampoline_fn = 0;
+                    tf(ctx);
+                }
+                if (g_vcall_sp > 0) g_vcall_sp--;
+                g_indirect_depth--;
+                return;
+            }
+        }
+    }
     /* BCTRL_RING=1: keep the last N indirect-call targets per thread, and let
      * anything that can name a moment dump them. A render path built out of
      * function pointers and vtables -- a scene graph -- cannot be mapped from

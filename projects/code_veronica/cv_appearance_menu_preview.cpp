@@ -12,24 +12,27 @@
 namespace cv_appearance {
 bool AppearancePreview::open(const std::filesystem::path& directory) {
  if(ready_&&directory_==directory)return true;
+ if(bg_thread_.joinable())bg_thread_.join();
  ready_=false;directory_=directory;error_.clear();pixels_.clear();
  {const char* old=std::getenv("CV_PREVIEW_3D");use_static_=!(old&&*old&&*old!='0');}
  key_.clear();failed_key_.clear();key_selected_=-1;key_skin_=key_chris_=-2;runs_.clear();have_runs_=false;
- for(unsigned i=0;i<appearance_count;i++){assets_[i]={};models_[i]={};}
+ {std::lock_guard<std::mutex> lock(bg_mu_);bg_has_result_=false;bg_done_key_.clear();bg_done_runs_.clear();}
+ {std::lock_guard<std::mutex> lock(asset_mu_);for(unsigned i=0;i<appearance_count;i++){assets_[i]={};models_[i]={};}}
  try {
   cache_root_=appearance_cache_root(directory);
   _putenv_s("CV_APPEARANCE_ASSET_ROOT",cache_root_.string().c_str());
   _putenv_s("CV_WESKER_LENS_ARC","");
  } catch(const std::exception& e){error_=e.what();return false;}
  selected_=0;ready_=true;
- // Only the baseline is required to open the menu. Other entries are loaded
- // independently on selection, so an optional asset cannot block every skin.
- if(!load(0)){ready_=false;return false;}
+ // In static preview mode, do NOT stall opening the tab by decoding the 3D baseline archive
+ // synchronously — cached .pv2 images load in <0.2 ms and uncached ones build asynchronously.
+ if(!use_static_&&!load(0)){ready_=false;return false;}
  epoch_=std::chrono::steady_clock::now();last_={};return true;
 }
-bool AppearancePreview::load(unsigned index){
+bool AppearancePreview::load_locked(unsigned index){
  if(!ready_||index>=appearance_count)return false;
  if(assets_[index].body_nodes){error_.clear();return true;}
+ if(index!=0&&!assets_[0].body_nodes&&!load_locked(0))return false;
  PlayerAsset asset;PreviewModel model;std::string error;std::filesystem::path path;
  if(!prepare_appearance_asset(directory_,cache_root_,index,path,error)){
   error_=std::string(catalog[index].name)+": "+error;
@@ -85,17 +88,20 @@ bool AppearancePreview::load_runs(const std::string& key){
  std::vector<StaticRun> runs(count);f.read(reinterpret_cast<char*>(runs.data()),std::streamsize(count*sizeof(StaticRun)));
  if(!f)return false;runs_=std::move(runs);return true;
 }
-bool AppearancePreview::build_runs(const std::string& key){
+bool AppearancePreview::build_runs_for(const std::string& key,unsigned sel,int sk,int csk,std::vector<StaticRun>& out_runs){
  PreviewModel model;std::string error;
- if(key[0]=='e'){if(!load(selected_))return false;model=models_[selected_];}
- else if(key.rfind("s0_",0)==0){if(!load(0)||!skins::make_preview(skin_,models_[0],model,error,0)){std::fprintf(stderr,"[appearance] skin preview: %s\n",error.c_str());return false;}}
- else {if(!load(2)||!skins::make_preview(chris_skin_,models_[2],model,error,1)){std::fprintf(stderr,"[appearance] skin preview: %s\n",error.c_str());return false;}}
+ {
+  std::lock_guard<std::mutex> lock(asset_mu_);
+  if(key[0]=='e'){if(!load_locked(sel))return false;model=models_[sel];}
+  else if(key.rfind("s0_",0)==0){if(!load_locked(0)||!skins::make_preview(sk,models_[0],model,error,0)){std::fprintf(stderr,"[appearance] skin preview: %s\n",error.c_str());return false;}}
+  else {if(!load_locked(2)||!skins::make_preview(csk,models_[2],model,error,1)){std::fprintf(stderr,"[appearance] Chris skin preview: %s\n",error.c_str());return false;}}
+ }
  std::vector<StaticRun> runs;if(!render_static(model,.45f,runs))return false;
- runs_=runs;
  std::error_code ec;std::filesystem::create_directories(cache_root_/"previews",ec);
  const auto path=cache_root_/"previews"/(key+".pv2");const auto tmp=cache_root_/"previews"/(key+".tmp");
  {std::ofstream f(tmp,std::ios::binary);if(f){const uint32_t count=uint32_t(runs.size());f.write("PV02",4);f.write(reinterpret_cast<const char*>(&count),4);f.write(reinterpret_cast<const char*>(runs.data()),std::streamsize(runs.size()*sizeof(StaticRun)));}}
  std::filesystem::rename(tmp,path,ec);if(ec){std::filesystem::remove(path,ec);std::filesystem::rename(tmp,path,ec);}
+ out_runs=std::move(runs);
  return true;
 }
 void AppearancePreview::append(std::vector<rsx_ui_quad>& out,float x,float y,float w,float h) {
@@ -104,7 +110,42 @@ void AppearancePreview::append(std::vector<rsx_ui_quad>& out,float x,float y,flo
   if(selected_!=unsigned(key_selected_)||skin_!=key_skin_||chris_skin_!=key_chris_){
    key_selected_=int(selected_);key_skin_=skin_;key_chris_=chris_skin_;pixels_.clear();
    key_=current_key();have_runs_=load_runs(key_);
-   if(!have_runs_&&failed_key_!=key_){have_runs_=build_runs(key_);if(!have_runs_)failed_key_=key_;}
+   key_changed_at_=std::chrono::steady_clock::now();
+  }
+  /* Pick up completed async preview build if it matches the currently highlighted entry. */
+  if(!have_runs_&&!bg_busy_.load(std::memory_order_acquire)){
+   bool got=false;std::string done_k;bool done_ok=false;std::vector<StaticRun> done_r;
+   {
+    std::lock_guard<std::mutex> lock(bg_mu_);
+    if(bg_has_result_){
+     got=true;done_k=std::move(bg_done_key_);done_ok=bg_done_ok_;done_r=std::move(bg_done_runs_);
+     bg_has_result_=false;
+    }
+   }
+   if(got&&done_k==key_){
+    if(done_ok){runs_=std::move(done_r);have_runs_=true;pixels_.clear();}
+    else failed_key_=key_;
+   }
+  }
+  /* If uncached and user paused on this entry for >=140ms, build on a background thread (never stall UI!). */
+  if(!have_runs_&&failed_key_!=key_&&!bg_busy_.load(std::memory_order_acquire)){
+   const auto waited=std::chrono::steady_clock::now()-key_changed_at_;
+   if(waited>=std::chrono::milliseconds(140)){
+    if(bg_thread_.joinable())bg_thread_.join();
+    const std::string want_key=key_;
+    const unsigned want_sel=selected_;
+    const int want_sk=skin_,want_csk=chris_skin_;
+    bg_busy_.store(true,std::memory_order_release);
+    bg_thread_=std::thread([this,want_key,want_sel,want_sk,want_csk](){
+     std::vector<StaticRun> built;
+     const bool ok=build_runs_for(want_key,want_sel,want_sk,want_csk,built);
+     {
+      std::lock_guard<std::mutex> lock(bg_mu_);
+      bg_done_key_=want_key;bg_done_ok_=ok;bg_done_runs_=std::move(built);bg_has_result_=true;
+     }
+     bg_busy_.store(false,std::memory_order_release);
+    });
+   }
   }
   if(!have_runs_)return;
   if(pixels_.empty()||x!=px_||y!=py_||w!=pw_||h!=ph_){
@@ -125,5 +166,3 @@ void AppearancePreview::append(std::vector<rsx_ui_quad>& out,float x,float y,flo
  out.insert(out.end(),pixels_.begin(),pixels_.end());
 }
 }
-
-

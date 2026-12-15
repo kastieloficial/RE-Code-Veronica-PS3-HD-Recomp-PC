@@ -158,6 +158,81 @@ std::unique_ptr<Bitmap> render(int hp,int maximum,const Weapon& w,float scale=1,
  }
  return image;
 }
+// Pre-rasterized ammo glyph cache: zero GDI+ allocations or bitmap scans on shots.
+struct AmmoGlyphCache {
+ float scale=0;
+ float ascent_big=0,ascent_small=0,baseline=0;
+ struct Glyph { std::vector<rsx_ui_quad> quads; float advance=0; };
+ std::map<wchar_t,Glyph> big_ok,big_empty,small_g;
+
+ void build_set(std::map<wchar_t,Glyph>& dst,const wchar_t* chars,float size_px,Color ink_col,const FontFamily* face){
+  dst.clear();
+  StringFormat fmt(StringFormat::GenericTypographic());
+  fmt.SetAlignment(StringAlignmentNear);fmt.SetLineAlignment(StringAlignmentNear);
+  fmt.SetFormatFlags(fmt.GetFormatFlags()|StringFormatFlagsNoWrap|StringFormatFlagsMeasureTrailingSpaces);
+  Font meas_font(face,size_px,FontStyleRegular,UnitPixel);
+  const int bh=std::max(8,int(std::ceil((size_px+10.f)*scale)));
+  Bitmap meas_bmp(16,16,PixelFormat32bppARGB);Graphics mg(&meas_bmp);
+  for(const wchar_t* p=chars;*p;++p){
+   wchar_t one[2]={*p,0};
+   RectF r;mg.MeasureString(one,1,&meas_font,PointF(0,0),&fmt,&r);
+   Glyph gl;gl.advance=r.Width;
+   if(*p!=L' '){
+    const int bw=std::max(8,int(std::ceil((r.Width+8.f)*scale)));
+    Bitmap bmp(bw,bh,PixelFormat32bppARGB);Graphics g(&bmp);
+    g.Clear(Color(0,0,0,0));g.ScaleTransform(scale,scale);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);g.SetPixelOffsetMode(PixelOffsetModeHalf);
+    GraphicsPath path;path.AddString(one,1,face,FontStyleRegular,size_px,PointF(2.f,2.f),&fmt);
+    SolidBrush shadow(Color(230,0,0,0)),ink(ink_col);
+    g.TranslateTransform(1,1);g.FillPath(&shadow,&path);g.TranslateTransform(-1,-1);
+    g.FillPath(&ink,&path);
+    cv_ui_raster::raster(bmp,gl.quads,2000);
+    // Shift origin back by (-2*scale, -2*scale) so quad coords are relative to glyph (0,0)
+    for(auto& q:gl.quads){q.x-=2.f*scale;q.y-=2.f*scale;}
+   }
+   dst.emplace(*p,std::move(gl));
+  }
+ }
+
+ void ensure(float s){
+  if(std::fabs(s-scale)<1e-4f&&!big_ok.empty())return;
+  init();scale=s;
+  FontFamily family(L"Arial");const auto* face=family.GetLastStatus()==Ok?&family:FontFamily::GenericSansSerif();
+  const float em=float(face->GetEmHeight(FontStyleRegular));
+  ascent_big=24.f*face->GetCellAscent(FontStyleRegular)/em;
+  ascent_small=19.f*face->GetCellAscent(FontStyleRegular)/em;
+  baseline=187.f-24.f*face->GetCellDescent(FontStyleRegular)/em;
+  build_set(big_ok,L"0123456789%\x221E",24.f,Color(255,195,229,196),face);
+  build_set(big_empty,L"0%",24.f,Color(255,224,110,96),face);
+  build_set(small_g,L"0123456789%/\x2014 ",19.f,Color(255,172,188,178),face);
+ }
+
+ void emit(const Weapon& w,std::vector<rsx_ui_quad>& out){
+  out.clear();
+  if(!w.id||w.id==8||w.id==0x37)return;
+  const std::wstring loaded=w.infinite?L"\x221E":std::to_wstring(std::max(0,w.loaded))+(w.percent?L"%":L"");
+  const std::wstring reserve=w.infinite?std::wstring():L" / "+((w.id==1||w.id==11||w.id==0x21)?std::wstring(L"\x2014"):std::to_wstring(w.reserve)+(w.percent?L"%":L""));
+  const auto& front_map=(w.loaded==0&&!w.infinite)?big_empty:big_ok;
+  auto str_w=[&](const std::wstring& s,const std::map<wchar_t,Glyph>& m){float tw=0;for(wchar_t c:s){auto it=m.find(c);if(it!=m.end())tw+=it->second.advance;}return tw;};
+  const float wl0=str_w(loaded,front_map),wr0=str_w(reserve,small_g);
+  const float total=wl0+wr0,fit=total>120.f?120.f/total:1.f;
+  const float x0=164.f-(total*fit)*.5f;
+  const float y_big=baseline-ascent_big*fit,y_small=baseline-ascent_small*fit;
+  auto push_str=[&](const std::wstring& s,const std::map<wchar_t,Glyph>& m,float x,float y){
+   for(wchar_t c:s){
+    auto it=m.find(c);if(it==m.end())continue;
+    for(auto q:it->second.quads){
+     q.x=x*scale+q.x*fit;q.y=y*scale+q.y*fit;q.w*=fit;q.h*=fit;
+     out.push_back(q);
+    }
+    x+=it->second.advance*fit;
+   }
+  };
+  push_str(loaded,front_map,x0,y_big);
+  if(!reserve.empty())push_str(reserve,small_g,x0+wl0*fit,y_small);
+ }
+};
+
 struct DamagePixel {rsx_ui_quad quad;float ratio;};
 std::vector<DamagePixel> damage_ring(float scale){
  init();Bitmap image(int(std::ceil(240*scale)),int(std::ceil(190*scale)),PixelFormat32bppARGB);
@@ -201,10 +276,9 @@ static const rsx_ui_quad* cv_combat_hud_base_quads(uint32_t width,uint32_t heigh
  using namespace cv_combat_hud;
  static Visibility visibility;static HealthTrail trail;static cv_srt_state state{};static uint64_t sampled=0;static unsigned config=~0u;
  static std::vector<rsx_ui_quad> cached,life,numbers,combined;static Weapon previous;static int hp=-1,maximum=-1;static float previous_scale=0;
- using NumberKey=std::tuple<int,int,int,bool,bool,int>;
- static std::map<NumberKey,std::vector<rsx_ui_quad>> number_cache;
+ static AmmoGlyphCache ammo_glyphs;
  static std::vector<DamagePixel> damage;static int condition=-1,previous_language=-1,observed_condition=-1;
- static float previous_draw_scale=0;static int resolution=2;static uint64_t settings_read=0;
+ static float previous_draw_scale=0;
  if(!enabled){visibility.reset();trail.reset();return normal;}
  if(settings_generation.load()!=config){visibility.reset();trail.reset();}
  const uint64_t now=GetTickCount64();
@@ -214,8 +288,8 @@ static const rsx_ui_quad* cv_combat_hud_base_quads(uint32_t width,uint32_t heigh
  const float opacity=visibility.update(true,state.valid&&!g_pad_block,(bits&0x0a00)!=0,state.character,state.room,gun,state.hp,now);
  const float damage_end=trail.update(state.valid&&!g_pad_block,state.character,state.room,state.hp,state.maximum,now);
  if(opacity<=0||width<320||height<240)return normal;
- if(!settings_read||now-settings_read>=250){resolution=(cv_pc_settings_read()>>4)&15;settings_read=now;}
- const auto placement=layout(width,height);const float scale=placement.scale,draw_scale=std::min(scale,resolution_scale(resolution));
+ // Always render the HUD at native window/backbuffer resolution (no blurry upscaling when game is at 720p/1080p on 1440p/4K).
+ const auto placement=layout(width,height);const float scale=placement.scale,draw_scale=scale;
  const bool size_changed=scale!=previous_scale||draw_scale!=previous_draw_scale;
  // Render at the actual target resolution; increase detail budget with area.
  const size_t budget=size_t(std::clamp(10000.f*draw_scale*draw_scale,10000.f,48000.f));
@@ -230,15 +304,8 @@ static const rsx_ui_quad* cv_combat_hud_base_quads(uint32_t width,uint32_t heigh
  }
  if(gen!=config||hp!=state.hp||maximum!=state.maximum||size_changed||condition!=state.condition||language!=previous_language){auto image=render(state.hp,state.maximum,gun,draw_scale,3,state.condition,language);raster(*image,life,budget);}
  if(gen!=config||gun!=previous||size_changed){
-  const NumberKey key{gun.id,gun.infinite?0:gun.loaded,gun.reserve,gun.infinite,gun.percent,int(draw_scale*1000)};
-  const auto started=std::chrono::steady_clock::now();auto found=number_cache.find(key);
-  if(found==number_cache.end()){
-   if(number_cache.size()>=64)number_cache.clear();
-   auto image=render(state.hp,state.maximum,gun,draw_scale,2);std::vector<rsx_ui_quad> glyphs;raster(*image,glyphs);
-   found=number_cache.emplace(key,std::move(glyphs)).first;
-  }
-  numbers=found->second;
-  if(getenv("CV_HUD_PROFILE"))fprintf(stderr,"[HUD-BUILD] layer=ammo %.3fms quads=%zu loaded=%d reserve=%d\n",std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count(),numbers.size(),gun.loaded,gun.reserve);
+  ammo_glyphs.ensure(draw_scale);
+  ammo_glyphs.emit(gun,numbers);
  }
  previous=gun;hp=state.hp;maximum=state.maximum;condition=state.condition;previous_language=language;previous_scale=scale;previous_draw_scale=draw_scale;config=gen;
  combined.clear();if(normal&&n)combined.insert(combined.end(),normal,normal+n);
@@ -257,6 +324,7 @@ static const rsx_ui_quad* cv_combat_hud_base_quads(uint32_t width,uint32_t heigh
 // Four-slot cross, original vector/GDI+ design using our HUD-only weapon art.
 #include "cv_quick_select.h"
 #include "quick_edit_text.h"
+#include "../../libs/input/pad_phys.h"
 namespace cv_combat_hud {
 #include "quick_edit_render.cpp.inc"
 std::unique_ptr<Bitmap> render_quick(const cv_quick::View& menu,float scale,int language=-1){
@@ -306,11 +374,9 @@ extern "C" const rsx_ui_quad* cv_combat_hud_quads(uint32_t width,uint32_t height
  const auto menu=cv_quick::view();const uint64_t now=GetTickCount64();
  if(g_pad_block||width<320||height<240||(!menu.visible&&(!menu.closed||now-menu.closed>=220)))return base;
  float alpha=menu.visible?std::min(1.f,float(now-menu.opened)/90.f):std::max(0.f,1.f-float(now-menu.closed)/220.f);alpha=alpha*alpha*(3-2*alpha);
- using namespace cv_combat_hud;const auto place=layout(width,height);const float scale=place.scale;
- static int resolution=2;static uint64_t settings_read=0;if(!settings_read||now-settings_read>=250){resolution=(cv_pc_settings_read()>>4)&15;settings_read=now;}
- const float draw_scale=std::min(scale,resolution_scale(resolution));
+ using namespace cv_combat_hud;const auto place=layout(width,height);const float scale=place.scale,draw_scale=scale;
  static std::vector<rsx_ui_quad> cached,combined;static std::vector<int> previous;
- std::vector<int> key{menu.selected,int(draw_scale*1000),menu.inventory.equipped,menu.editing,menu.choice,cv_hud_language(),menu.config.edit_key,menu.config.edit_button,menu.config.confirm_key,menu.config.confirm_button};for(int i=0;i<cv_items::kEntries;i++)key.push_back(menu.inventory.entry[i]);for(int d=0;d<4;d++){key.push_back(menu.slots[d]);key.push_back(menu.wanted[d]);key.push_back(menu.config.keys[d]);}
+ std::vector<int> key{menu.selected,int(draw_scale*1000),menu.inventory.equipped,menu.editing,menu.choice,cv_hud_language(),quick_pad_layout(),menu.config.edit_key,menu.config.edit_button,menu.config.confirm_key,menu.config.confirm_button};for(int i=0;i<cv_items::kEntries;i++)key.push_back(menu.inventory.entry[i]);for(int d=0;d<4;d++){key.push_back(menu.slots[d]);key.push_back(menu.wanted[d]);key.push_back(menu.config.keys[d]);}
  if(key!=previous){auto bitmap=render_quick(menu,draw_scale);raster(*bitmap,cached,size_t(std::clamp(16000.f*draw_scale*draw_scale,16000.f,60000.f)));previous=key;}
  combined.clear();if(n&&base)combined.insert(combined.end(),base,base+n);const float factor=scale/draw_scale;
  const float x=std::max(12.f,float(width)-670*scale),y=float(height)-357*scale;
@@ -336,8 +402,13 @@ std::wstring countdown_text(uint32_t frames,uint32_t groups){
  else swprintf(text,32,L"%u’%02u”%02u",minutes,seconds,hundredths);
  return text;
 }
+extern "C" float cv_srt_top_boss_bottom(void);
 void countdown_quads(uint32_t width,uint32_t height,std::vector<rsx_ui_quad>& out){
- static std::vector<rsx_ui_quad> glyphs;static std::wstring drawn;static uint32_t drawn_h=0;
+ static std::vector<rsx_ui_quad> glyph_cache[12];
+ static std::vector<rsx_ui_quad> glyphs;
+ static std::wstring drawn;
+ static uint32_t drawn_w=0,drawn_h=0;
+ static float drawn_f=0,drawn_y0=-1.f;
  // Shown while the game keeps asking for it (each logic tick, ~33 ms).
  if(GetTickCount64()-timer_seen.load(std::memory_order_relaxed)>150)return;
  const uint32_t shown=timer_value.load(std::memory_order_relaxed);
@@ -351,28 +422,54 @@ void countdown_quads(uint32_t width,uint32_t height,std::vector<rsx_ui_quad>& ou
  const float digit=std::max(12.f,25.f*unit),advance=digit*0.82f;
  // Drawn at the game's render resolution and enlarged to the window, like the
  // combat HUD, so it is as sharp (or soft) as the game's own image.
- static int resolution=2;static uint64_t settings_read=0;const uint64_t now=GetTickCount64();
- if(!settings_read||now-settings_read>=250){resolution=(cv_pc_settings_read()>>4)&15;settings_read=now;}
- const float f=std::min(1.f,cv_combat_hud::resolution_scale(resolution)*1080.f/float(height));
- static float drawn_f=0;
- if(text!=drawn||drawn_h!=height||drawn_f!=f){
+ const float f=1.f;
+ const float digit_r=digit*f,advance_r=advance*f;
+ // Pre-rasterize the 12 possible timer glyphs ('0'..'9', '’', '”') ONLY when
+ // resolution/height changes — zero GDI+ allocations or bitmap rasterization
+ // per tick while the hundredths-of-a-second counter is running!
+ if(drawn_h!=height||drawn_f!=f){
   using namespace cv_combat_hud;init();
-  const float digit_r=digit*f,advance_r=advance*f;
-  const int bw=std::max(8,int(digit_r*8)),bh=std::max(8,int(digit_r*1.6f));
-  Bitmap image(bw,bh,PixelFormat32bppARGB);
-  {Graphics g(&image);g.Clear(Color(0,0,0,0));g.SetSmoothingMode(SmoothingModeAntiAlias);g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
-   FontFamily family(L"Times New Roman");const auto* face=family.GetLastStatus()==Ok?&family:FontFamily::GenericSerif();
-   Font font(face,digit_r*1.25f,FontStyleRegular,UnitPixel);SolidBrush shadow(Color(170,0,0,0)),ink(Color(255,64,214,64));
-   StringFormat format(StringFormat::GenericTypographic());format.SetAlignment(StringAlignmentCenter);
-   float x=0;
-   for(wchar_t c:text){const wchar_t one[2]={c,0};const float cx=x+advance_r*.5f;
-    g.DrawString(one,1,&font,RectF(cx-advance_r+2*f,2*f,advance_r*2,float(bh)),&format,&shadow);
-    g.DrawString(one,1,&font,RectF(cx-advance_r,0,advance_r*2,float(bh)),&format,&ink);x+=advance_r;}
+  static const wchar_t kChars[12]={L'0',L'1',L'2',L'3',L'4',L'5',L'6',L'7',L'8',L'9',L'’',L'”'};
+  const float pad=std::ceil(advance_r);
+  const int cw=std::max(8,int(std::ceil(pad*2.f+4.f*f))),bh=std::max(8,int(digit_r*1.6f));
+  Bitmap image(cw,bh,PixelFormat32bppARGB);
+  Graphics g(&image);
+  g.SetSmoothingMode(SmoothingModeAntiAlias);
+  g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+  FontFamily family(L"Times New Roman");const auto* face=family.GetLastStatus()==Ok?&family:FontFamily::GenericSerif();
+  Font font(face,digit_r*1.25f,FontStyleRegular,UnitPixel);
+  SolidBrush shadow(Color(170,0,0,0)),ink(Color(255,64,214,64));
+  StringFormat format(StringFormat::GenericTypographic());format.SetAlignment(StringAlignmentCenter);
+  for(int i=0;i<12;++i){
+   const wchar_t one[2]={kChars[i],0};
+   g.Clear(Color(0,0,0,0));
+   g.DrawString(one,1,&font,RectF(2*f,2*f,pad*2.f,float(bh)),&format,&shadow);
+   g.DrawString(one,1,&font,RectF(0,0,pad*2.f,float(bh)),&format,&ink);
+   raster(image,glyph_cache[i],2500);
+   for(auto& q:glyph_cache[i]){q.x=(q.x-pad)/f;q.y/=f;q.w/=f;q.h/=f;}
   }
-  raster(image,glyphs,20000);drawn=text;drawn_h=height;drawn_f=f;
+  drawn_h=height;drawn_f=f;drawn.clear();
  }
- const float x0=float(width)*.5f+(222.f-320.f)*unit,y0=76.f*unit;
- for(auto q:glyphs){q.x=x0+q.x/drawn_f;q.y=y0+q.y/drawn_f;q.w/=drawn_f;q.h/=drawn_f;out.push_back(q);}
+ const float boss_bot=cv_srt_top_boss_bottom();
+ const float y0=boss_bot>0.f?std::max(76.f*unit,boss_bot-12.f*unit):76.f*unit;
+ if(text!=drawn||drawn_w!=width||std::fabs(y0-drawn_y0)>0.5f){
+  glyphs.clear();
+  const float total_w=float(text.size())*advance;
+  const float x0=float(width)*.5f-total_w*.5f;
+  float cx=x0+advance*.5f;
+  for(wchar_t c:text){
+   int idx=-1;
+   if(c>=L'0'&&c<=L'9')idx=c-L'0';
+   else if(c==L'’')idx=10;
+   else if(c==L'”')idx=11;
+   if(idx>=0){
+    for(auto q:glyph_cache[idx]){q.x+=cx;q.y+=y0;glyphs.push_back(q);}
+   }
+   cx+=advance;
+  }
+  drawn=text;drawn_w=width;drawn_y0=y0;
+ }
+ out.insert(out.end(),glyphs.begin(),glyphs.end());
 }
 }
 void CV_SCENE_FN_TIMER_DIGITS(ppu_context* ctx){

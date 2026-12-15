@@ -55,6 +55,7 @@ extern "C" const char* ppu_vfs_root = ".";
 #define CELL_OK              0
 #define CELL_FS_ENOENT       (-2147418106)   /* 0x80010006 -- was -2147418090, which is 0x80010016 = CELL_ENOTCONN, not ENOENT */
 #define CELL_FS_EISDIR       (-2147418094)   /* 0x80010012 */
+#define CELL_FS_EEXIST       (-2147418092)   /* 0x80010014 */
 #define CELL_FS_EIO          (-2147418111)
 #define CELL_FS_S_IFDIR      0x4000u
 #define CELL_FS_S_IFREG      0x8000u
@@ -690,15 +691,40 @@ static int host_mkdir_p(const char* path)
 
 /* cellFsMkdir(path, mode): create the guest directory on the host. A no-op stub
  * here silently breaks games that create then poll a dir (e.g. LBP's boot waits
- * for /dev_hdd0/game/<title>/USRDIR to appear). Create parents too. */
+ * for /dev_hdd0/game/<title>/USRDIR to appear). Create parents too.
+ *
+ * IMPORTANT: must return CELL_FS_EEXIST when the directory already exists (not
+ * CELL_OK). MT Framework's recursive mkdir loop (e.g. CVX's func_007829D0 in
+ * snddrv_stream_preparing_thread) restarts from the full path whenever
+ * cellFsMkdir returns 0, so returning CELL_OK on an existing directory causes
+ * an infinite 100%-CPU loop and deadlocks the main thread on the audio mutex. */
 static void cellFsMkdir(ppu_context* ctx)
 {
     char gpath[1024], hpath[1100];
     guest_strcpy(gpath, (uint32_t)ctx->gpr[3], sizeof gpath);
     host_path(hpath, sizeof hpath, gpath);
+
+    size_t len = strlen(hpath);
+    while (len > 1 && !(len == 3 && hpath[1] == ':') &&
+           (hpath[len - 1] == '/' || hpath[len - 1] == '\\')) {
+        hpath[--len] = 0;
+    }
+
+    if (len == 0) {
+        ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_ENOENT;
+        return;
+    }
+
+    struct stat st;
+    if (stat(hpath, &st) == 0) {
+        if (getenv("PS3_FSLOG")) fprintf(stderr, "[fs] mkdir '%s' -> '%s' (EEXIST)\n", gpath, hpath);
+        ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EEXIST;
+        return;
+    }
+
     int r = host_mkdir_p(hpath);
     if (getenv("PS3_FSLOG")) fprintf(stderr, "[fs] mkdir '%s' -> '%s' (%s)\n", gpath, hpath, r == 0 ? "OK" : "FAIL");
-    ctx->gpr[3] = CELL_OK;   /* existing dir is benign for boot */
+    ctx->gpr[3] = (r == 0) ? (uint64_t)CELL_OK : (uint64_t)(int64_t)CELL_FS_ENOENT;
 }
 static void cellFsRmdir(ppu_context* ctx)  { ctx->gpr[3] = CELL_OK; }
 static void cellFsUnlink(ppu_context* ctx) { ctx->gpr[3] = CELL_OK; }

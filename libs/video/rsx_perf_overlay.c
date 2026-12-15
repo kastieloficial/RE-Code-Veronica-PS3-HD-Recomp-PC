@@ -23,14 +23,14 @@
 #pragma comment(lib, "pdh.lib")
 #pragma comment(lib, "psapi.lib")
 
-enum { OV_FPS = 1, OV_MS = 2, OV_CPU = 4, OV_GPU = 8, OV_RAM = 16, OV_VRAM = 32, OV_SPU = 64, OV_RSX = 128 };
+enum { OV_FPS = 1, OV_MS = 2, OV_CPU = 4, OV_GPU = 8, OV_RAM = 16, OV_VRAM = 32, OV_SPU = 64, OV_RSX = 128, OV_PPU = 256, OV_GRAPH = 512 };
 
 static unsigned overlay_items(void)
 {
     const char* e = getenv("PERF_OVERLAY");
     static const struct { const char* id; unsigned bit; } k[] = {
         { "fps", OV_FPS }, { "ms", OV_MS }, { "cpu", OV_CPU }, { "gpu", OV_GPU }, { "ram", OV_RAM }, { "vram", OV_VRAM },
-        { "spu", OV_SPU }, { "rsx", OV_RSX } };
+        { "spu", OV_SPU }, { "rsx", OV_RSX }, { "ppu", OV_PPU }, { "graph", OV_GRAPH } };
     unsigned items = 0;
     while (e && *e) {
         const char* end = strchr(e, ',');
@@ -43,17 +43,30 @@ static unsigned overlay_items(void)
 }
 
 /* ---- the numbers -------------------------------------------------------- */
-static LARGE_INTEGER s_qpf, s_win_start;
+static LARGE_INTEGER s_qpf, s_win_start, s_last_ft;
 static unsigned s_win_frames;
 static unsigned s_present_start;
 static int s_present_valid;
-
+enum { FT_N = 240 };
+static float s_ft_ring[FT_N];
+static int s_ft_head, s_ft_count;
 
 void perf_overlay_frame(void)
 {
+    LARGE_INTEGER now;
     if (!s_qpf.QuadPart) {
         QueryPerformanceFrequency(&s_qpf); QueryPerformanceCounter(&s_win_start);
+        s_last_ft = s_win_start;
         s_present_valid = rsx_fsr31_present_count(&s_present_start) == 1;
+    } else {
+        QueryPerformanceCounter(&now);
+        const double dt_ms = (double)(now.QuadPart - s_last_ft.QuadPart) * 1000.0 / (double)s_qpf.QuadPart;
+        s_last_ft = now;
+        if (dt_ms > 0.0 && dt_ms < 1000.0) {
+            s_ft_ring[s_ft_head] = (float)dt_ms;
+            s_ft_head = (s_ft_head + 1) % FT_N;
+            if (s_ft_count < FT_N) s_ft_count++;
+        }
     }
     s_win_frames++;
 }
@@ -97,7 +110,7 @@ static DWORD WINAPI gpu_thread(LPVOID unused)
  * RSX the renderer ("rsx_render"): at 100% that side is what holds the frame
  * rate back. Sampled once a second on a thread of its own, since walking the
  * process's threads takes a millisecond or two. */
-static volatile LONG s_spu_pct = -1, s_rsx_pct = -1;
+static volatile LONG s_ppu_pct = -1, s_spu_pct = -1, s_rsx_pct = -1;
 static DWORD WINAPI threads_thread(LPVOID unused)
 {
     (void)unused;
@@ -114,7 +127,7 @@ static DWORD WINAPI threads_thread(LPVOID unused)
         Sleep(1000);
         QueryPerformanceCounter(&t1);
         const double wall = (double)(t1.QuadPart - t0.QuadPart) / (double)f.QuadPart; t0 = t1;
-        double spu = 0, rsx = 0; int n = 0;
+        double ppu = 0, spu = 0, rsx = 0; int n = 0;
         HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
         if (snap == INVALID_HANDLE_VALUE) continue;
         THREADENTRY32 te; te.dwSize = sizeof te;
@@ -131,7 +144,8 @@ static DWORD WINAPI threads_thread(LPVOID unused)
                 tid[n] = te.th32ThreadID; tot[n] = cpu; n++;
                 const double share = wall > 0 ? (double)(cpu - before) / 1e7 / wall : 0;
                 if (SUCCEEDED(get_desc(h, &name)) && name) {
-                    if (!wcsncmp(name, L"spu:", 4) || !wcsncmp(name, L"spurs:", 6)) { if (share > spu) spu = share; }
+                    if (!wcsncmp(name, L"ppu:", 4)) { if (share > ppu) ppu = share; }
+                    else if (!wcsncmp(name, L"spu:", 4) || !wcsncmp(name, L"spurs:", 6)) { if (share > spu) spu = share; }
                     else if (!wcscmp(name, L"rsx_render")) { if (share > rsx) rsx = share; }
                     LocalFree(name);
                 }
@@ -142,6 +156,7 @@ static DWORD WINAPI threads_thread(LPVOID unused)
         for (int i = 0; i < n; i++) { prev_tid[i] = tid[i]; prev_t[i] = tot[i]; }
         const int first = nprev == 0; nprev = n;
         if (first) continue;
+        InterlockedExchange(&s_ppu_pct, (LONG)(ppu > 1 ? 100 : ppu * 100 + 0.5));
         InterlockedExchange(&s_spu_pct, (LONG)(spu > 1 ? 100 : spu * 100 + 0.5));
         InterlockedExchange(&s_rsx_pct, (LONG)(rsx > 1 ? 100 : rsx * 100 + 0.5));
     }
@@ -199,7 +214,7 @@ static int cpu_pct(void)
 typedef struct { float r, g, b, a; } Px;   /* premultiplied */
 
 typedef struct { rsx_ui_quad* q; uint32_t n, cap; } QuadList;
-static QuadList s_panel, s_note, s_both;
+static QuadList s_panel, s_note, s_both, s_ft_label;
 static void put_quad(QuadList* l, float x, float y, float w, float h, uint32_t argb)
 {
     if (l->n == l->cap) {
@@ -262,8 +277,7 @@ static int overlay_corner(void)
 }
 static int overlay_column(void)
 {
-    const char* e = getenv("PERF_OVERLAY_LAYOUT");
-    return e && !_stricmp(e, "column");
+    return 1;
 }
 /* PERF_OVERLAY_SCALE: size against the default (0.5 to 2, 1 when unset).
  * PERF_OVERLAY_BG=0: the numbers alone, outlined, without the dark box. */
@@ -279,7 +293,8 @@ static int overlay_box(void)
     return !(e && e[0] == '0');
 }
 
-static int s_panel_h;   /* the panel's height and margin in pixels, 0 when none */
+static int s_panel_h, s_panel_w, s_panel_H;   /* panel geometry in pixels, 0 when none */
+static float s_panel_y;
 static void over(Px* p, float r, float g, float b, float a);
 
 /* ---- fonts ---------------------------------------------------------------
@@ -502,7 +517,174 @@ static void build(uint32_t bw, uint32_t bh, int corner, int column, float scale,
     const float oy = (corner & 2) ? (float)bh - margin - H : (float)margin;
     emit_image(&s_panel, img, W, H, ox, oy);
     s_panel_h = H + margin;
+    s_panel_w = W; s_panel_H = H; s_panel_y = oy;
     free(img);
+}
+
+/* Cached "FRAME TIME" header quads (rebuilt only when layout/scale/box changes). */
+static void ensure_ft_label(float lx, float ly, float s, int box)
+{
+    static float c_lx = -1.0f, c_ly = -1.0f, c_s = -1.0f;
+    static int c_box = -1;
+    if (s_ft_label.n && c_lx == lx && c_ly == ly && c_s == s && c_box == box) return;
+    s_ft_label.n = 0;
+    c_lx = lx; c_ly = ly; c_s = s; c_box = box;
+
+    const int font_px = (int)lroundf(12.0f * s);
+    const int H = (int)lroundf(16.0f * s);
+    if (font_px < 6 || H < 8) return;
+    HDC dc = CreateCompatibleDC(NULL);
+    HFONT font = font_label(font_px);
+    HGDIOBJ old_font = SelectObject(dc, font);
+    const wchar_t* lbl = L"FRAME TIME";
+    const int len = (int)wcslen(lbl);
+    SIZE sz = { 0, 0 };
+    GetTextExtentPoint32W(dc, lbl, len, &sz);
+    const int pad = box ? 1 : 2;
+    const int W = sz.cx + pad * 2;
+    BITMAPINFO bi = { { sizeof(BITMAPINFOHEADER), W, -H, 1, 32, BI_RGB } };
+    void* bits = NULL;
+    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (bmp && bits) {
+        HGDIOBJ old_bmp = SelectObject(dc, bmp);
+        memset(bits, 0, (size_t)W * H * 4);
+        SetBkMode(dc, TRANSPARENT); SetTextColor(dc, RGB(255, 255, 255));
+        TEXTMETRICW tm; memset(&tm, 0, sizeof tm);
+        GetTextMetricsW(dc, &tm);
+        TextOutW(dc, pad, (H - tm.tmHeight) / 2, lbl, len);
+        GdiFlush();
+        Px* img = (Px*)calloc((size_t)W * H, sizeof(Px));
+        const unsigned char* m = (const unsigned char*)bits;
+        if (img) {
+            if (!box) {
+                const int rad = s > 1.4f ? 2 : 1;
+                for (int y = 0; y < H; y++)
+                    for (int x = 0; x < W; x++) {
+                        float a = 0;
+                        for (int dy = -rad; dy <= rad; dy++)
+                            for (int dx = -rad; dx <= rad; dx++) {
+                                const int xx = x + dx, yy = y + dy;
+                                if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+                                const float c = m[((size_t)yy * W + xx) * 4 + 1] / 255.0f;
+                                if (c > a) a = c;
+                            }
+                        if (a > 0) over(&img[(size_t)y * W + x], 0, 0, 0, a * 0.85f);
+                    }
+            }
+            for (int i = 0; i < W * H; i++) {
+                const float c = m[i * 4 + 1] / 255.0f;
+                if (c > 0) over(&img[i], 194, 184, 171, c);
+            }
+            emit_image(&s_ft_label, img, W, H, floorf(lx), floorf(ly));
+            free(img);
+        }
+        SelectObject(dc, old_bmp);
+        DeleteObject(bmp);
+    }
+    SelectObject(dc, old_font);
+    DeleteObject(font);
+    DeleteDC(dc);
+}
+
+/* Lightweight frame-time line graph emitted directly as flat GPU quads
+ * (~125 quads/frame, zero GDI / bitmap rasterization). Returns extra height
+ * reserved above the bottom-right corner when corner == 3. */
+static int emit_graph(QuadList* dst, uint32_t bw, uint32_t bh, int corner, int column, float scale, int box)
+{
+    const float s = (bh / 720.0f < 0.75f ? 0.75f : bh / 720.0f) * scale;
+    const float margin = floorf(14.0f * s + 0.5f);
+    const float gap_y = floorf(4.0f * s + 0.5f);
+    const float label_h = floorf(16.0f * s + 0.5f);
+    const float gh = floorf(56.0f * s + 0.5f);
+    float gw = floorf(200.0f * s + 0.5f);
+    if (s_panel.n && s_panel_w > 0) {
+        if (column) {
+            gw = (float)s_panel_w;
+            if (gw < floorf(150.0f * s + 0.5f)) gw = floorf(150.0f * s + 0.5f);
+        } else {
+            gw = fminf((float)s_panel_w, floorf(220.0f * s + 0.5f));
+            if (gw < floorf(160.0f * s + 0.5f)) gw = floorf(160.0f * s + 0.5f);
+        }
+    }
+    const float gx = (corner & 1) ? (float)bw - margin - gw : margin;
+    float gy;
+    if (corner & 2)
+        gy = s_panel.n ? (s_panel_y - gap_y - gh) : ((float)bh - margin - gh);
+    else
+        gy = s_panel.n ? (s_panel_y + (float)s_panel_H + gap_y) : margin;
+
+    if (box) {
+        put_quad(dst, gx, gy, gw, gh, 0xDC221C1Eu);
+        const float tick = fmaxf(6.0f, floorf(9.0f * s + 0.5f));
+        const uint32_t tc = 0xCCE1D6C8u;
+        put_quad(dst, gx, gy, tick, 1.0f, tc);
+        put_quad(dst, gx, gy + 1.0f, 1.0f, tick - 1.0f, tc);
+        put_quad(dst, gx + gw - tick, gy, tick, 1.0f, tc);
+        put_quad(dst, gx + gw - 1.0f, gy + 1.0f, 1.0f, tick - 1.0f, tc);
+        put_quad(dst, gx, gy + gh - 1.0f, tick, 1.0f, tc);
+        put_quad(dst, gx, gy + gh - tick, 1.0f, tick - 1.0f, tc);
+        put_quad(dst, gx + gw - tick, gy + gh - 1.0f, tick, 1.0f, tc);
+        put_quad(dst, gx + gw - 1.0f, gy + gh - tick, 1.0f, tick - 1.0f, tc);
+    }
+
+    const float pad = floorf(5.0f * s + 0.5f);
+    ensure_ft_label(gx + pad, gy + floorf(3.0f * s + 0.5f), s, box);
+    for (uint32_t i = 0; i < s_ft_label.n; i++) {
+        const rsx_ui_quad* q = &s_ft_label.q[i];
+        put_quad(dst, q->x, q->y, q->w, q->h, q->argb);
+    }
+
+    const float px = gx + pad, py = gy + label_h + floorf(3.0f * s + 0.5f);
+    const float pw = gw - 2.0f * pad, ph = gh - label_h - floorf(3.0f * s + 0.5f) - pad;
+    if (pw < 8.0f || ph < 6.0f) return (int)(gh + gap_y);
+
+    /* MSI Afterburner-style 0..50 ms fixed scale: razor-flat when smooth,
+     * crisp 1 px needle spikes on stutters. */
+    float avg_ms = 16.67f;
+    if (s_ft_count > 0) {
+        const int take = s_ft_count < 30 ? s_ft_count : 30;
+        float sum = 0.0f;
+        for (int i = 0; i < take; i++) {
+            const int idx = (s_ft_head - 1 - i + FT_N) % FT_N;
+            sum += s_ft_ring[idx];
+        }
+        avg_ms = sum / (float)take;
+    }
+    const float max_ms = 50.0f;
+    const float ref_ms = 16.67f;
+    const float thick = s >= 2.5f ? 1.5f : 1.0f;
+
+    /* Reference line (16.7 ms = 60 FPS) and subtle baseline */
+    const float ref_y = floorf(py + ph - thick - (ref_ms / max_ms) * (ph - thick));
+    put_quad(dst, px, ref_y, pw, 1.0f, 0x22FFFFFFu);
+    put_quad(dst, px, floorf(py + ph - 1.0f), pw, 1.0f, 0x1AFFFFFFu);
+
+    if (s_ft_count > 1) {
+        const int cnt = s_ft_count;
+        const int oldest = (s_ft_head - cnt + FT_N) % FT_N;
+        float prev_y = 0.0f;
+        for (int i = 0; i < cnt; i++) {
+            const float ms = s_ft_ring[(oldest + i) % FT_N];
+            float norm = ms / max_ms;
+            if (norm < 0.0f) norm = 0.0f;
+            if (norm > 1.0f) norm = 1.0f;
+            const float y = floorf(py + ph - thick - norm * (ph - thick) + 0.5f);
+            const float x0 = floorf(px + ((float)(FT_N - cnt + i) * pw) / (float)FT_N);
+            const float x1 = floorf(px + ((float)(FT_N - cnt + i + 1) * pw) / (float)FT_N);
+            const float seg_w = fmaxf(1.0f, x1 - x0);
+            uint32_t col = 0xFF9FD3A4u;   /* mint green matching FPS */
+            if (ms > 33.3f) col = 0xFFD6082Eu;
+            else if (ms > 20.0f && ms > avg_ms * 1.6f) col = 0xFFE6B450u;
+            if (i > 0 && fabsf(y - prev_y) > 0.5f) {
+                const float y_top = fminf(y, prev_y);
+                const float y_bot = fmaxf(y, prev_y) + thick;
+                put_quad(dst, x0, y_top, thick, y_bot - y_top, col);
+            }
+            put_quad(dst, x0, y, seg_w, thick, col);
+            prev_y = y;
+        }
+    }
+    return s_panel.n ? (int)(gh + gap_y) : (int)(gh + margin);
 }
 
 /* ---- the shader loading note ---------------------------------------------
@@ -761,7 +943,7 @@ const rsx_ui_quad* perf_overlay_quads(uint32_t w, uint32_t h, uint32_t* count)
     else {
         if ((items & OV_GPU) && !gpu) gpu = CreateThread(NULL, 0, gpu_thread, NULL, 0, NULL);
         static HANDLE threads;
-        if ((items & (OV_SPU | OV_RSX)) && !threads) threads = CreateThread(NULL, 0, threads_thread, NULL, 0, NULL);
+        if ((items & (OV_PPU | OV_SPU | OV_RSX)) && !threads) threads = CreateThread(NULL, 0, threads_thread, NULL, 0, NULL);
         const ULONGLONG now = GetTickCount64();
         if (items != last_items || corner != last_corner || column != last_column || box != last_box || scale != last_scale
             || w != last_w || h != last_h || now - last_build >= 500) {
@@ -784,7 +966,7 @@ const rsx_ui_quad* perf_overlay_quads(uint32_t w, uint32_t h, uint32_t* count)
             static int cpu = -1;
             const int c = cpu_pct();
             if (c >= 0) cpu = c;
-            Seg segs[8]; int n = 0;
+            Seg segs[10]; int n = 0;
             memset(segs, 0, sizeof segs);
             /* Left: real renders. Right: measured real+generated Presents. Frame
              * time remains the real render interval, never the generated one. */
@@ -802,23 +984,38 @@ const rsx_ui_quad* perf_overlay_quads(uint32_t w, uint32_t h, uint32_t* count)
                                   else wcscpy(segs[n].value, L"-");
                                   n++; }
             if (items & OV_VRAM) { wcscpy(segs[n].label, L"VRAM"); swprintf(segs[n].value, 24, L"%.0f MB", vram_used() / 1048576.0); n++; }
+            if (items & OV_PPU) { const LONG v = s_ppu_pct; wcscpy(segs[n].label, L"PPU");
+                                  if (v >= 0) swprintf(segs[n].value, 24, L"%ld%%", v); else wcscpy(segs[n].value, L"-"); n++; }
             if (items & OV_SPU) { const LONG v = s_spu_pct; wcscpy(segs[n].label, L"SPU");
                                   if (v >= 0) swprintf(segs[n].value, 24, L"%ld%%", v); else wcscpy(segs[n].value, L"-"); n++; }
             if (items & OV_RSX) { const LONG v = s_rsx_pct; wcscpy(segs[n].label, L"RSX");
                                   if (v >= 0) swprintf(segs[n].value, 24, L"%ld%%", v); else wcscpy(segs[n].value, L"-"); n++; }
-            if (n) build(w, h, corner, column, scale, box, segs, n); else { s_panel.n = 0; s_panel_h = 0; }   /* "ms" alone shows nothing */
+            if (n) build(w, h, corner, column, scale, box, segs, n); else { s_panel.n = 0; s_panel_h = 0; s_panel_w = 0; }   /* "ms" alone shows nothing */
             last_items = items; last_corner = corner; last_column = column; last_box = box; last_scale = scale;
             last_w = w; last_h = h; last_build = now;
         }
     }
-    /* the notes sit bottom right: above the panel when it is there too */
-    uint32_t nn = 0;
-    const rsx_ui_quad* nq = note_quads(w, h, s_panel.n && corner == 3 ? s_panel_h : 0, &nn);
-    if (!s_panel.n) { *count = nn; return nq; }
-    if (!nn) { *count = s_panel.n; return s_panel.q; }
-    /* both: the panel, then the note */
+    const int show_graph = (items & OV_GRAPH) && s_qpf.QuadPart;
+    if (!show_graph) {
+        /* the notes sit bottom right: above the panel when it is there too */
+        uint32_t nn = 0;
+        const rsx_ui_quad* nq = note_quads(w, h, s_panel.n && corner == 3 ? s_panel_h : 0, &nn);
+        if (!s_panel.n) { *count = nn; return nq; }
+        if (!nn) { *count = s_panel.n; return s_panel.q; }
+        /* both: the panel, then the note */
+        s_both.n = 0;
+        for (uint32_t i = 0; i < s_panel.n; i++) { const rsx_ui_quad* q = &s_panel.q[i]; put_quad(&s_both, q->x, q->y, q->w, q->h, q->argb); }
+        for (uint32_t i = 0; i < nn; i++) { const rsx_ui_quad* q = &nq[i]; put_quad(&s_both, q->x, q->y, q->w, q->h, q->argb); }
+        *count = s_both.n;
+        return s_both.q;
+    }
+    /* Panel + live frame-time graph + optional notes */
     s_both.n = 0;
     for (uint32_t i = 0; i < s_panel.n; i++) { const rsx_ui_quad* q = &s_panel.q[i]; put_quad(&s_both, q->x, q->y, q->w, q->h, q->argb); }
+    const int graph_h = emit_graph(&s_both, w, h, corner, column, scale, box);
+    uint32_t nn = 0;
+    const int note_base = (corner == 3) ? ((s_panel.n ? s_panel_h : 0) + graph_h) : 0;
+    const rsx_ui_quad* nq = note_quads(w, h, note_base, &nn);
     for (uint32_t i = 0; i < nn; i++) { const rsx_ui_quad* q = &nq[i]; put_quad(&s_both, q->x, q->y, q->w, q->h, q->argb); }
     *count = s_both.n;
     return s_both.q;

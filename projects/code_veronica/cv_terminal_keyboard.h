@@ -30,18 +30,15 @@ struct KeyPos { uint16_t col, row; };
 inline std::atomic<uint64_t> last_active_ms{0};
 
 inline bool enabled() {
-    static const bool on = [] {
-        const char* e = std::getenv("CV_TERMINAL_KEYBOARD");
-        return e && std::strcmp(e, "1") == 0;
-    }();
-    return on;
+    const char* e = std::getenv("CV_TERMINAL_KEYBOARD");
+    return e && std::strcmp(e, "1") == 0;
 }
 
 inline bool is_typing_vk(int vk) {
     return (vk >= '0' && vk <= '9') ||
            (vk >= 'A' && vk <= 'Z') ||
            (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) ||
-           vk == VK_BACK || vk == VK_RETURN;
+           vk == VK_BACK || vk == VK_RETURN || vk == VK_ESCAPE;
 }
 
 // Consumes A-Z, 0-9, Backspace and Enter from gameplay pad mapping while the
@@ -74,6 +71,7 @@ inline bool map_vk_to_grid(int vk, KeyPos& out) {
     if (vk >= 'R' && vk <= 'Z') { out = { uint16_t(vk - 'R'), 3 }; return true; }
     if (vk == VK_BACK)          { out = { 9, 1 }; return true; }
     if (vk == VK_RETURN)        { out = { 9, 2 }; return true; }
+    if (vk == VK_ESCAPE)        { out = { 0, 1 }; return true; }
     return false;
 }
 
@@ -150,9 +148,7 @@ inline void terminal_main_hook(ppu_context* ctx) {
 }
 
 inline void register_hook() {
-    if (enabled()) {
-        ppu_register_function(CV_TERMINAL_MAIN_ADDR, terminal_main_hook);
-    }
+    ppu_register_function(CV_TERMINAL_MAIN_ADDR, terminal_main_hook);
 }
 
 } // namespace cv_terminal_keyboard

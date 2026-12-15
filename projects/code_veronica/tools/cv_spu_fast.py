@@ -26,48 +26,19 @@ static inline void cv_spu_ls_wr32(spu_context* ctx, uint32_t a, uint32_t v) {
     memcpy(ctx->ls + (a & SPU_LS_MASK), &v, 4);
 }
 
+extern void spu_dma_direct(spu_context* ctx, uint32_t lsa, uint64_t ea,
+                           uint32_t size, uint32_t tag, uint32_t cmd);
+extern void spu_dma_get_direct_wait(spu_context* ctx, uint32_t lsa, uint64_t ea,
+                                    uint32_t size, uint32_t tag);
+
 static inline void cv_spu_dma_loop(spu_context* ctx, uint32_t lsa, uint64_t ea,
                                    uint32_t size, uint32_t tag, uint32_t cmd) {
-    while (size != 0u) {
-        uint32_t align = (lsa | (uint32_t)ea) & 15u;
-        uint32_t chunk;
-        if (align == 0u && size >= 16u) {
-            chunk = (size > 16384u) ? 16384u : (size & ~15u);
-        } else if ((align & 7u) == 0u && size >= 8u) {
-            chunk = 8u;
-        } else if ((align & 3u) == 0u && size >= 4u) {
-            chunk = 4u;
-        } else if ((align & 1u) == 0u && size >= 2u) {
-            chunk = 2u;
-        } else {
-            chunk = 1u;
-        }
-        u128 v_lsa = { ._u32 = { lsa, 0, 0, 0 } };
-        u128 v_eah = { ._u32 = { (uint32_t)(ea >> 32), 0, 0, 0 } };
-        u128 v_eal = { ._u32 = { (uint32_t)ea, 0, 0, 0 } };
-        u128 v_sz  = { ._u32 = { chunk, 0, 0, 0 } };
-        u128 v_tag = { ._u32 = { tag, 0, 0, 0 } };
-        u128 v_cmd = { ._u32 = { cmd, 0, 0, 0 } };
-        spu_wrch(ctx, MFC_LSA,   v_lsa);
-        spu_wrch(ctx, MFC_EAH,   v_eah);
-        spu_wrch(ctx, MFC_EAL,   v_eal);
-        spu_wrch(ctx, MFC_Size,  v_sz);
-        spu_wrch(ctx, MFC_TagID, v_tag);
-        spu_wrch(ctx, MFC_Cmd,   v_cmd);
-        lsa  += chunk;
-        ea   += chunk;
-        size -= chunk;
-    }
+    spu_dma_direct(ctx, lsa, ea, size, tag, cmd);
 }
 
 static inline void cv_spu_dma_get_wait(spu_context* ctx, uint32_t lsa, uint64_t ea,
                                        uint32_t size, uint32_t tag) {
-    cv_spu_dma_loop(ctx, lsa, ea, size, tag, 64u);
-    u128 v_mask = { ._u32 = { 1u << tag, 0, 0, 0 } };
-    u128 v_upd  = { ._u32 = { 2u, 0, 0, 0 } };
-    spu_wrch(ctx, MFC_WrTagMask,   v_mask);
-    spu_wrch(ctx, MFC_WrTagUpdate, v_upd);
-    (void)spu_rdch(ctx, MFC_RdTagStat);
+    spu_dma_get_direct_wait(ctx, lsa, ea, size, tag);
 }
 
 static void cv_native_spu_0009_00020D38(spu_context* ctx) {
@@ -215,6 +186,123 @@ static void cv_native_spu_0009_0001C0E0(spu_context* ctx) {
     ctx->gpr[81] = cv_spu_splat32(8192u);
     __attribute__((musttail)) return spu_0009_at_00940C00_spu_func_0001C1D0(ctx);
 }
+
+static void cv_native_spu_0009_0001C320(spu_context* ctx) {
+    const uint32_t cur = ctx->gpr[24]._u32[0];
+    const uint32_t cmd = ctx->gpr[86]._u32[0];
+    cv_spu_ls_wr32(ctx, cur + 0u, 0x00041808u);
+    cv_spu_ls_wr32(ctx, cur + 4u, 0u);
+    cv_spu_ls_wr32(ctx, cmd + 8u, cur + 8u);
+    __attribute__((musttail)) return spu_0009_at_00940C00_spu_func_0001C368(ctx);
+}
+
+static void cv_native_spu_0009_00016260(spu_context* ctx) {
+    if (ctx->ls[0x3A370u] != 0u) {
+        __attribute__((musttail)) return spu_0009_at_00940C00_spu_func_00016510(ctx);
+    }
+    const uint32_t r1 = ctx->gpr[1]._u32[0];
+    const uint32_t idx = cv_spu_ls_rd32(ctx, r1 + 0xFECu);
+    ctx->gpr[12] = cv_spu_splat32(idx);
+    const uint32_t base = r1 + 32u + idx * 12u;
+    const uint32_t cur = cv_spu_ls_rd32(ctx, base + 0x3D0u);
+    cv_spu_ls_wr32(ctx, base + 0x3D0u, cur + 8u);
+    const uint32_t lim = cv_spu_ls_rd32(ctx, base + 0x3D4u);
+    ctx->gpr[9] = cv_spu_splat32(cur);
+    if (lim <= cur) {
+        __attribute__((musttail)) return spu_0009_at_00940C00_spu_func_00016488(ctx);
+    }
+    __attribute__((musttail)) return spu_0009_at_00940C00_spu_func_000162C4(ctx);
+}
+
+static void cv_native_spu_0009_000162DC(spu_context* ctx) {
+    cv_spu_ls_wr32(ctx, 0x22D90u, cv_spu_ls_rd32(ctx, 0x22D90u) + 1u);
+    const uint32_t ea0 = ctx->gpr[9]._u32[0];
+    if (ea0 == 0u) {
+        __attribute__((musttail)) return spu_0009_at_00940C00_spu_func_00016510(ctx);
+    }
+    const uint32_t ls0 = (ea0 & 15u) + cv_spu_ls_rd32(ctx, 0x22DC0u);
+    cv_spu_dma_get_wait(ctx, ls0, (uint64_t)ea0, 8u, 4u);
+    const uint32_t ea1 = cv_spu_ls_rd32(ctx, ls0 + 4u);
+    const uint32_t ls1 = (ea1 & 15u) + cv_spu_ls_rd32(ctx, 0x22DD0u);
+    ctx->gpr[91] = cv_spu_splat32(ls1);
+    cv_spu_dma_get_wait(ctx, ls1, (uint64_t)ea1, 128u, 5u);
+    const uint32_t prev_ls = ctx->gpr[90]._u32[0];
+    if (prev_ls == 0u) {
+        __attribute__((musttail)) return spu_0009_at_00940C00_spu_func_00017568(ctx);
+    }
+    const uint32_t w_new = cv_spu_ls_rd32(ctx, ls1);
+    const uint32_t w_old = cv_spu_ls_rd32(ctx, prev_ls);
+    if (((w_new >> 8) & 0xF0u) == ((w_old >> 8) & 0xF0u)) {
+        __attribute__((musttail)) return spu_0009_at_00940C00_spu_func_000192B8(ctx);
+    }
+    ctx->gpr[80] = cv_spu_splat32(cv_spu_ls_rd32(ctx, prev_ls + 12u));
+    __attribute__((musttail)) return spu_0009_at_00940C00_spu_func_000163B8(ctx);
+}
+
+static inline void cv_spu_call_state(spu_context* ctx, void (*fn)(spu_context*),
+                                     uint32_t state, uint32_t val, uint32_t ret_pc) {
+    int32_t _si = (int32_t)ctx->image_id;
+    ctx->gpr[3] = cv_spu_splat32(state);
+    ctx->gpr[4] = cv_spu_splat32(val);
+    ctx->gpr[0] = spu_link(ret_pc);
+    ctx->host_depth++;
+    fn(ctx);
+    if (__builtin_expect(g_spu_trampoline_fn != 0 || (ctx->pc & SPU_LS_MASK) != (ret_pc & SPU_LS_MASK), 0))
+        spu_drain_call(ctx, ret_pc);
+    ctx->host_depth--;
+    if (__builtin_expect((int32_t)ctx->image_id != _si, 0))
+        spu_img_restore(ctx, _si);
+}
+
+static void cv_native_spu_0009_00017730(spu_context* ctx);
+
+static void cv_native_spu_0009_00017670(spu_context* ctx) {
+    const uint32_t r91 = ctx->gpr[91]._u32[0];
+    const uint32_t state = ctx->gpr[1]._u32[0] + 464u;
+    uint32_t v;
+    v = cv_spu_ls_rd32(ctx, r91 + 4u);
+    if (cv_spu_ls_rd32(ctx, state + 0x08u) != v)
+        cv_spu_call_state(ctx, spu_0009_at_00940C00_spu_func_0000C3D8, state, v, 0x17690u);
+    v = cv_spu_ls_rd32(ctx, r91 + 8u);
+    if (cv_spu_ls_rd32(ctx, state + 0x0Cu) != v)
+        cv_spu_call_state(ctx, spu_0009_at_00940C00_spu_func_0000A170, state, v, 0x176A8u);
+    v = cv_spu_ls_rd32(ctx, r91 + 16u);
+    if (cv_spu_ls_rd32(ctx, state + 0x14u) != v)
+        cv_spu_call_state(ctx, spu_0009_at_00940C00_spu_func_00009510, state, v, 0x176B8u);
+    v = cv_spu_ls_rd32(ctx, r91 + 12u);
+    if (cv_spu_ls_rd32(ctx, state + 0x10u) != v)
+        cv_spu_call_state(ctx, spu_0009_at_00940C00_spu_func_0000E7D0, state, v, 0x176C8u);
+
+    const uint32_t ea  = cv_spu_ls_rd32(ctx, r91 + 12u);
+    const uint32_t r87 = cv_spu_ls_rd32(ctx, r91 + 20u);
+    ctx->gpr[80] = cv_spu_splat32(ea);
+    ctx->gpr[87] = cv_spu_splat32(r87);
+    if (ea != cv_spu_ls_rd32(ctx, 0x231A0u)) {
+        const uint32_t dst = (ea & 15u) + cv_spu_ls_rd32(ctx, 0x231C0u);
+        cv_spu_ls_wr32(ctx, 0x231B0u, dst);
+        cv_spu_dma_get_wait(ctx, dst, (uint64_t)ea, 16u, 22u);
+        cv_spu_ls_wr32(ctx, 0x231A0u, ea);
+    }
+    __attribute__((musttail)) return cv_native_spu_0009_00017730(ctx);
+}
+
+static void cv_native_spu_0009_00017730(spu_context* ctx) {
+    const uint32_t r91 = ctx->gpr[91]._u32[0];
+    const uint32_t r8  = cv_spu_ls_rd32(ctx, 0x231B0u);
+    cv_spu_ls_wr32(ctx, r91 + 12u, r8);
+    ctx->gpr[8]  = cv_spu_splat32(r8);
+    ctx->gpr[84] = cv_spu_splat32(1u);
+    const uint32_t w = cv_spu_ls_rd32(ctx, r8);
+    ctx->gpr[25] = cv_spu_splat32(w);
+    const uint32_t idx = (((w << 21) >> 24) - 1u);
+    switch (idx) {
+        case 0u: __attribute__((musttail)) return spu_0009_at_00940C00_spu_func_0001C000(ctx);
+        case 1u: __attribute__((musttail)) return spu_0009_at_00940C00_spu_func_0001CC88(ctx);
+        case 2u: __attribute__((musttail)) return spu_0009_at_00940C00_spu_func_0001CC78(ctx);
+        case 3u: __attribute__((musttail)) return spu_0009_at_00940C00_spu_func_0001CC80(ctx);
+        default: __attribute__((musttail)) return spu_0009_at_00940C00_spu_func_0001C008(ctx);
+    }
+}
 """
 
 NATIVE_SPU_0009_OVERRIDES = {
@@ -222,6 +310,11 @@ NATIVE_SPU_0009_OVERRIDES = {
     "00020D38": "cv_native_spu_0009_00020D38(ctx);",
     "00020DF0": "cv_native_spu_0009_00020D38(ctx);",
     "0001C0E0": "__attribute__((musttail)) return cv_native_spu_0009_0001C0E0(ctx);",
+    "0001C320": "__attribute__((musttail)) return cv_native_spu_0009_0001C320(ctx);",
+    "00016260": "__attribute__((musttail)) return cv_native_spu_0009_00016260(ctx);",
+    "000162DC": "__attribute__((musttail)) return cv_native_spu_0009_000162DC(ctx);",
+    "00017670": "__attribute__((musttail)) return cv_native_spu_0009_00017670(ctx);",
+    "00017730": "__attribute__((musttail)) return cv_native_spu_0009_00017730(ctx);",
 }
 
 # Hoist cache-hit early-outs above the 11..41 register stack spill prologues

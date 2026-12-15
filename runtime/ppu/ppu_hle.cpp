@@ -181,6 +181,68 @@ extern "C" void ppu_prof_stamp(void* ctx, unsigned lr);
 extern "C" uint32_t ppu_prof_resolve_host(void* ra);
 extern "C" void ps3_hle_call_inner(uint32_t nid, ppu_context* ctx)
 {
+    /* Fast path for steady-state HLE calls (~6% of main PPU CPU):
+     * skips per-call binary search in ppu_prof_resolve_host, 10 diagnostic
+     * env-var checks, redundant TOC spills, and linear g_ctx / NID table
+     * scans via a lock-free thread-local 256-entry direct-mapped cache.
+     * Set CV_FAST_DISPATCH=0 to force the full path for A/B testing. */
+    {
+        static int s_hle_diag = -1;
+        if (s_hle_diag < 0) {
+            const char* fd = getenv("CV_FAST_DISPATCH");
+            int off = (fd && *fd == '0');
+            s_hle_diag = (off
+                || getenv("HLE_BT_EVERY") || getenv("YDKJ_TUNERFIX")
+                || getenv("PS3_HLE_TRACE") || getenv("PS3_HLE_ARGS")
+                || getenv("PS3_EXIT_CHAIN") || getenv("FLOW_NOSPILL")
+                || getenv("YDKJ_FORCE_HLE") || getenv("SPURS_TRACE")
+                || getenv("PS3_HLE_PTRCHECK") || getenv("PS3_PROF")) ? 1 : 0;
+        }
+        if (!s_hle_diag && nid != 0xE6F2C1E7u && nid != 0xD0B1D189u && nid != 0xDC09357Eu) {
+            struct HleCacheEntry {
+                uint32_t    nid;
+                uint8_t     kind; /* 1 = ctx, 2 = generic */
+                const char* name;
+                void*       fn;
+            };
+            static PPU_THREAD_LOCAL HleCacheEntry s_hle_cache[256];
+            uint32_t slot = ((nid * 2654435761u) >> 24) & 255u;
+            HleCacheEntry& ce = s_hle_cache[slot];
+            if (ce.nid != nid || ce.kind == 0) {
+                if (prx_resolve_export(nid) == 0) {
+                    uint8_t k = 0; const char* nm = nullptr; void* f = nullptr;
+                    for (uint32_t i = 0; i < g_ctx_count; i++) {
+                        if (g_ctx[i].nid == nid) { k = 1; nm = g_ctx[i].name; f = (void*)g_ctx[i].fn; break; }
+                    }
+                    if (!k && g_hle_inited) {
+                        ps3_nid_entry* e = ps3_nid_table_find(&g_hle_nids, nid);
+                        if (e && e->handler) { k = 2; nm = e->name; f = e->handler; }
+                    }
+                    if (k) { ce.nid = nid; ce.kind = k; ce.name = nm; ce.fn = f; }
+                }
+            }
+            if (ce.nid == nid && ce.kind != 0) {
+                if (ppu_gcm_pump) ppu_gcm_pump();
+                const uint64_t toc = ctx->gpr[2];
+                const uint64_t sp  = ctx->gpr[1];
+                vm_write64(sp + 0x28, toc);
+                g_last_hle_nid  = nid;
+                g_last_hle_name = ce.name;
+                unsigned t = (unsigned)ctx->thread_id;
+                if (t < PS3_HLE_INFLIGHT_MAX) g_hle_inflight[t] = ce.name;
+                if (ce.kind == 1) {
+                    ((hle_ctx_fn)ce.fn)(ctx);
+                } else {
+                    ctx->gpr[3] = ((hle_generic)ce.fn)(
+                        ctx->gpr[3], ctx->gpr[4], ctx->gpr[5], ctx->gpr[6],
+                        ctx->gpr[7], ctx->gpr[8], ctx->gpr[9], ctx->gpr[10]);
+                }
+                ctx->gpr[2] = toc;
+                if (t < PS3_HLE_INFLIGHT_MAX) g_hle_inflight[t] = nullptr;
+                return;
+            }
+        }
+    }
     /* HLE_BT_EVERY=<n>: dump the calling thread's guest stack every nth HLE
      * call it makes. WAITBT_EVERY only samples threads that are blocking on an
      * event queue, which misses a thread that stops looping while it is BUSY --

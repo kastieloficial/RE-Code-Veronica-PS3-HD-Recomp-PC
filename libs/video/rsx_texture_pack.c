@@ -520,6 +520,12 @@ static DWORD WINAPI dump_thread(LPVOID arg)
 int texpack_dump_wanted(uint64_t hash)
 {
     paths();
+    /* Skip textures that already have a replacement in the user's texture pack
+     * (including subfolders), so visited-room dumps only export unreplaced ones. */
+    if (texpack_replace_on()) {
+        int rep = texpack_lookup(hash);
+        if (rep != 0) return 0;
+    }
     AcquireSRWLockExclusive(&s_dlock);
     if (!s_dumped_listed) {   /* what earlier sessions wrote is not written again */
         s_dumped_listed = 1;

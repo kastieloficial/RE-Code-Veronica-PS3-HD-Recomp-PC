@@ -513,6 +513,41 @@ LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){switch(msg){
 }
 void cv_save_library_frame(ppu_context* ctx,bool gameplay,bool title){
  const int now=tf::context_of(gameplay,title&&!gameplay);context=now;available=now!=tf::CTX_NONE;
+ // Opt-in headless/automated benchmark mode (CV_BENCH_SAVE=<0-based index>, CV_BENCH_SECONDS=<N>).
+ if(const char* bsave=std::getenv("CV_BENCH_SAVE");bsave&&*bsave){
+  static int bench_state=0; // 0=waiting to load, 1=loaded waiting gameplay, 2=measuring
+  static ULONGLONG bench_t0=0;
+  if(bench_state==0&&now!=tf::CTX_NONE&&mapped(state+0x8c,slot_size)&&mapped(state+0x34,common_size)){
+   const int idx=std::atoi(bsave);
+   refresh();
+   if(idx>=0&&idx<int(entries.size())){
+    Data d;
+    if(read(entries[idx],d)&&valid_slot(d)&&restore(ctx,d)){
+     if(now==tf::CTX_TITLE)cv_title_shortcut_started("bench save");
+     std::fprintf(stderr,"[BENCH] auto-loaded save #%d (stage=%u room=%u var=%u)\n",idx,entries[idx].stage,entries[idx].room,entries[idx].variant);
+     std::fflush(stderr);
+     bench_state=1;
+     return;
+    }
+   }
+   std::fprintf(stderr,"[BENCH] save #%d not found (entries=%zu), exiting\n",idx,entries.size());
+   std::fflush(stderr);
+   ExitProcess(2);
+  }else if(bench_state==1&&now==tf::CTX_GAMEPLAY){
+   bench_t0=GetTickCount64();
+   bench_state=2;
+   std::fprintf(stderr,"[BENCH] gameplay started, measuring...\n");
+   std::fflush(stderr);
+  }else if(bench_state==2){
+   const char* bsec=std::getenv("CV_BENCH_SECONDS");
+   const ULONGLONG limit=ULONGLONG(std::max(3,bsec?std::atoi(bsec):15))*1000ull;
+   if(GetTickCount64()-bench_t0>=limit){
+    std::fprintf(stderr,"[BENCH] completed %llus in gameplay, exiting cleanly\n",(unsigned long long)(limit/1000ull));
+    std::fflush(stderr);std::fflush(stdout);
+    ExitProcess(0);
+   }
+  }
+ }
  Pending p;{std::lock_guard<std::mutex> lock(queue_lock);if(!have_request)return;p=std::move(queued);have_request=false;}
  if(now==tf::CTX_NONE){busy=false;publish(tr(ui::UNAVAILABLE),false);return;}
  if(!mapped(state+0x8c,slot_size)||!mapped(state+0x34,common_size)){busy=false;publish(tr(ui::UNAVAILABLE),false);return;}

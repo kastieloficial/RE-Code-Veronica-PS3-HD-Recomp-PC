@@ -146,6 +146,12 @@ extern ps3_guest_caller_fn g_ps3_guest_caller;
 uint64_t ppu_guest_call(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t,
                         uint64_t, uint64_t, uint64_t, uint64_t);
 
+#include <atomic>
+static std::atomic<double> g_live_vblank_hz{0.0};
+extern "C" void cv_set_vblank_hz(double hz) {
+    if (hz > 1.0 && hz <= 2000.0) g_live_vblank_hz.store(hz, std::memory_order_relaxed);
+}
+
 /* The GCM half of the frame clock. */
 void     cellGcmTickVBlank(void);
 void     cellGcmTickFlip(void);
@@ -283,6 +289,7 @@ static DWORD WINAPI frame_clock(LPVOID)
     };
     double vblank_us = 1000000.0 / 60.0;
     { const char* e = getenv("VBLANK_HZ"); if (e && atof(e) > 1.0) vblank_us = 1000000.0 / atof(e); }
+    double last_live_hz = 0.0;
     double next_tick = (double)now_us();
 #ifdef _WIN32
     unsigned vbl_last = 0; bool vbl_locked = false;   /* display-locked vblank, see the loop */
@@ -377,6 +384,12 @@ static DWORD WINAPI frame_clock(LPVOID)
 #endif
         if (paused) next_tick = now;
 
+        const double live_hz = g_live_vblank_hz.load(std::memory_order_relaxed);
+        if (live_hz > 1.0 && live_hz != last_live_hz) {
+            last_live_hz = live_hz;
+            vblank_us = 1000000.0 / live_hz;
+            next_tick = (double)now_us();
+        }
         int fired = 0;
         /* VSync on: the guest vblank follows the monitor's real refresh
          * (rsx_d3d12_vblank_lock), one guest vblank per `vdiv` refreshes, so
@@ -601,9 +614,25 @@ int main(int argc, char** argv)
     { DWORD pl[4];
       if (GetConsoleWindow() && GetConsoleProcessList(pl, 4) == 1) {
           char exe[MAX_PATH]; GetModuleFileNameA(NULL, exe, MAX_PATH);
-          std::string log = (std::filesystem::path(exe).parent_path() / "run-log.txt").string();
+          std::filesystem::path log_p = std::filesystem::path(exe).parent_path() / "run-log.txt";
+          std::error_code ec;
+          /* Keep previous sessions in run-log.txt so crash/freeze logs are never
+           * wiped on reopen; rotate to run-log-anterior.txt once it exceeds 10 MB. */
+          const bool rotate = std::filesystem::exists(log_p, ec) && std::filesystem::file_size(log_p, ec) > (10u * 1024u * 1024u);
+          if (rotate) {
+              std::filesystem::path prev_p = log_p.parent_path() / "run-log-anterior.txt";
+              std::filesystem::remove(prev_p, ec);
+              std::filesystem::rename(log_p, prev_p, ec);
+          }
           /* freopen (not freopen_s) shares the file, so the log can be read while the game runs */
-          if (freopen(log.c_str(), "w", stdout)) _dup2(_fileno(stdout), _fileno(stderr));
+          if (freopen(log_p.string().c_str(), rotate ? "w" : "a", stdout)) {
+              _dup2(_fileno(stdout), _fileno(stderr));
+              setvbuf(stdout, NULL, _IONBF, 0);
+              setvbuf(stderr, NULL, _IONBF, 0);
+              SYSTEMTIME st; GetLocalTime(&st);
+              printf("\n========== SESSAO %04u-%02u-%02u %02u:%02u:%02u ==========\n",
+                     st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+          }
           FreeConsole();
       } }
     /* Xbox button icons: the game's own Xbox 360 art, swapped in per archive. */

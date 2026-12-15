@@ -169,6 +169,116 @@ static inline int mfc_is_fence(uint32_t cmd)
 static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
                                    uint32_t size, uint32_t cmd)
 {
+    /* Fast path for steady-state DMA GETs (~1M/s in Code Veronica): bypasses
+     * the 18 diagnostic env-var checks and overlay/watch calls when none are
+     * armed. Set CV_SPU_DMA_FAST=0 to force the full path for A/B testing. */
+    {
+        static int s_mfc_diag = -1;
+        if (s_mfc_diag < 0) {
+            const char* df = getenv("CV_SPU_DMA_FAST");
+            int off = (df && *df == '0');
+            s_mfc_diag = (off
+                || getenv("SPU_DMA_WATCH") || getenv("SPU_DMA_RANGE")
+                || getenv("SPU_DMA_LAX") || getenv("SPU_DMACHK")
+                || getenv("SPU_GETHIST") || getenv("SPU_PUTHIST")
+                || getenv("SPU_MFC_TRACE") || getenv("SPU_IMG_DMA")
+                || getenv("SPU_STACKEA_WATCH") || getenv("SPU_DMATRACE_ALL")
+                || getenv("SPU_DUMP_GET") || getenv("SPU_DSP_IMAGE_EA")
+                || getenv("LBP_SKIP_NULL_DMA") || getenv("SPU_OVL_DIAG")
+                || getenv("SPU_SMC_WATCH") || getenv("SPU_LS_WATCH")
+                || getenv("SPU_DUMP_OVL") || getenv("SPU_GET_WATCH")
+                || getenv("SPU_LOCKGUARD")) ? 1 : 0;
+        }
+        if (!s_mfc_diag && mfc_is_get(cmd)) {
+            uint32_t e32 = (uint32_t)ea;
+            if (size > 0 && size <= MFC_MAX_DMA_SIZE &&
+                (size < 16 || (size & 15) == 0) &&
+                (((lsa ^ e32) & 15) == 0) &&
+                lsa < SPU_LS_SIZE && (uint64_t)lsa + (uint64_t)size <= (uint64_t)SPU_LS_SIZE &&
+                e32 < 0xF0000000u &&
+                mfc_ea_range_committed(ea, size))
+            {
+                uint8_t* ls_ptr = &spu->ls[lsa];
+                memcpy(ls_ptr, vm_base + e32, size);
+                if (size > 0x100 && spu->image_id == 22) {
+                    extern int g_cri_video_dma;
+                    g_cri_video_dma = 1;
+                }
+                {
+                    extern int g_spu_ovl_active, g_spu_ovl_has_ea;
+                    if (g_spu_ovl_active &&
+                        (size >= 512u || g_spu_ovl_has_ea ||
+                         spu->resident_code[0].image_id || spu->resident_code[1].image_id ||
+                         spu->resident_code[2].image_id || spu->resident_code[3].image_id)) {
+                        extern void spu_overlay_note_get(spu_context*, uint32_t, const uint8_t*, uint32_t);
+                        spu_overlay_note_get(spu, e32, (const uint8_t*)ls_ptr, size);
+                    }
+                }
+                return 0;
+            }
+        }
+        if (!s_mfc_diag && mfc_is_put(cmd)) {
+            uint32_t e32 = (uint32_t)ea;
+            if (size > 0 && size <= MFC_MAX_DMA_SIZE &&
+                (size < 16 || (size & 15) == 0) &&
+                (((lsa ^ e32) & 15) == 0) &&
+                lsa < SPU_LS_SIZE && (uint64_t)lsa + (uint64_t)size <= (uint64_t)SPU_LS_SIZE &&
+                e32 < 0xF0000000u &&
+                mfc_ea_range_committed(ea, size))
+            {
+                const uint8_t* ls_ptr = &spu->ls[lsa];
+                uint8_t* ea_ptr = vm_base + e32;
+                extern int spu_coh_is_reserved(uint32_t);
+                extern uint32_t s_coh_min_ea, s_coh_max_ea;
+                extern unsigned char s_coh_bitmap[];
+                extern void spu_coh_notify_write_except(uint32_t, const void*);
+                extern void spu_lockline_lock(void);
+                extern void spu_lockline_unlock(void);
+                extern void spu_lockline_lock_ea(uint32_t);
+                extern void spu_lockline_unlock_ea(uint32_t);
+                uint32_t a0 = e32 & ~127u;
+                uint32_t a1 = (e32 + size - 1u) & ~127u;
+                int span_reserved = 0;
+                if (a1 >= s_coh_min_ea && a0 <= s_coh_max_ea) {
+                    for (uint32_t a = a0; ; a += 128u) {
+                        uint32_t ln = a >> 7;
+                        if ((s_coh_bitmap[ln >> 3] >> (ln & 7)) & 1u) { span_reserved = 1; break; }
+                        if (a == a1) break;
+                    }
+                }
+                if (span_reserved) {
+                    if (a0 == a1) {
+                        spu_lockline_lock_ea(a0);
+                        memcpy(ea_ptr, ls_ptr, size);
+                        spu_coh_notify_write_except(a0, spu);
+                        spu_lockline_unlock_ea(a0);
+                    } else {
+                        spu_lockline_lock();
+                        memcpy(ea_ptr, ls_ptr, size);
+                        for (uint32_t a = a0; ; a += 128u) {
+                            uint32_t ln = a >> 7;
+                            if ((s_coh_bitmap[ln >> 3] >> (ln & 7)) & 1u) spu_coh_notify_write_except(a, spu);
+                            if (a == a1) break;
+                        }
+                        spu_lockline_unlock();
+                    }
+                } else {
+                    memcpy(ea_ptr, ls_ptr, size);
+                    for (uint32_t a = a0; ; a += 128u) {
+                        if (spu_coh_is_reserved(a)) {
+                            spu_lockline_lock_ea(a);
+                            spu_coh_notify_write_except(a, spu);
+                            spu_lockline_unlock_ea(a);
+                        }
+                        if (a == a1) break;
+                    }
+                }
+                { extern void (*g_spu_put_hook)(uint32_t ea, uint32_t size);
+                  if (g_spu_put_hook) g_spu_put_hook(e32, size); }
+                return 0;
+            }
+        }
+    }
     /* SPU_DMA_WATCH=<hex>: report any transfer whose destination RANGE covers
      * this guest address. A DMA landing in the loaded ELF image is always a
      * bug, and it is invisible to the sampling traces -- YDKJ had an SPU job
@@ -677,6 +787,8 @@ static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
             extern void spu_coh_notify_write_except(uint32_t, const void*);
             extern void spu_lockline_lock(void);
             extern void spu_lockline_unlock(void);
+            extern void spu_lockline_lock_ea(uint32_t);
+            extern void spu_lockline_unlock_ea(uint32_t);
             extern void spu_lockguard_check(spu_context*, uint32_t, const uint8_t*, uint32_t, const char*);
             spu_lockguard_check(spu, (uint32_t)ea, (const uint8_t*)ls_ptr, size, "PUT");
             uint32_t a0 = (uint32_t)ea & ~127u;
@@ -687,20 +799,27 @@ static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
                 if (a == a1) break;
             }
             if (span_reserved) {
-                spu_lockline_lock();
-                memcpy(ea_ptr, ls_ptr, size);
-                for (uint32_t a = a0; ; a += 128u) {
-                    if (spu_coh_is_reserved(a)) spu_coh_notify_write_except(a, spu);
-                    if (a == a1) break;
+                if (a0 == a1) {
+                    spu_lockline_lock_ea(a0);
+                    memcpy(ea_ptr, ls_ptr, size);
+                    spu_coh_notify_write_except(a0, spu);
+                    spu_lockline_unlock_ea(a0);
+                } else {
+                    spu_lockline_lock();
+                    memcpy(ea_ptr, ls_ptr, size);
+                    for (uint32_t a = a0; ; a += 128u) {
+                        if (spu_coh_is_reserved(a)) spu_coh_notify_write_except(a, spu);
+                        if (a == a1) break;
+                    }
+                    spu_lockline_unlock();
                 }
-                spu_lockline_unlock();
             } else {
                 memcpy(ea_ptr, ls_ptr, size);
                 for (uint32_t a = a0; ; a += 128u) {
                     if (spu_coh_is_reserved(a)) {
-                        spu_lockline_lock();
+                        spu_lockline_lock_ea(a);
                         spu_coh_notify_write_except(a, spu);
-                        spu_lockline_unlock();
+                        spu_lockline_unlock_ea(a);
                     }
                     if (a == a1) break;
                 }
@@ -915,7 +1034,7 @@ static inline int mfc_enqueue(mfc_engine* mfc, spu_context* spu)
     /* The cmd was just written to the MFC_Cmd channel -- we receive it
      * as a parameter to the channel write handler.  For this inline API,
      * the caller should pass it.  We use a wrapper below. */
-    (void)cmd;
+    (void)lsa; (void)ea; (void)size; (void)tag; (void)cmd;
     return 0;
 }
 
@@ -925,6 +1044,40 @@ static inline int mfc_enqueue(mfc_engine* mfc, spu_context* spu)
  */
 static inline int mfc_submit(mfc_engine* mfc, spu_context* spu, uint32_t cmd)
 {
+    /* Fast path for steady-state non-list DMAs (~1.5M/s): bypasses ~25
+     * diagnostic env-var checks when none are armed. Set CV_SPU_DMA_FAST=0
+     * to force the full diagnostic path for A/B testing. */
+    {
+        static int s_sub_diag = -1;
+        if (s_sub_diag < 0) {
+            const char* df = getenv("CV_SPU_DMA_FAST");
+            int off = (df && *df == '0');
+            s_sub_diag = (off
+                || getenv("SPU_CMDHIST") || getenv("SPU_WATCHEA")
+                || getenv("SPU_WATCHLSA") || getenv("SPU_ROWCOV")
+                || getenv("SPU_VRAMPC") || getenv("SPU_H2LSRC")
+                || getenv("SPU_PUTEA") || getenv("SPU_PUTHIST")
+                || getenv("SPU_DMATRACE") || getenv("SPU_DMATRACE_ALL")
+                || getenv("SPU_DMATRACE_RAW") || getenv("SPU_DMA_REPEAT_LIMIT")
+                || getenv("SPU_CMDDUMP") || getenv("YDKJ_CRI_CHAIN")
+                || getenv("YDKJ_NO_CRI_R4")) ? 1 : 0;
+        }
+        if (!s_sub_diag && !mfc_is_list(cmd) &&
+            spu->image_id != 2 && spu->image_id != 22 && spu->image_id != 23)
+        {
+            uint32_t tag = spu->mfc_tag & 0x1F;
+            if (cmd == MFC_BARRIER_CMD || cmd == MFC_EIEIO_CMD || cmd == MFC_SYNC_CMD) {
+                mfc->tag_completed |= (1u << tag);
+                return 0;
+            }
+            uint32_t lsa  = spu->mfc_lsa;
+            uint64_t ea   = ((uint64_t)spu->mfc_eah << 32) | spu->mfc_eal;
+            uint32_t size = spu->mfc_size;
+            int rc = mfc_do_transfer(spu, lsa, ea, size, cmd);
+            mfc->tag_completed |= (1u << tag);
+            return rc;
+        }
+    }
     /* SPU_CMDHIST=1: every MFC command that reaches the engine, by opcode and
      * SPU image. Catches list DMAs (putl/getl) that never reach
      * mfc_do_transfer's per-element path. */

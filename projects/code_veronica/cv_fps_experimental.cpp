@@ -67,12 +67,16 @@ bool enabled() {
     static const bool on=[] {const char* e=std::getenv("CV_FPS_TEST_60");return e&&std::strcmp(e,"1")==0;}();
     return on;
 }
-// CV_FPS_UNLOCKED=1 (benchmark shortcut only): the engine cap goes to 1000
-// instead of 60, so the frame rate shows how far the machine can go.
-float frame_cap() {
-    static const float cap=[] {const char* e=std::getenv("CV_FPS_UNLOCKED");return e&&std::strcmp(e,"1")==0?1000.0f:60.0f;}();
-    return cap;
+// In 60+ FPS mode, keep the guest's own frame-pace cap at 1000 so it never
+// uses its coarse 1ms usleep; the RTSS-style limiter right before Present()
+// in rsx_d3d12_backend.c enforces the exact user FPS target.
+std::atomic<float> live_fps_cap{0.0f};
+float frame_cap() { return 1000.0f; }
 }
+extern "C" void cv_set_fps_cap(float hz) {
+    if(hz>=30.0f&&hz<=1000.0f)live_fps_cap.store(hz,std::memory_order_relaxed);
+}
+namespace {
 // The renderer presents every native 30 Hz frame twice (interpolated, then
 // recorded): the guest keeps its own pacing, one update and one draw a tick.
 bool replay() {
@@ -128,7 +132,7 @@ namespace {
 // lift ride before Alfred's skippable scene inside a single frame so no ride frames are shown and
 // all room-script threads stay in lockstep across EU/US/JP.
 void fast_forward_alfred_lift(ppu_context* ctx) {
-    static const bool on=cv_options::enabled("CV_SKIP_EVENTS");
+    const bool on=cv_options::enabled("CV_SKIP_EVENTS");
     if(!on)return;
     const uint32_t system=vm_read32(CV_SCENE_SYSTEM);
     if(!system)return;
@@ -252,7 +256,7 @@ extern "C" void cv_event_log_note(const char* text) {
 extern "C" void cv_fps_register_game_update() {
     const char* raw=std::getenv("CV_FPS_BENCHMARK_RAW");
     if(!enabled()) {
-        if(cv_options::enabled("CV_SKIP_EVENTS"))ppu_register_function(bio_update_address,bio_update_skip_only);
+        ppu_register_function(bio_update_address,bio_update_skip_only);
         return;
     }
     if(raw&&std::strcmp(raw,"1")==0) {

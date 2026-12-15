@@ -46,7 +46,11 @@ namespace {
 constexpr uint32_t kCursor=CV_MENU_CURSOR, kInput=CV_MENU_INPUT, kRepeat=CV_MENU_REPEAT;
 constexpr uint32_t kDialog=CV_MENU_DIALOG;
 constexpr uint32_t kUp=0x10, kDown=0x40, kLeft=0x80, kRight=0x20;
-constexpr uint32_t kConfirm=0xC000, kCancel=0x2001;
+#ifdef CV_REGION_JP
+constexpr uint32_t kConfirm=0xA000, kCancel=0x4001; /* JP OPTION: Circle/Square confirm, Cross cancels */
+#else
+constexpr uint32_t kConfirm=0xC000, kCancel=0x2001; /* EU/US OPTION: Cross/Square confirm, Circle cancels */
+#endif
 /* The screen the OPTION menu shows (0 its rows, 3 MONITOR TUNING, -1 closed;
  * it switches at the darkest frame) and the black layer the game draws over
  * everything while changing screens (0 clear, 1 black), at the same offsets

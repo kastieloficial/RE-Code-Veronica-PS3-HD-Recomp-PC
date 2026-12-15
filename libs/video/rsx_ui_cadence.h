@@ -17,6 +17,8 @@ static inline int rsx_ui_select_batch(uint32_t frame,const uint32_t* stamps,
 }
 static inline int rsx_ui_menu_contiguous(uint32_t frame,uint32_t previous,int interpolated) {
     uint32_t gap=frame-previous;
-    return gap>=1&&gap<=(interpolated?4u:1u);
+    /* Menu logic runs at 30 Hz; in 60+ / unlocked FPS (up to ~1000 FPS) a
+     * single 33.3 ms tick can span 20-35 presented flips. */
+    return gap>=1&&gap<=(interpolated?64u:1u);
 }
 #endif

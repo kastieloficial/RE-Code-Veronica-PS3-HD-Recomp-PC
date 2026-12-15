@@ -717,7 +717,7 @@ void frame(ppu_context* ctx,bool in_menu){
   return;
  }}
  if(visual().ready){install(ctx,actor);return;}
- if(loading&&std::chrono::steady_clock::now()-requested_at>std::chrono::seconds(15)){
+ if(loading&&std::chrono::steady_clock::now()-requested_at>std::chrono::seconds(5)){
   fail("Loading timed out; original appearance retained");return;
  }
  Call call(ctx);

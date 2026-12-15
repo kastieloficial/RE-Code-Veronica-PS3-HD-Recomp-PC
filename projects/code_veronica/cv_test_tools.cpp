@@ -561,7 +561,7 @@ inline void title_probe() {}
 // rides), so the same door request the script makes at the end of the ride gives the same result. The script's request,
 // logged at +2A6A0 on natural rides: kind 2, area 7, the floor's room and variant, door animation 0x29.
 void elevator_skip(ppu_context* ctx) {
-    static const bool on=cv_options::enabled("CV_SKIP_EVENTS");
+    const bool on=cv_options::enabled("CV_SKIP_EVENTS");
     if(!on||!mapped(state_base,0x289E0))return;
     static bool confirmed=false;
     const uint32_t f74=vm_read32(state_base+0x74);
@@ -616,7 +616,7 @@ void elevator_skip(ppu_context* ctx) {
 // Claire's copy is rm_404 (area 4, mapped 2026-11-26): same car variants and A4 bit; its script's end requests are kind
 // 0x60, animation 0x21: up to rm_309 variant 1 at arrival point 1, down to rm_404 variant 1 at arrival point 0.
 void lift_skip(ppu_context* ctx) {
-    static const bool on=cv_options::enabled("CV_SKIP_EVENTS");
+    const bool on=cv_options::enabled("CV_SKIP_EVENTS");
     if(!on||!mapped(state_base,0x2A6AC)||!live_character())return;
     const uint32_t area=vm_read8(state_base+0x95);
     if((area!=8&&area!=4)||vm_read8(state_base+0x96)!=4)return;
@@ -639,7 +639,7 @@ void lift_skip(ppu_context* ctx) {
 //    down to rm_717 variant 1 (animation 0x35, arrival 0); state+274 bit 0x10 ends set at the top, clear at the bottom.
 // Each scene's end request is made as soon as it starts, with those flags at the values its end leaves.
 void cave_lift_skip(ppu_context* ctx) {
-    static const bool on=cv_options::enabled("CV_SKIP_EVENTS");
+    const bool on=cv_options::enabled("CV_SKIP_EVENTS");
     if(!on||!mapped(state_base,0x2A6AC)||!live_character())return;
     // A scene seen on its first frame, waiting for the sound monitor (below); forgotten when the room changes.
     static int pending=-1;   // -1 none, else the variant whose scene is being skipped
@@ -682,7 +682,7 @@ void cave_lift_skip(ppu_context* ctx) {
 // rm_90D variant 2. A ride toggles state+D0 bit 0x2000 (clear at the variant 3 floor, set at the rm_90D floor). The room
 // the character came from is kept here; once the car's script runs, its end request is made with that flag at its end value.
 void area9_lift_skip(ppu_context* ctx,uint32_t previous_room) {
-    static const bool on=cv_options::enabled("CV_SKIP_EVENTS");
+    const bool on=cv_options::enabled("CV_SKIP_EVENTS");
     if(!on||!mapped(state_base,0x2A6AC)||!live_character())return;
     if(vm_read8(state_base+0x95)!=9||vm_read8(state_base+0x96)!=0x0A||vm_read8(state_base+0x98)!=2)return;
     const uint32_t f74=vm_read32(state_base+0x74);
@@ -704,7 +704,7 @@ void area9_lift_skip(ppu_context* ctx,uint32_t previous_room) {
 // animation 0x4C, arrival 0: up to rm_911 variant 0, down to rm_910 variant 4. A ride changes no lasting state. Once the
 // car's script runs, its end request is made at once.
 void area9_second_lift_skip(ppu_context* ctx) {
-    static const bool on=cv_options::enabled("CV_SKIP_EVENTS");
+    const bool on=cv_options::enabled("CV_SKIP_EVENTS");
     if(!on||!mapped(state_base,0x2A6AC)||!live_character())return;
     if(vm_read8(state_base+0x95)!=9||vm_read8(state_base+0x96)!=0x10)return;
     const uint32_t variant=vm_read8(state_base+0x98),f74=vm_read32(state_base+0x74);
@@ -725,7 +725,7 @@ void area9_second_lift_skip(ppu_context* ctx) {
 // bit 0x200. The arrival in rm_30C sets the rest itself. Once the car's script has started (the BC bit set), the A4 bit
 // is cleared and its end request made at once.
 void story_ride_skip(ppu_context* ctx) {
-    static const bool on=cv_options::enabled("CV_SKIP_EVENTS");
+    const bool on=cv_options::enabled("CV_SKIP_EVENTS");
     static bool from_scene=false;
     if(!on||!mapped(state_base,0x2A6AC)||!live_character())return;
     const bool in_car=vm_read8(state_base+0x95)==3&&vm_read8(state_base+0x96)==0x16&&vm_read8(state_base+0x98)==0;
@@ -757,7 +757,7 @@ void story_ride_skip(ppu_context* ctx) {
 // dock (rm_403 variant 1, animation 0x10, arrival 0), where the next scene plays as usual. Once the voyage's script runs
 // (+2A6A0 3) and the far-dock flag is set, its end request is made at once.
 void steve_voyage_skip(ppu_context* ctx) {
-    static const bool on=cv_options::enabled("CV_SKIP_EVENTS");
+    const bool on=cv_options::enabled("CV_SKIP_EVENTS");
     if(!on||!mapped(state_base,0x2A6AC)||!live_character())return;
     if(vm_read8(state_base+0x95)!=1||vm_read8(state_base+0x96)!=0x0E||vm_read8(state_base+0x98)!=0)return;
     const uint32_t f74=vm_read32(state_base+0x74);
@@ -776,7 +776,7 @@ void steve_voyage_skip(ppu_context* ctx) {
 //  3) Post-Alfred lift ride in rm_317 v0: once Alfred's skippable scene (+78 bit 0x10000000) finishes or is skipped (+70 has 0x01004000,
 //     no 0x0200, and +78 bit 0x10000000 is gone), send its end request at once (kind 0x60 -> rm_309 v1, anim 0x21, entry 1).
 void countdown_lift_skip(ppu_context* ctx) {
-    static const bool on=cv_options::enabled("CV_SKIP_EVENTS");
+    const bool on=cv_options::enabled("CV_SKIP_EVENTS");
     static bool a4_was=true,alfred_seen=false,pending_c0=false;
     if(!on||!mapped(state_base,0x2A6AC)||!live_character()){a4_was=true;alfred_seen=false;return;}
     const uint32_t area=vm_read8(state_base+0x95),room=vm_read8(state_base+0x96),variant=vm_read8(state_base+0x98);
@@ -811,7 +811,7 @@ void countdown_lift_skip(ppu_context* ctx) {
 }
 void write_guest_float(uint32_t address,float value) {uint32_t bits;std::memcpy(&bits,&value,4);vm_write32(address,bits);}
 void submarine_skip(ppu_context* ctx) {
-    static const bool on=cv_options::enabled("CV_SKIP_EVENTS");
+    const bool on=cv_options::enabled("CV_SKIP_EVENTS");
     static bool place=false;   // variant 0 was loaded by this skip: put the character at the panel once it is there
     if(!on||!mapped(state_base,0x2A6AC)||!live_character())return;
     const uint32_t area=vm_read8(state_base+0x95),room=vm_read8(state_base+0x96),variant=vm_read8(state_base+0x98);
@@ -1035,11 +1035,10 @@ extern "C" std::atomic<int> g_hold_door_release_frames{0};
 // open the door identically to a manual button press.
 float read_guest_float(uint32_t address) {uint32_t bits=vm_read32(address);float v;std::memcpy(&v,&bits,4);return v;}
 void hold_door_open_tick() {
-    static const bool on=cv_options::enabled("CV_HOLD_DOOR");
-    if(!on)return;
     static bool wait_clear=true;
     static int pulse_guard=0,retry_wait=0;
     static uint32_t last_room=0xFFFFFFFFu;
+    if(!cv_options::enabled("CV_HOLD_DOOR")){wait_clear=true;retry_wait=0;return;}
     if(pulse_guard>0){--pulse_guard;return;}
     if(!mapped(CV_SCENE_SYSTEM,4)||!mapped(CV_SCENE_ACTOR-4u,8))return;
     const uint32_t state=vm_read32(CV_SCENE_SYSTEM);

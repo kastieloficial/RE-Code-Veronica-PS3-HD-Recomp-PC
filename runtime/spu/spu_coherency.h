@@ -42,6 +42,12 @@ extern "C" {
  * reserved. The critical sections are two 128-byte memcpy and a memcmp. */
 void spu_lockline_lock(void);
 void spu_lockline_unlock(void);
+/* Per-128B-line sharded lock-line lock (64 cache-line-padded buckets).
+ * Eliminates cross-line contention between independent SPURS/PPU lock lines
+ * while remaining strictly ordered with spu_lockline_lock() (which locks all
+ * buckets 0..63 in order). */
+void spu_lockline_lock_ea(uint32_t ea);
+void spu_lockline_unlock_ea(uint32_t ea);
 
 /* Mark `ea`'s 128-byte line as SPU-reserved and remember `ctx` as a possible
  * reservation holder. Called from the SPU's GETLLAR with the lock held.
@@ -73,6 +79,11 @@ void spu_coh_notify_write_except(uint32_t ea, const void* self);
 /* Count of LR events delivered. A parked SPURS service that never wakes with
  * this at zero is a coherence miss; nonzero moves the question downstream. */
 extern unsigned long g_spu_lr_raise;
+/* Monotonic bounding box [s_coh_min_ea, s_coh_max_ea] covering every 128-byte
+ * line ever reserved by an SPU (initialized to [0xFFFFFFFF, 0]). Lets PPU
+ * stores outside the range skip the 4 MiB s_coh_bitmap completely. */
+extern uint32_t s_coh_min_ea;
+extern uint32_t s_coh_max_ea;
 
 #ifdef __cplusplus
 }

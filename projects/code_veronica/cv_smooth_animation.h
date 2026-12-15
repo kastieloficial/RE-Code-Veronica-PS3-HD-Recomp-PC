@@ -645,12 +645,10 @@ void native_scene_after() {
         std::memcpy(next.cut,scene_cut,sizeof next.cut);
     }
     const auto& old=scene_pose_current;
-    scene_pose_pair=!cut&&scene_pose_have&&old.count==next.count&&std::memcmp(old.cut,next.cut,sizeof next.cut)==0&&std::memcmp(old.scene,next.scene,sizeof next.scene)==0;
-    if(scene_pose_pair)for(unsigned m=0;m<next.count;m++) {
-        const auto& a=old.models[m];const auto& b=next.models[m];
-        if(a.actor!=b.actor||a.model!=b.model||a.root!=b.root||a.palette!=b.palette||
-           a.count!=b.count||a.parent_bone!=b.parent_bone)scene_pose_pair=false;
-    }
+    // Camera interpolation depends only on continuous camera/scene identity;
+    // player attachments are matched independently so equipping/swapping never
+    // causes a 1-tick camera hitch.
+    scene_pose_pair=!cut&&scene_pose_have&&std::memcmp(old.cut,next.cut,sizeof next.cut)==0&&std::memcmp(old.scene,next.scene,sizeof next.scene)==0;
     scene_pose_previous=old;scene_pose_current=next;scene_pose_have=true;
 }
 void scene_models_blend(const ProbeModel* models,unsigned count,const ProbeModel* old_models,
@@ -692,11 +690,11 @@ void render_scene_between_ticks(ppu_context* ctx, unsigned count, double phase) 
     if(count==0) {
         consecutive_ticks=0;
     } else {
-        if(++consecutive_ticks>=2) {
-            // Heavy scene (running <= ~35 FPS): every frame is already a real
-            // 30 Hz logic tick with no in-between frames to interpolate. Keep
-            // CV_BIO_UPDATE's freshly built scene instead of discarding and
-            // rebuilding it a second time on the same frame.
+        if(++consecutive_ticks>=6) {
+            // Truly heavy scene (sustained <= ~33 FPS): every frame is already
+            // a real 30 Hz logic tick with no in-between frames to interpolate.
+            // Reset scene_pose_pair so resuming never snaps the camera backward.
+            scene_pose_pair=false;
             scene_replacing_active.store(false,std::memory_order_relaxed);
             return;
         }
@@ -735,8 +733,8 @@ void render_scene_between_ticks(ppu_context* ctx, unsigned count, double phase) 
     // Original and extra images now use the SAME previous/current endpoints.
     // No extrapolation and no additional gameplay/animation update.
     scene_pose_saved=current_pose;scene_pose_pending=true;
-    for(unsigned m=0;m<current_pose.count;m++)
-        scene_model_write(current_pose.models[m],blend?previous_pose.models[m]:current_pose.models[m],alpha);
+    scene_models_blend(current_pose.models,current_pose.count,
+                       previous_pose.models,previous_pose.count,blend,alpha);
     scene_models_blend(current_pose.enemies,current_pose.enemy_count,
                        previous_pose.enemies,previous_pose.enemy_count,blend,alpha);
     scene_models_blend(current_pose.objects,current_pose.object_count,

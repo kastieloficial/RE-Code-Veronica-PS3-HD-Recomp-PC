@@ -2251,10 +2251,28 @@ static void gcm_rsx_process_fifo_unlocked(void)
                           if (s_fast_draw && !g_rsx_cap_request && method == NV4097_DRAW_ARRAYS && (type == 2 || count == 1u)) {
                               rsx_backend* bk = rsx_get_backend();
                               if (bk && bk->draw_arrays) {
+                                  extern uint8_t* vm_base;
+                                  const u32* words = (const u32*)(vm_base + base_ea);
                                   for (u32 i = 0; i < count; i++) {
-                                      const u32 val = vm_read32(base_ea + (i << 2));
+                                      u32 val = words[i];
+                                      val = ((val & 0xFFu) << 24) | ((val & 0xFF00u) << 8) | ((val >> 8) & 0xFF00u) | (val >> 24);
                                       bk->draw_arrays(bk->userdata, s_state.primitive_type,
                                                       val & 0xFFFFFFu, ((val >> 24) & 0xFFu) + 1u);
+                                  }
+                                  s_fifo_getoff += 4u + (count << 2);
+                                  continue;
+                              }
+                          }
+                          if (s_fast_draw && !g_rsx_cap_request && method == NV4097_DRAW_INDEX_ARRAY && (type == 2 || count == 1u)) {
+                              rsx_backend* bk = rsx_get_backend();
+                              if (bk && bk->draw_indexed) {
+                                  extern uint8_t* vm_base;
+                                  const u32* words = (const u32*)(vm_base + base_ea);
+                                  for (u32 i = 0; i < count; i++) {
+                                      u32 val = words[i];
+                                      val = ((val & 0xFFu) << 24) | ((val & 0xFF00u) << 8) | ((val >> 8) & 0xFF00u) | (val >> 24);
+                                      bk->draw_indexed(bk->userdata, s_state.primitive_type,
+                                                       val & 0xFFFFFFu, ((val >> 24) & 0xFFu) + 1u);
                                   }
                                   s_fifo_getoff += 4u + (count << 2);
                                   continue;
@@ -2323,12 +2341,15 @@ static void gcm_rsx_process_fifo_unlocked(void)
                               continue;
                           }
                           if (s_fast_tconst && type == 0 && method == NV4097_SET_TRANSFORM_CONSTANT && count <= 64u) {
+                              extern uint8_t* vm_base;
+                              const u32* words = (const u32*)(vm_base + base_ea);
                               const u32 load = s_state.transform_constant_load;
                               u32 changed = 0;
                               for (u32 i = 0; i < count; i++) {
                                   const u32 slot = load + (i >> 2);
                                   if (slot < RSX_MAX_VERTEX_CONSTANTS) {
-                                      const u32 val = vm_read32(base_ea + (i << 2));
+                                      u32 val = words[i];
+                                      val = ((val & 0xFFu) << 24) | ((val & 0xFF00u) << 8) | ((val >> 8) & 0xFF00u) | (val >> 24);
                                       u32* dst_u32 = (u32*)&s_state.vertex_constants[slot][i & 3u];
                                       if (*dst_u32 != val) { *dst_u32 = val; changed = 1; }
                                   }
@@ -2740,6 +2761,7 @@ void cellGcm_fifo_recycle(u32 ctx_ea)
          * word at `current` before the jump lands there. */
         atomic_thread_fence(memory_order_release);
         vm_write32(GCM_CONTROL_GUEST_ADDR + 0, io_begin);        /* put = begin */
+        cellGcm_fifo_notify_put();
     }
 
     /* Wait (bounded ~2s) for the walker to consume the tail + take the jump so

@@ -438,6 +438,7 @@ Layer panel_layer,centre_layer,inventory_layer;
 struct PanelBounds {float x=0,y=0,w=0,h=0;bool contains(float px,float py) const {return w>0&&h>0&&px>=x&&py>=y&&px<x+w&&py<y+h;}};
 PanelBounds panel_bounds[2];uint32_t layout_width=0,layout_height=0;
 struct MouseDrag {int panel=-1;bool down=false,dirty=false;float grab_x=0,grab_y=0;} mouse_drag;
+std::atomic<float> top_boss_bottom{0.f};
 std::vector<rsx_ui_quad> quads;std::vector<rsx_ui_sprite> sprites;
 size_t base_count=0;uint64_t base_gen=0;
 struct PulseArea {float x=0,y=0,w=0,scale=1;uint32_t color=0;int condition=SRT_FINE;bool dead=false;} pulse;
@@ -1171,8 +1172,11 @@ void build(const cv_srt_state& st,const Config& cfg,uint32_t width,uint32_t heig
         const float cw=std::ceil(centre_w*centre_scale),ch=std::ceil(centre_h*centre_scale);
         const float cx=std::round(centre_left+(centre_right-centre_left-cw)*.5f);
         const float cy=cfg.boss_bar==2?std::round(float(height)-ch-12*centre_scale):std::round(12*centre_scale);
+        top_boss_bottom.store(cfg.boss_bar==1?(cy+ch):0.f,std::memory_order_relaxed);
         rasterize(cc.bitmap,cx,cy,centre_layer.base,20000);
         if(atlas.wide.ok)place_bar(centre_layer,atlas.wide,cx,cy+std::round(centre_name*centre_scale),ratio,centre_scale,centre_boss.type,true);
+    } else {
+        top_boss_bottom.store(0.f,std::memory_order_relaxed);
     }
     // Rasterize at final back-buffer resolution: never point-scale the text.
     const int pw=int(c.bitmap.GetWidth()),ph=int(c.bitmap.GetHeight());
@@ -1567,6 +1571,7 @@ void pointer_cursor(float x,float y) {
 extern "C" const rsx_ui_quad* cv_srt_design(const cv_srt_state* state,uint32_t width,uint32_t height,uint32_t* count) {
     return design(state,width,height,count,true,true);
 }
+extern "C" float cv_srt_top_boss_bottom(void) { return top_boss_bottom.load(std::memory_order_relaxed); }
 extern "C" const rsx_ui_sprite* cv_srt_sprites(uint32_t* count,const uint32_t** rgba,uint32_t* w,uint32_t* h,uint64_t* gen) {
     *count=uint32_t(sprites.size());*rgba=atlas.rgba.data();*w=atlas.w;*h=atlas.h;*gen=atlas.gen;
     return sprites.empty()?nullptr:sprites.data();
@@ -1578,7 +1583,7 @@ extern "C" const rsx_ui_quad* cv_srt_quads(uint32_t width,uint32_t height,uint32
     AcquireSRWLockShared(&config_lock);const bool own_window=config.window,split=config.free&&config.separate&&config.inventory,free=config.free;ReleaseSRWLockShared(&config_lock);
     if(!enabled||!own_window)srt_window::hide();
     // Hidden: drop the images too (boss bar art), or the last ones stay drawn.
-    if(!enabled){if(mouse_drag.panel>=0)cv_srt_pointer(0,0,0,0);sprites.clear();return nullptr;}
+    if(!enabled){top_boss_bottom.store(0.f,std::memory_order_relaxed);if(mouse_drag.panel>=0)cv_srt_pointer(0,0,0,0);sprites.clear();return nullptr;}
     static cv_srt_state state{};static ULONGLONG last=0;
     const ULONGLONG now=GetTickCount64();if(!last||now-last>=33) {cv_srt_sample(&state);last=now;}
     if(own_window) {
@@ -1610,6 +1615,7 @@ extern "C" void cv_srt_configure_env() {}
 extern "C" void cv_srt_set_position_notify(void(*)(void)) {}
 extern "C" int cv_srt_take_positions(int*,int*,int*,int*) {return 0;}
 extern "C" void cv_srt_pointer(float,float,int,int) {}
+extern "C" float cv_srt_top_boss_bottom(void) { return 0.f; }
 extern "C" const rsx_ui_quad* cv_srt_quads(uint32_t,uint32_t,uint32_t* n) {*n=0;return nullptr;}
 extern "C" const rsx_ui_quad* cv_srt_design(const cv_srt_state*,uint32_t,uint32_t,uint32_t* n) {*n=0;return nullptr;}
 extern "C" const rsx_ui_sprite* cv_srt_sprites(uint32_t* n,const uint32_t** rgba,uint32_t* w,uint32_t* h,uint64_t* gen) {*n=0;*rgba=nullptr;*w=*h=0;*gen=0;return nullptr;}

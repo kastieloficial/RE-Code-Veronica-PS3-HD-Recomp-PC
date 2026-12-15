@@ -141,6 +141,9 @@ s32 cellVdecQueryAttr(const CellVdecType* type, void* attr)
  * `handle` came from r7 instead of r6: the handle was written somewhere
  * random and the title's own handle stayed 0 (Resistance: Fall of Man opened
  * handle 1, then called StartSeq(0)); four Opens later every call was BUSY. */
+static volatile LONG s_vdec_active_count = 0;
+int cellVdec_is_playing(void) { return s_vdec_active_count > 0 ? 1 : 0; }
+
 s32 cellVdecOpen(const CellVdecType* type, const CellVdecResource* res,
                   const CellVdecCb* cb, CellVdecHandle* handle)
 {
@@ -173,6 +176,7 @@ s32 cellVdecOpen(const CellVdecType* type, const CellVdecResource* res,
             s_vdec[i].idleEvent=CreateEventA(NULL,TRUE,TRUE,NULL);
             s_vdec[i].worker=CreateThread(NULL,0,vdec_worker,(LPVOID)(uintptr_t)i,0,NULL);
             if(!s_vdec[i].commandEvent||!s_vdec[i].idleEvent||!s_vdec[i].worker){s_vdec[i].in_use=0;return (s32)CELL_VDEC_ERROR_FATAL;}
+            InterlockedIncrement(&s_vdec_active_count);
             vm_write32((u32)(uintptr_t)handle, (u32)i);
             printf("[cellVdec] Open -> handle=%u\n", i);
             return CELL_OK;
@@ -201,6 +205,7 @@ s32 cellVdecClose(CellVdecHandle handle)
     CloseHandle(s_vdec[handle].worker);CloseHandle(s_vdec[handle].commandEvent);CloseHandle(s_vdec[handle].idleEvent);
     cv_video_close(s_vdec[handle].decoder);
     s_vdec[handle].in_use = 0;
+    InterlockedDecrement(&s_vdec_active_count);
     return CELL_OK;
 }
 

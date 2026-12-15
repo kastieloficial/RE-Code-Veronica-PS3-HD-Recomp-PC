@@ -108,12 +108,17 @@ using namespace Gdiplus;
 /* runtime hooks for the live options menu (rsx_d3d12_backend.c, cellPad.c) */
 extern "C" {
 void  rsx_d3d12_set_window_mode(int mode);
+void  rsx_d3d12_set_monitor(const char* device);
 void  rsx_d3d12_set_res_scale(float f);
 void  rsx_d3d12_set_aa(int mode);
 void  rsx_d3d12_set_color_adjust(int brightness, int contrast);
 void  rsx_d3d12_set_saturation(int saturation);
 void  rsx_d3d12_set_sharpness(int pct);
 void  rsx_d3d12_set_vsync(int on);
+void  rsx_d3d12_set_vblank_target(int hz);
+void  rsx_d3d12_set_fps_cap(int hz);
+void  cv_set_fps_cap(float hz);
+void  cv_set_vblank_hz(double hz);
 void  rsx_d3d12_set_frame_pace(int hz);
 void  rsx_d3d12_close(void);
 void* rsx_d3d12_window(void);
@@ -124,6 +129,8 @@ extern int g_pad_shortcut_chords;
 void  perf_overlay_toast(const wchar_t* text, int on);
 void  cv_focus_pause_enable(int on);               /* cv_focus_pause.cpp */
 void  cv_focus_pause_label(const wchar_t* text);
+void  cv_focus_pause_toggle(void);
+void  cv_focus_pause_set_manual(int on);
 void  texpack_flags_changed(void);
 void  cellpad_set_map(const int* btn, const int* key);
 void  ps3_patch_set(const char* name, int on);
@@ -361,13 +368,14 @@ struct Settings {
     int game_text_ptbr=0;
     int original_language=0; // Automatic preserves the English system-language default
     int mode = 0;          /* 0 janela, 1 sem borda, 2 tela cheia */
+    std::wstring monitor;  /* empty = primary monitor, else \\.\DISPLAYn */
     int res = 1;           /* index into k_res */
     int aa = 0;            /* anti-aliasing: 0 off, 1 FXAA, 2 SMAA */
     int frame_generation = 0; /* opt-in FSR 3.1, restart required */
-    int vsync = 0;         /* 30 FPS or 60 FPS, never with frame generation; switches live */
+    int vsync = 1;         /* on by default in all FPS modes, never with frame generation; switches live */
     int frame_pace = 0;    /* precise frame pacing (even present slots), off with frame generation; switches live */
     int pose_device = 0; /* CPU default; GPU compute requires restart, 60 FPS only */
-    int fps = 0;           /* 0 original 30; 1 experimental 60 with render-only interpolation */
+    int fps = 9;           /* index into k_fps_caps: 0=30, 1=60, ..., 9=unlimited (default) */
     int brightness = 0;   /* -80..80, zero leaves the image unchanged */
     int contrast = 100;   /* 50..180 percent */
     int saturation = 100; /* 0..200 percent */
@@ -398,18 +406,20 @@ struct Settings {
     int reload_key='R',reload_button=1;
     bool trophies=true,trophy_notifications=true;
     int trophy_corner=1;
-    bool focus_pause=true; // pause while the game window is out of focus (cv_focus_pause.cpp)
+    bool focus_pause=false; // replaced by manual pause hotkey (pause_key / pause_button)
+    int pause_key = VK_F1;  // keyboard hotkey to pause/resume the game (0 = none)
+    int pause_button = -1;  // controller button to pause/resume the game (-1 = none)
     bool items_menu=false; // F6 item menu in the game (cv_item_menu.cpp), off by default
     bool check_updates=true; // look for a newer GitHub release when the launcher opens (cv_updater.h)
     bool discord=true; // "Playing ..." on the player's Discord profile (cv_discord.cpp)
     bool anim_bg=true; // the launcher background's drifting letters move (launcher only, never while the game runs)
     int custom_cursor=cv_custom_cursor::STYLE_ASHFORD; // 0=Windows default, 1=Ashford Spear, 2=Umbrella, 3=Ruby, 4=Veronica
-    bool srt=false;
-    bool srt_parts[6]={true,true,true,true,false,false}; // name, health, time, stats, inventory, lrt
+    bool srt=true;
+    bool srt_parts[6]={false,false,false,false,false,false}; // name, health, time, stats, inventory, lrt
     bool srt_border=true;
     bool srt_free=true,srt_separate=true;
     int srt_inventory_scale=100,srt_main_x=0,srt_main_y=0,srt_inv_x=1000,srt_inv_y=0;
-    int srt_enemies=3, srt_corner=0, srt_scale=100, srt_language=0, srt_opacity=70, srt_inventory_below=0, srt_window=0, srt_boss_bar=0; // 0 follow, 1 EN, 2 PT-BR; 3..13 other launcher languages
+    int srt_enemies=0, srt_corner=0, srt_scale=100, srt_language=0, srt_opacity=70, srt_inventory_below=0, srt_window=0, srt_boss_bar=1; // 0 follow, 1 EN, 2 PT-BR; 3..13 other launcher languages
     std::wstring game, rap, fw, saves;
     std::wstring region_game[3],region_rap[3];int region_selected=0;
     std::wstring patch_dir;                 /* patch files (patch_files.h) */
@@ -423,8 +433,19 @@ struct Settings {
  * saved settings still line up, but it has no box of its own. */
 const struct { const char* id; const wchar_t* name; } k_overlay_items[] = {
     { "fps", L"FPS" }, { "ms", nullptr }, { "cpu", L"CPU" }, { "gpu", L"GPU" }, { "ram", L"RAM" }, { "vram", L"VRAM" },
-    { "spu", L"SPU" }, { "rsx", L"RSX" } };
+    { "spu", L"SPU" }, { "rsx", L"RSX" }, { "ppu", L"PPU" }, { "graph", L"GRAPH" } };
 const int NOVERLAY = sizeof k_overlay_items / sizeof k_overlay_items[0];
+std::wstring overlay_item_label(int i) {
+    if (i == 9) {
+        static const wchar_t* const k[LANG_COUNT] = {
+            L"Gr\u00e1fico", L"Graph", L"Gr\u00e1fico", L"\u30b0\u30e9\u30d5", L"Graphe", L"Graph", L"Grafico",
+            L"Wykres", L"Grafik", L"\u0631\u0633\u0645 \u0628\u064a\u0627\u0646\u064a", L"\u56fe\u8868",
+            L"\uadf8\ub798\ud504", L"\u0413\u0440\u0430\u0444\u0438\u043a"
+        };
+        return k[g_lang >= 0 && g_lang < LANG_COUNT ? g_lang : LANG_EN];
+    }
+    return k_overlay_items[i].name ? k_overlay_items[i].name : L"";
+}
 struct ResOpt { const wchar_t* name; const char* scale; };
 const ResOpt k_res[] = {
     { L"480p (854x480)", "0.6667" }, { L"Nativa (720p)", "1" }, { L"1080p (1920x1080)", "1.5" },
@@ -438,7 +459,144 @@ bool frame_generation_allowed(){const char* d=getenv("CV_FPS_DIAGNOSTIC"),*p=get
 /* Present-slot rate for the precise frame pacing option: 0 = off (option off, FPS comparison, or frame generation running). */
 static int frame_pace_target(const Settings&){return 0;}   /* precise frame pacing removed: VSync alone paces the presents */
 int pose_device_override(){const char* d=std::getenv("CV_FPS_DIAGNOSTIC"),*p=std::getenv("CV_POSE_COMPUTE");return d&&std::strcmp(d,"1")==0&&p?(std::strcmp(p,"1")==0?1:0):-1;}
-std::wstring fps_name(int i) { return T(i ? S_FPS_60_DIAG : S_FPS_ORIG); }
+static constexpr int k_fps_caps[] = { 30, 60, 90, 100, 120, 144, 165, 180, 240, 1000 };
+static constexpr int FPS_COUNT = int(sizeof(k_fps_caps) / sizeof(k_fps_caps[0]));
+static constexpr int FPS_UNLIMITED_IDX = FPS_COUNT - 1;
+static int fps_index_from_hz(int hz) {
+    if (hz <= 0 || hz >= 1000) return FPS_UNLIMITED_IDX;
+    for (int i = 0; i < FPS_COUNT; i++) if (k_fps_caps[i] == hz) return i;
+    return 1;
+}
+std::wstring fps_unlocked_label(int lang) {
+    static const wchar_t* const k[LANG_COUNT] = {
+        L"Ilimitado", L"Unlimited", L"Ilimitado", L"\u7121\u5236\u9650", L"Illimit\u00e9",
+        L"Unbegrenzt", L"Illimitato", L"Bez limitu", L"S\u0131n\u0131rs\u0131z",
+        L"\u063a\u064a\u0631 \u0645\u062d\u062f\u0648\u062f", L"\u65e0\u9650\u5236",
+        L"\ubb34\uc81c\ud55c", L"\u0411\u0435\u0437 \u043e\u0433\u0440\u0430\u043d\u0438\u0447\u0435\u043d\u0438\u0439"
+    };
+    return k[lang >= 0 && lang < LANG_COUNT ? lang : LANG_EN];
+}
+std::wstring fps_unlocked_note(int lang) {
+    static const wchar_t* const k[LANG_COUNT] = {
+        L"Sem limite de FPS: a l\u00f3gica continua em 30 Hz com interpola\u00e7\u00e3o; compat\u00edvel com VSync e FSR Frame Gen.",
+        L"Uncapped FPS: game logic stays at 30 Hz with interpolation; works with VSync and FSR Frame Gen.",
+        L"Sin l\u00edmite de FPS: la l\u00f3gica sigue a 30 Hz con interpolaci\u00f3n; compatible con VSync y FSR Frame Gen.",
+        L"FPS\u4e0a\u9650\u306a\u3057\uff1a\u30b2\u30fc\u30e0\u30ed\u30b8\u30c3\u30af\u306f30 Hz+\u88dc\u9593\u306e\u307e\u307e\u3001VSync\u3084FSR\u30d5\u30ec\u30fc\u30e0\u751f\u6210\u306b\u5bfe\u5fdc\u3002",
+        L"FPS illimit\u00e9s : la logique reste \u00e0 30 Hz avec interpolation ; compatible avec VSync et FSR Frame Gen.",
+        L"Unbegrenzte FPS: Spiellogik bleibt bei 30 Hz mit Interpolation; kompatibel mit VSync und FSR Frame Gen.",
+        L"FPS illimitati: la logica resta a 30 Hz con interpolazione; compatibile con VSync e FSR Frame Gen.",
+        L"Bez limitu FPS: logika gry pozostaje w 30 Hz z interpolacj\u0105; dzia\u0142a z VSync i FSR Frame Gen.",
+        L"S\u0131n\u0131rs\u0131z FPS: oyun mant\u0131\u011f\u0131 interpolasyonla 30 Hz kal\u0131r; VSync ve FSR Frame Gen ile uyumludur.",
+        L"\u0625\u0637\u0627\u0631\u0627\u062a \u063a\u064a\u0631 \u0645\u062d\u062f\u0648\u062f\u0629: \u064a\u0628\u0642\u0649 \u0645\u0646\u0637\u0642 \u0627\u0644\u0644\u0639\u0628\u0629 \u0639\u0646\u062f 30 \u0647\u0631\u062a\u0632 \u0645\u0639 \u0627\u0644\u0627\u0633\u062a\u064a\u0641\u0627\u0621\u061b \u064a\u0639\u0645\u0644 \u0645\u0639 VSync \u0648FSR Frame Gen.",
+        L"\u65e0\u5e27\u7387\u4e0a\u9650\uff1a\u6e38\u620f\u903b\u8f91\u4fdd\u6301 30 Hz \u63d2\u503c\uff1b\u652f\u6301 VSync \u548c FSR \u5e27\u751f\u6210\u3002",
+        L"FPS \uc81c\ud55c \uc5c6\uc74c: \uac8c\uc784 \ub85c\uc9c1\uc740 30 Hz \ubcf4\uac04\uc73c\ub85c \uc720\uc9c0\ub418\uba70 VSync \ubc0f FSR \ud504\ub808\uc784 \uc0dd\uc131\uacfc \ud568\uaed8 \uc791\ub3d9\ud569\ub2c8\ub2e4.",
+        L"\u0411\u0435\u0437 \u043e\u0433\u0440\u0430\u043d\u0438\u0447\u0435\u043d\u0438\u044f FPS: \u043b\u043e\u0433\u0438\u043a\u0430 \u043e\u0441\u0442\u0430\u0451\u0442\u0441\u044f 30 \u0413\u0446 \u0441 \u0438\u043d\u0442\u0435\u0440\u043f\u043e\u043b\u044f\u0446\u0438\u0435\u0439; \u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442 \u0441 VSync \u0438 FSR Frame Gen."
+    };
+    return k[lang >= 0 && lang < LANG_COUNT ? lang : LANG_EN];
+}
+std::wstring fps_name(int i) {
+    if (i <= 0) return T(S_FPS_ORIG);
+    if (i == 1) return T(S_FPS_60_DIAG);
+    if (i >= FPS_UNLIMITED_IDX) return fps_unlocked_label(g_lang);
+    return std::to_wstring(k_fps_caps[i]) + L" FPS";
+}
+std::wstring monitor_field_label(int lang) {
+    static const wchar_t* const k[LANG_COUNT] = {
+        L"Monitor", L"Monitor", L"Monitor", L"\u30e2\u30cb\u30bf\u30fc", L"\u00c9cran",
+        L"Monitor", L"Monitor", L"Monitor", L"Monit\u00f6r",
+        L"\u0627\u0644\u0634\u0627\u0634\u0629", L"\u663e\u793a\u5668",
+        L"\ubaa8\ub2c8\ud130", L"\u041c\u043e\u043d\u0438\u0442\u043e\u0440"
+    };
+    return k[lang >= 0 && lang < LANG_COUNT ? lang : LANG_EN];
+}
+std::wstring monitor_primary_default(int lang) {
+    static const wchar_t* const k[LANG_COUNT] = {
+        L"Prim\u00e1rio (padr\u00e3o)", L"Primary (default)", L"Principal (predeterminado)",
+        L"\u30d7\u30e9\u30a4\u30de\u30ea\uff08\u65e2\u5b9a\uff09", L"Principal (par d\u00e9faut)",
+        L"Prim\u00e4r (Standard)", L"Principale (predefinito)", L"G\u0142\u00f3wny (domy\u015blny)",
+        L"Birincil (varsay\u0131lan)", L"\u0627\u0644\u0623\u0633\u0627\u0633\u064a\u0629 (\u0627\u0641\u062a\u0631\u0627\u0636\u064a)",
+        L"\u4e3b\u663e\u793a\u5668\uff08\u9ed8\u8ba4\uff09", L"\uae30\ubcf8 \ubaa8\ub2c8\ud130(\uae30\ubcf8\uac12)",
+        L"\u041e\u0441\u043d\u043e\u0432\u043d\u043e\u0439 (\u043f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e)"
+    };
+    return k[lang >= 0 && lang < LANG_COUNT ? lang : LANG_EN];
+}
+std::wstring monitor_primary_tag(int lang) {
+    static const wchar_t* const k[LANG_COUNT] = {
+        L"(prim\u00e1rio)", L"(primary)", L"(principal)", L"\uff08\u30d7\u30e9\u30a4\u30de\u30ea\uff09",
+        L"(principal)", L"(prim\u00e4r)", L"(principale)", L"(g\u0142\u00f3wny)", L"(birincil)",
+        L"(\u0623\u0633\u0627\u0633\u064a\u0629)", L"\uff08\u4e3b\uff09", L"(\uae30\ubcf8)",
+        L"(\u043e\u0441\u043d\u043e\u0432\u043d\u043e\u0439)"
+    };
+    return k[lang >= 0 && lang < LANG_COUNT ? lang : LANG_EN];
+}
+struct MonitorChoice {
+    std::wstring device; /* empty = Primary (default), else \\.\DISPLAYn */
+    std::wstring label;
+};
+std::vector<MonitorChoice> list_monitors() {
+    std::vector<MonitorChoice> out;
+    out.push_back({ L"", monitor_primary_default(g_lang) });
+    /* Map GDI device name (\\.\DISPLAY1) -> friendly EDID model name via QueryDisplayConfig. */
+    std::vector<std::pair<std::wstring, std::wstring>> friendly;
+    UINT32 npaths = 0, nmodes = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &npaths, &nmodes) == ERROR_SUCCESS && npaths > 0) {
+        std::vector<DISPLAYCONFIG_PATH_INFO> paths(npaths);
+        std::vector<DISPLAYCONFIG_MODE_INFO> modes(nmodes);
+        if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &npaths, paths.data(), &nmodes, modes.data(), nullptr) == ERROR_SUCCESS) {
+            for (UINT32 i = 0; i < npaths; ++i) {
+                DISPLAYCONFIG_SOURCE_DEVICE_NAME src{};
+                src.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+                src.header.size = sizeof(src);
+                src.header.adapterId = paths[i].sourceInfo.adapterId;
+                src.header.id = paths[i].sourceInfo.id;
+                DISPLAYCONFIG_TARGET_DEVICE_NAME tgt{};
+                tgt.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+                tgt.header.size = sizeof(tgt);
+                tgt.header.adapterId = paths[i].targetInfo.adapterId;
+                tgt.header.id = paths[i].targetInfo.id;
+                if (DisplayConfigGetDeviceInfo(&src.header) == ERROR_SUCCESS &&
+                    DisplayConfigGetDeviceInfo(&tgt.header) == ERROR_SUCCESS &&
+                    tgt.monitorFriendlyDeviceName[0]) {
+                    friendly.push_back({ src.viewGdiDeviceName, tgt.monitorFriendlyDeviceName });
+                }
+            }
+        }
+    }
+    struct EnumCtx {
+        std::vector<MonitorChoice>* out;
+        const std::vector<std::pair<std::wstring, std::wstring>>* friendly;
+        int idx;
+    } ctx{ &out, &friendly, 0 };
+    EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR hmon, HDC, LPRECT, LPARAM lp) -> BOOL {
+        auto* c = reinterpret_cast<EnumCtx*>(lp);
+        MONITORINFOEXW mi{}; mi.cbSize = sizeof(mi);
+        if (!GetMonitorInfoW(hmon, &mi)) return TRUE;
+        ++c->idx;
+        std::wstring dev = mi.szDevice;
+        std::wstring model;
+        for (const auto& kv : *c->friendly) {
+            if (_wcsicmp(kv.first.c_str(), dev.c_str()) == 0) { model = kv.second; break; }
+        }
+        if (model.empty()) model = L"Display " + std::to_wstring(c->idx);
+        const int mw = mi.rcMonitor.right - mi.rcMonitor.left;
+        const int mh = mi.rcMonitor.bottom - mi.rcMonitor.top;
+        /* Keep the label compact so model + full resolution always fit inside
+         * the Display card dropdown without ellipsis trimming. */
+        if (model.size() > 16) model = model.substr(0, 15) + L"\u2026";
+        std::wstring lbl = model + L" (" + std::to_wstring(mw) + L"\u00d7" + std::to_wstring(mh) + L")";
+        c->out->push_back({ dev, lbl });
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&ctx));
+    return out;
+}
+std::wstring monitor_current_label(const std::wstring& dev) {
+    auto mons = list_monitors();
+    if (!dev.empty()) {
+        for (const auto& m : mons)
+            if (_wcsicmp(m.device.c_str(), dev.c_str()) == 0) return m.label;
+    }
+    return mons[0].label;
+}
 std::wstring sharp_name(int i) { return i ? std::to_wstring(i * 10) + L"%" : T(S_AA_OFF); }
 
 /* Game patches (projects/code_veronica/patches.json, lifted as switchable
@@ -662,9 +820,18 @@ Settings load_settings()
 {
     Settings s;
     s.mode   = _wtoi(ini_get(L"tela", L"modo", L"0").c_str());
+    s.monitor = ini_get(L"tela", L"monitor", L"");
     s.res    = _wtoi(ini_get(L"tela", L"resolucao", L"1").c_str());
     s.aa     = _wtoi(ini_get(L"tela", L"antialias", L"0").c_str());
-    s.fps    = _wtoi(ini_get(L"tela", L"fps", L"0").c_str()) == 1;
+    {
+        std::wstring hz_str = ini_get(L"tela", L"fps_hz", L"");
+        if (!hz_str.empty()) {
+            s.fps = fps_index_from_hz(_wtoi(hz_str.c_str()));
+        } else {
+            int legacy = std::clamp(_wtoi(ini_get(L"tela", L"fps", L"2").c_str()), 0, 2);
+            s.fps = (legacy == 2) ? FPS_UNLIMITED_IDX : legacy;
+        }
+    }
     s.quick.on=_wtoi(ini_get(L"jogo",L"atalhos_equipamento",L"0").c_str())!=0;
     s.quick.key=std::clamp(_wtoi(ini_get(L"jogo",L"atalhos_tecla",L"86").c_str()),0,255);
     s.quick.button=std::clamp(_wtoi(ini_get(L"jogo",L"atalhos_botao",L"4").c_str()),-1,PB_COUNT-1);
@@ -681,8 +848,8 @@ Settings load_settings()
     s.original_language=cv_original_language::parse(ini_get(L"jogo",L"idioma_original",L"auto").c_str());
     s.pose_device=0;   // CPU interpolation only; a saved interpolacao_gpu=1 is ignored
     s.frame_generation=_wtoi(ini_get(L"tela",L"fsr_frame_generation",L"0").c_str())==1;
-    s.vsync=_wtoi(ini_get(L"tela",L"vsync",L"0").c_str())==1;
-    if(s.vsync)s.frame_generation=0;   // the two never run together
+    s.vsync=_wtoi(ini_get(L"tela",L"vsync",L"1").c_str())==1;
+    if(s.frame_generation)s.vsync=0;   // frame generation paces its own swapchain
     s.frame_pace=_wtoi(ini_get(L"tela",L"ritmo_quadros",L"0").c_str())==1;
     s.frame_pace=0;   // the option was removed; an old ini value no longer turns frame generation off
     if(pose_device_override()>=0)s.pose_device=pose_device_override();
@@ -724,10 +891,10 @@ Settings load_settings()
             { def_game = g.wstring(); break; }
         }
     }
-    s.srt = _wtoi(ini_get(L"srt", L"mostrar", L"0").c_str()) != 0;
+    s.srt = _wtoi(ini_get(L"srt", L"mostrar", L"1").c_str()) != 0;
     { const wchar_t* keys[]={L"nome",L"vida",L"tempo",L"contadores",L"inventario",L"lrt"};
-      for(int i=0;i<6;i++)s.srt_parts[i]=_wtoi(ini_get(L"srt",keys[i],i<4?L"1":L"0").c_str())!=0; }
-    s.srt_enemies=std::clamp(_wtoi(ini_get(L"srt",L"inimigos",L"3").c_str()),0,99);
+      for(int i=0;i<6;i++)s.srt_parts[i]=_wtoi(ini_get(L"srt",keys[i],L"0").c_str())!=0; }
+    s.srt_enemies=std::clamp(_wtoi(ini_get(L"srt",L"inimigos",L"0").c_str()),0,99);
     if(s.srt_enemies>5&&s.srt_enemies!=99)s.srt_enemies=5;
     s.srt_corner=std::clamp(_wtoi(ini_get(L"srt",L"posicao",L"0").c_str()),0,3);
     s.srt_free=true;
@@ -751,7 +918,9 @@ Settings load_settings()
     s.film_filter=_wtoi(ini_get(L"tela",L"filtro_filme",L"1").c_str())!=0;
     s.no_letterbox=_wtoi(ini_get(L"tela",L"sem_faixas_cutscene",L"0").c_str())!=0;
     s.battle_unlocked=_wtoi(ini_get(L"extras",L"battle_game",L"0").c_str())!=0;
-    s.focus_pause=_wtoi(ini_get(L"jogo",L"pausar_sem_foco",L"1").c_str())!=0;
+    s.focus_pause = false;
+    s.pause_key = std::clamp(_wtoi(ini_get(L"jogo", L"pausa_tecla", L"112").c_str()), 0, 255);
+    s.pause_button = std::clamp(_wtoi(ini_get(L"jogo", L"pausa_botao", L"-1").c_str()), -1, PB_COUNT - 1);
     s.check_updates=_wtoi(ini_get(L"launcher",L"procurar_atualizacoes",L"1").c_str())!=0;
     s.discord=_wtoi(ini_get(L"launcher",L"discord",L"1").c_str())!=0;
     s.anim_bg=_wtoi(ini_get(L"launcher",L"fundo_animado",L"1").c_str())!=0;
@@ -759,7 +928,7 @@ Settings load_settings()
     s.srt_opacity=std::clamp(_wtoi(ini_get(L"srt",L"opacidade",L"70").c_str()),0,100);
     s.srt_inventory_below=std::clamp(_wtoi(ini_get(L"srt",L"inventario_embaixo",L"0").c_str()),0,1);
     s.srt_window=std::clamp(_wtoi(ini_get(L"srt",L"janela",L"0").c_str()),0,1);
-    s.srt_boss_bar=std::clamp(_wtoi(ini_get(L"srt",L"barra_chefe",L"0").c_str()),0,2);
+    s.srt_boss_bar=std::clamp(_wtoi(ini_get(L"srt",L"barra_chefe",L"1").c_str()),0,2);
     s.srt_border=_wtoi(ini_get(L"srt",L"borda",L"1").c_str())!=0;
     s.srt_language=std::clamp(_wtoi(ini_get(L"srt",L"idioma",L"0").c_str()),0,int(LANG_COUNT));
     s.overlay = _wtoi(ini_get(L"overlay", L"mostrar", L"0").c_str()) != 0;
@@ -817,9 +986,14 @@ void save_settings(const Settings& s)
 {
     library_save(s);
     ini_set(L"tela", L"modo", std::to_wstring(s.mode));
+    ini_set(L"tela", L"monitor", s.monitor);
     ini_set(L"tela", L"resolucao", std::to_wstring(s.res));
     ini_set(L"tela", L"antialias", std::to_wstring(s.aa));
-    if(!opt30_comparison())ini_set(L"tela", L"fps", std::to_wstring(s.fps));
+    if(!opt30_comparison()) {
+        const int cap_hz = (s.fps >= 0 && s.fps < FPS_COUNT) ? k_fps_caps[s.fps] : 30;
+        ini_set(L"tela", L"fps_hz", std::to_wstring(s.fps >= FPS_UNLIMITED_IDX ? 0 : cap_hz));
+        ini_set(L"tela", L"fps", std::to_wstring(s.fps == 0 ? 0 : (s.fps >= FPS_UNLIMITED_IDX ? 2 : 1)));
+    }
     if(pose_device_override()<0)ini_set(L"tela",L"interpolacao_gpu",std::to_wstring(s.pose_device));
     ini_set(L"tela",L"fsr_frame_generation",std::to_wstring(s.frame_generation));
     ini_set(L"tela",L"vsync",std::to_wstring(s.vsync));
@@ -859,7 +1033,8 @@ void save_settings(const Settings& s)
     ini_set(L"trofeus",L"posicao",std::to_wstring(s.trophy_corner));
     ini_set(L"trofeus",L"registrar",s.trophies?L"1":L"0");
     ini_set(L"trofeus",L"notificacoes",s.trophy_notifications?L"1":L"0");
-    ini_set(L"jogo",L"pausar_sem_foco",s.focus_pause?L"1":L"0");
+    ini_set(L"jogo", L"pausa_tecla", std::to_wstring(s.pause_key));
+    ini_set(L"jogo", L"pausa_botao", std::to_wstring(s.pause_button));
     ini_set(L"launcher",L"procurar_atualizacoes",s.check_updates?L"1":L"0");
     ini_set(L"launcher",L"discord",s.discord?L"1":L"0");
     ini_set(L"launcher",L"fundo_animado",s.anim_bg?L"1":L"0");
@@ -1027,12 +1202,12 @@ Bitmap* load_png(const char* name)
 }
 
 /* ---------------------------------------------------------------- UI state */
-enum Page { P_INICIO, P_JOGO, P_SAVES, P_CONTROLES, P_ATALHOS, P_PATCHES, P_MODS, P_SRT, P_INVENTARIO, P_DESEMPENHO, P_AVANCADO, P_TROPHIES, P_HUD, P_COUNT };
+enum Page { P_INICIO, P_JOGO, P_SAVES, P_CONTROLES, P_ATALHOS, P_PATCHES, P_MODS, P_SRT, P_INVENTARIO, P_DESEMPENHO, P_PERF_OV, P_AVANCADO, P_LOG, P_TROPHIES, P_HUD, P_COUNT };
 /* Each page's name in the side bar. */
-const int k_nav[P_COUNT] = { S_NAV_HOME, S_NAV_GAME, S_NAV_GAME /* Saves: named by design::SAVES */, S_NAV_CONTROLS, S_NAV_SHORTCUTS, S_NAV_PATCHES, S_NAV_MODS, S_NAV_SRT, S_NAV_ITEMS, S_NAV_PERF, S_NAV_ADVANCED, S_NAV_GAME, S_NAV_GAME };
+const int k_nav[P_COUNT] = { S_NAV_HOME, S_NAV_GAME, S_NAV_GAME /* Saves: named by design::SAVES */, S_NAV_CONTROLS, S_NAV_SHORTCUTS, S_NAV_PATCHES, S_NAV_MODS, S_NAV_SRT, S_NAV_ITEMS, S_NAV_PERF, S_NAV_PERF /* Overlay */, S_NAV_ADVANCED, S_NAV_ADVANCED /* Log */, S_NAV_GAME, S_NAV_GAME };
 /* Side bar order: the game library first. */
-const int k_nav_order[P_COUNT] = { P_JOGO, P_INICIO, P_HUD, P_SAVES, P_CONTROLES, P_ATALHOS, P_PATCHES, P_MODS, P_SRT, P_INVENTARIO, P_TROPHIES, P_DESEMPENHO, P_AVANCADO };
-enum Capture { CAP_NONE, CAP_KEY, CAP_BTN, CAP_RELOAD_KEY, CAP_RELOAD_BTN, CAP_QUICK_KEY, CAP_QUICK_BTN, CAP_QUICK_DIR, CAP_QUICK_EDIT_KEY, CAP_QUICK_EDIT_BTN, CAP_QUICK_CONFIRM_KEY, CAP_QUICK_CONFIRM_BTN, CAP_HOTKEY };
+const int k_nav_order[P_COUNT] = { P_JOGO, P_INICIO, P_HUD, P_SAVES, P_CONTROLES, P_ATALHOS, P_PATCHES, P_MODS, P_SRT, P_INVENTARIO, P_TROPHIES, P_DESEMPENHO, P_PERF_OV, P_AVANCADO, P_LOG };
+enum Capture { CAP_NONE, CAP_KEY, CAP_BTN, CAP_RELOAD_KEY, CAP_RELOAD_BTN, CAP_PAUSE_KEY, CAP_PAUSE_BTN, CAP_QUICK_KEY, CAP_QUICK_BTN, CAP_QUICK_DIR, CAP_QUICK_EDIT_KEY, CAP_QUICK_EDIT_BTN, CAP_QUICK_CONFIRM_KEY, CAP_QUICK_CONFIRM_BTN, CAP_HOTKEY };
 
 struct Hit { RectF r; int id; };
 struct UI {
@@ -1056,6 +1231,7 @@ struct UI {
     uint32_t items_combo_prev=0;   /* the F6 item menu chord, per controller */
     uint32_t title_pad_prev[PAD_PHYS_MAX]={};   /* last sample of each controller: the return-to-title chord needs the shoulders held first */
     uint32_t shot_combo_prev=0;    /* the F10 screenshot chord */
+    uint32_t pause_btn_prev=0;     /* manual pause/resume controller button */
     std::vector<Hit> hits;
     std::wstring play_msg;
     int result = 0;              /* 1 = play */
@@ -1067,7 +1243,8 @@ struct UI {
     int pad_count = 0;
     int pad_kind = 0;              /* PAD_KIND_* of the first connected pad */
     bool running = false;          /* Jogar pressed: the window stays as the options menu */
-    int applied_mode = -1, applied_res = -1, applied_aa = -1;
+    int applied_mode = -1, applied_res = -1, applied_aa = -1, applied_fps = -1;
+    std::wstring applied_monitor;
     uint32_t combo_prev = 0, tex_combo_prev = 0, srt_combo_prev = 0;
     std::string eboot;
     std::wstring cache_msg;        /* result of the last "clear shader cache" */
@@ -1084,7 +1261,7 @@ std::wstring hk_key(int id) { return std::wstring{ HK_MARK, wchar_t(0xE100 + g.s
 /* ids */
 enum {
     ID_NAV = 100,               /* + page */
-    ID_DD_MODE = 200, ID_DD_RES = 201, ID_DD_AA = 202, ID_DD_LANG = 203, ID_DD_FPS = 204, ID_DD_SHARP = 206, ID_DD_POSE_DEVICE = 207, ID_GRAPHICS_FRAME_GEN = 208, ID_GRAPHICS_VSYNC = 209, ID_GRAPHICS_FILM = 210, ID_DD_GAME_TEXT = 211, ID_GRAPHICS_SHADOWS=212, ID_DD_COMBAT_HUD=213, ID_DD_MANUAL_RELOAD=214, ID_DD_ORIGINAL_LANGUAGE=215, ID_GRAPHICS_SMOOTH=216, ID_GRAPHICS_DOF=217, ID_GRAPHICS_LETTERBOX=218, ID_GRAPHICS_FRAME_PACE=219, ID_DD_ITEM = 300,  /* + item index */
+    ID_DD_MODE = 200, ID_DD_RES = 201, ID_DD_AA = 202, ID_DD_LANG = 203, ID_DD_FPS = 204, ID_DD_MONITOR = 205, ID_DD_SHARP = 206, ID_DD_POSE_DEVICE = 207, ID_GRAPHICS_FRAME_GEN = 208, ID_GRAPHICS_VSYNC = 209, ID_GRAPHICS_FILM = 210, ID_DD_GAME_TEXT = 211, ID_GRAPHICS_SHADOWS=212, ID_DD_COMBAT_HUD=213, ID_DD_MANUAL_RELOAD=214, ID_DD_ORIGINAL_LANGUAGE=215, ID_GRAPHICS_SMOOTH=216, ID_GRAPHICS_DOF=217, ID_GRAPHICS_LETTERBOX=218, ID_GRAPHICS_FRAME_PACE=219, ID_DD_ITEM = 300,  /* + item index */
     ID_DD_UP = 390, ID_DD_DOWN = 391,
     ID_PLAY = 400, ID_RESUME, ID_QUIT,
     ID_GAME_BROWSE = 500, ID_GAME_OPEN, ID_RAP_BROWSE, ID_RAP_OPEN, ID_SAVE_BROWSE, ID_SAVE_OPEN, ID_SAVE_DEFAULT,
@@ -1092,7 +1269,7 @@ enum {
     ID_ENHANCEMENT = 8000,
     ID_KEY = 700, ID_BTN = 800, ID_RESTORE = 900, ID_PATCH = 1000, ID_DOOR_MODE = 1020,  /* + index */
     ID_TEST_ENABLE=2500, ID_TEST_OPEN,
-    ID_FOCUS_PAUSE=2550, ID_SHOT_OPEN,
+    ID_FOCUS_PAUSE=2550, ID_PAUSE_KEY, ID_PAUSE_BTN, ID_PAUSE_KEY_CLEAR, ID_PAUSE_BTN_CLEAR, ID_SHOT_OPEN,
     ID_SRT_BORDER=2560,
     ID_SRT_FREE=2760,ID_SRT_SEPARATE,ID_SRT_INV_SCALE,ID_SRT_MAIN_MOVE,ID_SRT_INV_MOVE,ID_SRT_RESET,
     ID_ITEMS_ENABLE=2570,
@@ -1108,6 +1285,7 @@ enum {
     ID_TEX_BROWSE = 2300, ID_TEX_OPEN, ID_TEX_REPLACE, ID_TEX_DUMP, ID_TEX_DUMP_BROWSE, ID_TEX_DUMP_OPEN, ID_TEX_ALL, ID_TEX_ALL_RUN, ID_TEX_FORMAT_PNG, ID_TEX_FORMAT_DDS,
     ID_SKIN_BROWSE = 2320, ID_SKIN_OPEN, ID_SKIN_DEFAULT,
     ID_SOCIAL_GITHUB=2580, ID_SOCIAL_YOUTUBE,
+    ID_LOGTAB_COPY=2590, ID_LOGTAB_CLEAR, ID_LOGTAB_OPEN, ID_LOGTAB_FOLDER, ID_LOGTAB_SCROLL,
     ID_ANIM_BG=2588,ID_DISCORD=2589, ID_DD_CURSOR=2587, ID_UPD_TOGGLE=2590, ID_UPD_CHECK, ID_UPD_INSTALL, ID_UPD_LATER, ID_UPD_CANCEL, ID_UPD_CLOSE, ID_UPD_NOTES_THUMB, ID_UPD_NOTES_TRACK,
     ID_TROPHY_ENABLE=2800,ID_TROPHY_NOTIFY,ID_TROPHY_RESET,ID_TROPHY_REFRESH,ID_DD_TROPHY_FILTER,ID_DD_TROPHY_CORNER,
     ID_QUICK_ON=3000,ID_QUICK_KEY,ID_QUICK_BUTTON,ID_QUICK_KEY_CLEAR,ID_QUICK_BUTTON_CLEAR,ID_QUICK_RESET,ID_QUICK_DIR=3010,ID_QUICK_DIR_CLEAR=3020,ID_QUICK_SLOT=3030,ID_QUICK_EDIT_KEY=3040,ID_QUICK_EDIT_BUTTON,ID_QUICK_EDIT_KEY_CLEAR,ID_QUICK_EDIT_BUTTON_CLEAR,ID_QUICK_CONFIRM_KEY,ID_QUICK_CONFIRM_BUTTON,ID_QUICK_CONFIRM_KEY_CLEAR,ID_QUICK_CONFIRM_BUTTON_CLEAR,
@@ -1490,7 +1668,7 @@ void section(Graphics& gr, const std::wstring& t, float x, float y, float w, con
 
 
 /* Release shown under the sidebar, beside the credit. Bump it per release. */
-const wchar_t* const k_launcher_version = L"v2.4.31";
+const wchar_t* const k_launcher_version = L"v2.5.0";
 extern "C" const wchar_t* cv_launcher_version(void) { return k_launcher_version; }   /* cv_discord.cpp */
 
 /* ---------------------------------------------------------------- updates
@@ -1841,7 +2019,9 @@ void nav_icon(Graphics& gr,int page,float x,float y,Color color){
  else if(page==P_CONTROLES){GraphicsPath path;PointF a[]={{x+4,y+3},{x+20,y+3},{x+25,y+18},{x+21,y+22},{x+16,y+15},{x+8,y+15},{x+2,y+22},{x-2,y+18}};path.AddPolygon(a,8);gr.DrawPath(&p,&path);gr.DrawLine(&p,x+4,y+8,x+10,y+8);gr.DrawLine(&p,x+7,y+5,x+7,y+11);gr.DrawEllipse(&p,x+17,y+7,2.f,2.f);}
  else if(page==P_ATALHOS){gr.DrawRectangle(&p,x,y+2,24.f,17.f);for(int a=0;a<3;a++)for(int b=0;b<6;b++)gr.DrawLine(&p,x+3+b*3,y+6+a*4,x+4+b*3,y+6+a*4);}
  else if(page==P_DESEMPENHO){for(int a=0;a<4;a++)gr.DrawRectangle(&p,x+a*6,y+17-a*5,4.f,7.f+a*5);}
+ else if(page==P_PERF_OV){gr.DrawRectangle(&p,x+1,y+3,22.f,17.f);PointF wv[]={{x+4,y+13},{x+8,y+13},{x+10.5f,y+7},{x+13.5f,y+16},{x+16,y+11},{x+20,y+11}};gr.DrawLines(&p,wv,6);}
  else if(page==P_AVANCADO){GraphicsPath gear;PointF t[32];for(int k=0;k<8;k++){const float a=k*0.785398f,d[4]={-0.26f,-0.13f,0.13f,0.26f},r[4]={8.f,11.f,11.f,8.f};for(int j=0;j<4;j++)t[k*4+j]=PointF(x+12+r[j]*cosf(a+d[j]),y+12+r[j]*sinf(a+d[j]));}gear.AddPolygon(t,32);gr.DrawPath(&p,&gear);gr.DrawEllipse(&p,x+8.5f,y+8.5f,7.f,7.f);}
+ else if(page==P_LOG){gr.DrawRectangle(&p,x+1,y+2,22.f,19.f);gr.DrawLine(&p,x+5,y+8,x+9,y+11.5f);gr.DrawLine(&p,x+9,y+11.5f,x+5,y+15);gr.DrawLine(&p,x+11,y+15,x+18,y+15);}
  else if(page==P_INVENTARIO){gr.DrawLine(&p,x+2,y+22,x+15,y+9);gr.DrawLine(&p,x+15,y+9,x+17,y+11);gr.DrawLine(&p,x+17,y+11,x+4,y+24);
   const float sx=x+19,sy=y+5;gr.DrawLine(&p,sx,sy-4,sx,sy+4);gr.DrawLine(&p,sx-4,sy,sx+4,sy);gr.DrawLine(&p,x+9,y+3,x+9,y+7);gr.DrawLine(&p,x+7,y+5,x+11,y+5);gr.DrawLine(&p,x+23,y+14,x+23,y+16);gr.DrawLine(&p,x+22,y+15,x+24,y+15);}
  else if(page==P_SAVES){gr.DrawRectangle(&p,x+1,y+1,22.f,22.f);gr.DrawRectangle(&p,x+6,y+1,12.f,7.f);gr.DrawLine(&p,x+14,y+3,x+14,y+6);gr.DrawRectangle(&p,x+5,y+13,14.f,10.f);}
@@ -1899,22 +2079,64 @@ void social_icon(Graphics& gr,int index,float x,float y,Color color)
     }
     gr.Restore(saved);
 }
+static const wchar_t* lang_short_code(int lang) {
+    static const wchar_t* const k[LANG_COUNT] = {
+        L"PT-BR", L"EN", L"ES", L"JA", L"FR", L"DE", L"IT", L"PL", L"TR", L"AR", L"ZH", L"KO", L"RU"
+    };
+    return k[lang >= 0 && lang < LANG_COUNT ? lang : LANG_EN];
+}
+static std::wstring log_nav_label(int lang) {
+    static const wchar_t* const k[LANG_COUNT] = {
+        L"Log", L"Log", L"Registro", L"\u30ed\u30b0", L"Journal", L"Log", L"Log",
+        L"Log", L"G\u00fcnl\u00fck", L"\u0627\u0644\u0633\u062c\u0644", L"\u65e5\u5fd7",
+        L"\ub85c\uadf8", L"\u041b\u043e\u0433"
+    };
+    return k[lang >= 0 && lang < LANG_COUNT ? lang : LANG_EN];
+}
+static std::wstring overlay_nav_label(int lang) {
+    static const wchar_t* const k[LANG_COUNT] = {
+        L"Overlay FPS", L"FPS Overlay", L"Overlay FPS", L"FPS\u8868\u793a", L"Overlay FPS", L"FPS-Overlay",
+        L"Overlay FPS", L"Nak\u0142adka FPS", L"FPS Katman\u0131", L"\u0639\u0631\u0636 FPS", L"FPS \u6d6e\u5c42",
+        L"FPS \uc624\ubc84\ub808\uc774", L"FPS \u041e\u0432\u0435\u0440\u043b\u0435\u0439"
+    };
+    return k[lang >= 0 && lang < LANG_COUNT ? lang : LANG_EN];
+}
 void draw_social_links(Graphics& gr,const Font& font)
 {
     Pen divider(C_FIELD_BD);gr.DrawLine(&divider,22.f,H-140.f,SIDE-22.f,H-140.f);
     for(int i=0;i<2;i++){
-        const int id=ID_SOCIAL_GITHUB+i;const float x=22.f+i*60.f,y=H-118.f;
+        const int id=ID_SOCIAL_GITHUB+i;const float x=20.f+i*48.f,y=H-118.f;
         const bool available=!g.social_urls[i].empty();
         social_icon(gr,i,x,y,available?C_TEXT:C_DIM);
-        if(available)hit(x-8,y-8,44,44,id);
-        if(g.hover==id)text(gr,i?L"YouTube":L"GitHub",126,y+2,font,C_TEXT,StringAlignmentNear,SIDE-134.f,24);
+        if(available)hit(x-8,y-8,40,40,id);
+    }
+    /* Compact language switcher right next to YouTube icon (always visible) */
+    {
+        const RectF r(116.f, H-119.f, float(SIDE)-134.f, 28.f);
+        const bool hot = (g.hover == ID_DD_LANG || g.open_dd == ID_DD_LANG);
+        SolidBrush bg(hot ? Color(255, 42, 22, 24) : Color(255, 24, 20, 21));
+        Pen bd(hot ? C_RED : C_FIELD_BD, 1.f);
+        GraphicsPath* sh = round_rect(r, 4.f);
+        gr.FillPath(&bg, sh); gr.DrawPath(&bd, sh); delete sh;
+        Pen gp(hot ? C_TEXT : Color(255, 195, 188, 180), 1.2f);
+        const float gx = r.X + 13.f, gy = r.Y + r.Height * 0.5f, grd = 5.5f;
+        gr.DrawEllipse(&gp, gx - grd, gy - grd, grd * 2.f, grd * 2.f);
+        gr.DrawLine(&gp, gx - grd, gy, gx + grd, gy);
+        gr.DrawEllipse(&gp, gx - 2.6f, gy - grd, 5.2f, grd * 2.f);
+        text(gr, lang_short_code(g_lang), r.X + 22.f, r.Y, font, hot ? C_TEXT : Color(255, 215, 208, 200),
+             StringAlignmentCenter, r.Width - 36.f, r.Height);
+        PointF tri[3] = { PointF(r.X+r.Width-13.f, gy-2.f), PointF(r.X+r.Width-7.f, gy-2.f), PointF(r.X+r.Width-10.f, gy+2.5f) };
+        SolidBrush tb(hot ? C_TEXT : C_DIM);
+        gr.FillPolygon(&tb, tri, 3);
+        hit(r.X, r.Y, r.Width, r.Height, ID_DD_LANG);
+        if (g.open_dd == ID_DD_LANG) g_dd_anchor = RectF(18.f, r.Y, float(SIDE) - 36.f, r.Height);
     }
 }
 void draw_sidebar(Graphics& gr,const Font&,const Font&,const Font& nav,const Font& footer_font){
  {LinearGradientBrush side(PointF(0,0),PointF(float(SIDE),0),Color(242,8,6,7),Color(219,12,9,10));gr.FillRectangle(&side,0.f,0.f,float(SIDE),float(H));}
  {SolidBrush edge(C_LINE);gr.FillRectangle(&edge,float(SIDE-1),0.f,1.f,float(H));}
  brand(gr,20,22,SIDE-38.f);
- for(int slot=0;slot<P_COUNT;slot++){const int i=k_nav_order[slot];float y=128.f+slot*45;bool active=g.page==i,hot=g.hover==ID_NAV+i;if(active||hot){LinearGradientBrush b(PointF(0,y),PointF(float(SIDE),y),active?Color(71,214,8,46):Color(26,255,255,255),active?Color(0,214,8,46):Color(0,255,255,255));gr.FillRectangle(&b,0.f,y,float(SIDE),41.f);}if(active){SolidBrush b(C_RED);gr.FillRectangle(&b,0.f,y+8,3.f,25.f);}const Color nav_ink=active||hot?C_TEXT:Color(255,169,161,150);nav_icon(gr,i,22,y+10,nav_ink);text(gr,i==P_HUD?std::wstring(L"HUD"):i==P_INICIO?lx(design::GRAPHICS):i==P_JOGO?lx(design::GAMES):i==P_SAVES?lx(design::SAVES):i==P_TROPHIES?cv_trophy_text::get(g_lang,cv_trophy_text::Title):T(k_nav[i]),62,y,nav,nav_ink,StringAlignmentNear,SIDE-72.f,45);hit(0,y,SIDE,41,ID_NAV+i);}
+ for(int slot=0;slot<P_COUNT;slot++){const int i=k_nav_order[slot];float y=126.f+slot*39.f;bool active=g.page==i,hot=g.hover==ID_NAV+i;if(active||hot){LinearGradientBrush b(PointF(0,y),PointF(float(SIDE),y),active?Color(71,214,8,46):Color(26,255,255,255),active?Color(0,214,8,46):Color(0,255,255,255));gr.FillRectangle(&b,0.f,y,float(SIDE),36.f);}if(active){SolidBrush b(C_RED);gr.FillRectangle(&b,0.f,y+6,3.f,24.f);}const Color nav_ink=active||hot?C_TEXT:Color(255,169,161,150);nav_icon(gr,i,22,y+7,nav_ink);text(gr,i==P_HUD?std::wstring(L"HUD"):i==P_INICIO?lx(design::GRAPHICS):i==P_JOGO?lx(design::GAMES):i==P_SAVES?lx(design::SAVES):i==P_PERF_OV?overlay_nav_label(g_lang):i==P_LOG?log_nav_label(g_lang):i==P_TROPHIES?cv_trophy_text::get(g_lang,cv_trophy_text::Title):T(k_nav[i]),62,y,nav,nav_ink,StringAlignmentNear,SIDE-72.f,36);hit(0,y,SIDE,36,ID_NAV+i);}
  if(upd_busy())return;   /* the update card takes the foot of the sidebar */
  draw_social_links(gr,footer_font);
  text(gr,T(S_CREDIT_KASTIEL),22,H-62.f,footer_font,C_DIM,StringAlignmentNear,SIDE-38.f,22);text(gr,k_launcher_version,22,H-38.f,footer_font,C_DIM);
@@ -1950,7 +2172,7 @@ void draw_inicio(Graphics& gr,const Font& head,const Font& body,const Font&,cons
   draw_label(gr,L"CODE: VERONICA X",x,254,w-300,58,*g_uf.hero,*g_uf.hero,C_TEXT,StringAlignmentNear,3.f,false);
   text(gr,std::wstring(region_name(sel))+L"  ·  "+k_versions[sel].code,x,320,hint_font,C_DIM,StringAlignmentNear,w-300,24);
  }
- const float gap=16,cw=(w-2*gap)/3,cy=362,ch=311;
+ const float gap=16,cw=(w-2*gap)/3,cy=362,ch=372;
  const wchar_t* titles[]={lx(design::DISPLAY),lx(design::QUALITY),lx(design::PERFORMANCE)};
  for(int i=0;i<3;i++){
   const float xx=x+i*(cw+gap);panel(gr,RectF(xx,cy,cw,ch));
@@ -1968,27 +2190,52 @@ void draw_inicio(Graphics& gr,const Font& head,const Font& body,const Font&,cons
   SolidBrush knob(enabled?C_TEXT:C_DIM);gr.FillEllipse(&knob,on?sw.X+25:sw.X+3,sw.Y+3,20.f,20.f);
   if(enabled)hit(xx,yy,cw-32,51,id);
  };
- setting(0,0,T(S_DISPLAY_MODE),mode_name(g.s.mode),ID_DD_MODE);setting(0,1,T(S_RENDER_RES),res_name(g.s.res),ID_DD_RES);
- toggle(0,2,cv_enhanced_text::get(g_lang,cv_enhanced_text::FilmFilter),g.s.film_filter,ID_GRAPHICS_FILM);
- toggle(0,3,cv_enhanced_text::get(g_lang,cv_enhanced_text::DynamicShadows),g.s.dynamic_shadows,ID_GRAPHICS_SHADOWS);
+ setting(0,0,T(S_DISPLAY_MODE),mode_name(g.s.mode),ID_DD_MODE);
+ setting(0,1,monitor_field_label(g_lang).c_str(),monitor_current_label(g.s.monitor),ID_DD_MONITOR);
+ setting(0,2,T(S_RENDER_RES),res_name(g.s.res),ID_DD_RES);
+ toggle(0,3,cv_enhanced_text::get(g_lang,cv_enhanced_text::FilmFilter),g.s.film_filter,ID_GRAPHICS_FILM);
+ toggle(0,4,cv_enhanced_text::get(g_lang,cv_enhanced_text::DynamicShadows),g.s.dynamic_shadows,ID_GRAPHICS_SHADOWS);
  setting(1,0,T(S_AA),aa_name(g.s.aa),ID_DD_AA);setting(1,1,T(S_SHARPNESS),sharp_name(g.s.sharpness/10),ID_DD_SHARP);
  toggle(1,2,enhancement_text(g_lang,E_DOF,false),!g.s.enhancements[E_DOF],ID_GRAPHICS_DOF,!g.running);
  { static const wchar_t* const bars[LANG_COUNT]={L"Remover faixas pretas das cutscenes",L"Remove cutscene black bars",L"Quitar franjas negras de las escenas",L"ムービーの黒帯を消す",L"Retirer les bandes noires des cinématiques",L"Schwarze Balken in Zwischensequenzen entfernen",L"Rimuovi le bande nere dei filmati",L"Usuń czarne pasy w przerywnikach",L"Ara sahnelerdeki siyah bantları kaldır",L"إزالة الأشرطة السوداء من المشاهد",L"移除过场动画黑边",L"컷신 검은 띠 제거",L"Убрать чёрные полосы в роликах"};
    toggle(1,3,bars[g_lang>=0&&g_lang<LANG_COUNT?g_lang:1],g.s.no_letterbox,ID_GRAPHICS_LETTERBOX,!g.running); }
- setting(2,0,T(S_FRAME_LIMIT),fps_name(g.s.fps),g.running||opt30_comparison()?-1:ID_DD_FPS,!g.running&&!opt30_comparison());
- if((g.s.fps==1||pose_device_override()>=0)&&!opt30_comparison())toggle(2,1,std::wstring(T(S_FRAME_GEN))+L" (FSR 3.1)",frame_generation_allowed()&&g.s.frame_generation,ID_GRAPHICS_FRAME_GEN,!g.running&&frame_generation_allowed());
- /* VSync switches live in both 30 FPS and 60 FPS modes, except when frame generation is running (its swapchain paces itself). */
- if(!opt30_comparison()){const bool show_fg=(g.s.fps==1||pose_device_override()>=0);
-  const bool fg_running=g.running&&g.s.fps==1&&g.s.frame_generation&&frame_generation_allowed();
-  toggle(2,show_fg?2:1,T(S_VSYNC),!fg_running&&g.s.vsync,ID_GRAPHICS_VSYNC,!fg_running);
+ const bool fps_live_ok = g.running && g.applied_fps >= 1;
+ setting(2,0,T(S_FRAME_LIMIT),fps_name(g.s.fps),(g.running&&!fps_live_ok)||opt30_comparison()?-1:ID_DD_FPS,(!g.running||fps_live_ok)&&!opt30_comparison());
+ if((g.s.fps>=1||pose_device_override()>=0)&&!opt30_comparison())toggle(2,1,std::wstring(T(S_FRAME_GEN))+L" (FSR 3.1)",frame_generation_allowed()&&g.s.frame_generation,ID_GRAPHICS_FRAME_GEN,!g.running&&frame_generation_allowed());
+ /* VSync switches live in all FPS modes, except when frame generation is active (its swapchain paces itself). */
+ if(!opt30_comparison()){const bool show_fg=(g.s.fps>=1||pose_device_override()>=0);
+  const bool fg_active=g.s.fps>=1&&g.s.frame_generation&&frame_generation_allowed();
+  const bool fg_locked=g.running&&fg_active;
+  const int vsync_row=show_fg?2:1;
+  toggle(2,vsync_row,T(S_VSYNC),!fg_active&&g.s.vsync,ID_GRAPHICS_VSYNC,!fg_locked);
+  static const wchar_t* const vsync_hint[LANG_COUNT]={
+   L"Desativado permite tearing para menor lat\u00eancia.",
+   L"Off allows tearing for the lowest latency.",
+   L"Desactivado permite tearing para menor latencia.",
+   L"\u30aa\u30d5\u306b\u3059\u308b\u3068\u30c6\u30a3\u30a2\u30ea\u30f3\u30b0\u304c\u767a\u751f\u3057\u307e\u3059\u304c\u3001\u9045\u5ef6\u304c\u6700\u5c0f\u306b\u306a\u308a\u307e\u3059\u3002",
+   L"D\u00e9sactiv\u00e9 autorise le tearing pour une latence minimale.",
+   L"Aus erlaubt Tearing f\u00fcr die geringste Latenz.",
+   L"Disattivato consente il tearing per la minima latenza.",
+   L"Wy\u0142. dopuszcza tearing dla najni\u017cszego op\u00f3\u017anienia.",
+   L"Kapal\u0131yken en d\u00fc\u015f\u00fck gecikme i\u00e7in tearing'e izin verir.",
+   L"\u0627\u0644\u0625\u064a\u0642\u0627\u0641 \u064a\u0633\u0645\u062d \u0628\u062a\u0645\u0632\u0642 \u0627\u0644\u0635\u0648\u0631\u0629 \u0644\u0623\u0642\u0644 \u0632\u0645\u0646 \u0627\u0633\u062a\u062c\u0627\u0628\u0629.",
+   L"\u5173\u95ed\u5141\u8bb8\u753b\u9762\u6495\u88c2\u4ee5\u83b7\u5f97\u6700\u4f4e\u5ef6\u8fdf\u3002",
+   L"\ub044\uba74 \ud654\uba74 \ucc22\uc5b4\uc9d0\uc744 \ud5c8\uc6a9\ud574 \uc9c0\uc5f0 \uc2dc\uac04\uc774 \ucd5c\uc18c\ud654\ub429\ub2c8\ub2e4.",
+   L"\u0412\u044b\u043a\u043b. \u0434\u043e\u043f\u0443\u0441\u043a\u0430\u0435\u0442 \u0440\u0430\u0437\u0440\u044b\u0432\u044b \u043a\u0430\u0434\u0440\u0430 \u0434\u043b\u044f \u043c\u0438\u043d\u0438\u043c\u0430\u043b\u044c\u043d\u043e\u0439 \u0437\u0430\u0434\u0435\u0440\u0436\u043a\u0438."
+  };
+  const float vhx=x+2*(cw+gap)+16, vhy=cy+60+vsync_row*61+44;
+  StringFormat vsf; vsf.SetLineAlignment(StringAlignmentNear);
+  if(g_lang==LANG_AR) vsf.SetFormatFlags(StringFormatFlagsDirectionRightToLeft);
+  SolidBrush vink(C_DIM);
+  gr.DrawString(vsync_hint[g_lang>=0&&g_lang<LANG_COUNT?g_lang:1],-1,&hint_font,RectF(vhx,vhy,cw-32,48),&vsf,&vink);
   /* "Ritmo de quadros preciso" was removed: its CPU wait before Present(1) could miss a vblank and judder (VSync alone paces). */}
- text(gr,cv_enhanced_text::get(g_lang,cv_enhanced_text::RestartApply),x,688,hint_font,C_DIM,StringAlignmentNear,w,24);
- text(gr,cv_dof_help(g_lang),x,718,hint_font,C_DIM,StringAlignmentNear,w,32);
- std::wstring note=T(g.s.fps?S_FPS_NOTE_60:S_FPS_NOTE_30);if(g.s.fps&&g.s.frame_generation&&frame_generation_allowed())note+=L"\n"+std::wstring(T(S_FPS_NOTE_FG));if(g.s.vsync&&!(g.s.fps&&g.s.frame_generation&&frame_generation_allowed()))note+=L"\n"+std::wstring(T(S_FPS_NOTE_VSYNC));
+ text(gr,cv_enhanced_text::get(g_lang,cv_enhanced_text::RestartApply),x,749,hint_font,C_DIM,StringAlignmentNear,w,24);
+ text(gr,cv_dof_help(g_lang),x,779,hint_font,C_DIM,StringAlignmentNear,w,32);
+ std::wstring note=(g.s.fps>=FPS_UNLIMITED_IDX)?fps_unlocked_note(g_lang):T(g.s.fps?S_FPS_NOTE_60:S_FPS_NOTE_30);if(g.s.fps>=1&&g.s.frame_generation&&frame_generation_allowed())note+=L"\n"+std::wstring(T(S_FPS_NOTE_FG));if(g.s.vsync&&!(g.s.fps>=1&&g.s.frame_generation&&frame_generation_allowed()))note+=L"\n"+std::wstring(T(S_FPS_NOTE_VSYNC));
  StringFormat sf;sf.SetLineAlignment(StringAlignmentNear);if(g_lang==LANG_AR)sf.SetFormatFlags(StringFormatFlagsDirectionRightToLeft);SolidBrush ink(C_DIM);
  /* The note grows with VSync and frame pacing on: size it to its text so no paragraph is clipped and the page scrolls to it. */
  RectF note_size;gr.MeasureString(note.c_str(),-1,&hint_font,RectF(0,0,w,100000.f),&sf,&note_size);const float note_h=std::max(60.f,note_size.Height+4);
- gr.DrawString(note.c_str(),-1,&hint_font,RectF(x,748,w,note_h),&sf,&ink);g_page_end=748+note_h;
+ gr.DrawString(note.c_str(),-1,&hint_font,RectF(x,809,w,note_h),&sf,&ink);g_page_end=809+note_h;
 }
 
 void path_row(Graphics& gr, float x, float y, const std::wstring& label, const std::wstring& value,
@@ -2171,19 +2418,61 @@ void draw_jogo(Graphics& gr, const Font& head, const Font& body, const Font& fsm
         wrap(lx(design::ADD_HINT),RectF(xx+20,cy+84,card_w-40,40));
         if(!g.running)hit(xx,yy,card_w,hh,2710);
     }
-    /* Focus-pause card with inline keycap icons (Alt+Tab, F7) and a clean break after the first sentence */
+    /* Compact manual Pause / Resume hotkey card (keyboard + controller at the same time) */
     {
-        const float fy=yy+hh+14;
-        option_card(gr,x,fy,w,82,g.s.focus_pause,ID_FOCUS_PAUSE,L"",L"",body,fsm);
-        text(gr,T(S_FOCUS_PAUSE_T),x+14,fy+6,body,C_TEXT,StringAlignmentNear,w-90,22);
-        std::wstring fd=T(S_FOCUS_PAUSE_D);
-        size_t br=fd.find(L". ");
-        if(br!=std::wstring::npos)fd.replace(br,2,L".\n");
-        else if((br=fd.find(L"\u3002"))!=std::wstring::npos&&br+1<fd.size())fd.insert(br+1,L"\n");
-        combo_line(gr,fd,x+14,fy+28,w-90,48.f,fsm,C_DIM,22.f,-1);
+        int icon_layout();
+        int shown_button(int pb);
+        static const wchar_t* const k_pause_title[LANG_COUNT] = {
+            L"Pausar / Retomar jogo", L"Pause / Resume game", L"Pausar / Reanudar juego", L"ゲームの一時停止 / 再開",
+            L"Mettre en pause / Reprendre", L"Spiel pausieren / fortsetzen", L"Metti in pausa / Riprendi", L"Wstrzymaj / Wznów grę",
+            L"Oyunu duraklat / devam ettir", L"إيقاف مؤقت / استئناف اللعبة", L"暂停 / 继续游戏", L"게임 일시 정지 / 재개", L"Пауза / Продолжить игру"
+        };
+        static const wchar_t* const k_pause_desc[LANG_COUNT] = {
+            L"Congela o jogo e o áudio instantaneamente. Configure no teclado ou controle.",
+            L"Freezes gameplay and audio instantly. Set a keyboard or controller button.",
+            L"Congela el juego y el audio al instante. Configura en teclado o mando.",
+            L"ゲームと音声を即座に一時停止します。キーボード・コントローラー対応。",
+            L"Fige le jeu et l’audio instantanément. Configurez au clavier ou à la manette.",
+            L"Friert Spiel und Audio sofort ein. Für Tastatur oder Gamepad belegbar.",
+            L"Congela gioco e audio all’istante. Configura su tastiera o controller.",
+            L"Natychmiast wstrzymuje grę i dźwięk. Ustaw na klawiaturze lub padzie.",
+            L"Oyunu ve sesi anında dondurur. Klavye veya oyun kolu atayın.",
+            L"يُجمّد اللعبة والصوت فورًا. يمكنك التعيين على لوحة المفاتيح أو يد التحكم.",
+            L"立即冻结画面与音频。可设置键盘或手柄按键。",
+            L"게임과 오디오를 즉시 일시 정지합니다. 키보드 또는 컨트롤러에 설정 가능.",
+            L"Мгновенно ставит игру и звук на паузу. Назначьте клавиатуру или геймпад."
+        };
+        const int lg = (g_lang >= 0 && g_lang < LANG_COUNT) ? g_lang : LANG_EN;
+        const float fy = yy + hh + 14.f;
+        const float fh = 60.f;
+        panel(gr, RectF(x, fy, w, fh), true);
+        const float bw = 158.f, gap = 8.f;
+        const float right_w = bw * 2.f + gap + 14.f;
+        text(gr, k_pause_title[lg], x + 14.f, fy + 8.f, body, C_TEXT, StringAlignmentNear, w - right_w - 20.f, 22.f);
+        text(gr, k_pause_desc[lg], x + 14.f, fy + 31.f, fsm, C_DIM, StringAlignmentNear, w - right_w - 20.f, 22.f);
+        auto pcap = [&](float bx, float by, float cw, int id, int clr, bool active, int val, bool pad) {
+            RectF r(bx, by, cw - 28.f, 32.f);
+            field(gr, r, g.hover == id, active);
+            const bool has = pad ? val >= 0 : val > 0;
+            if (has && !active) {
+                if (pad) btn_glyph(gr, icon_layout(), shown_button(val), r.X + 6.f, r.Y + 4.f, 24.f);
+                else key_glyph(gr, val, r.X + 6.f, r.Y + 4.f, 24.f);
+            }
+            const auto lbl = active ? T(pad ? S_PRESS_BTN : S_PRESS_KEY)
+                           : has ? (pad ? pb_name(icon_layout(), shown_button(val)) : key_name(val))
+                           : std::wstring(L"—");
+            text(gr, lbl, r.X + (has && !active ? 35.f : 8.f), r.Y, fsm, active ? C_RED_HI : C_TEXT, StringAlignmentNear, r.Width - (has && !active ? 39.f : 12.f), r.Height);
+            hit(r.X, r.Y, r.Width, r.Height, id);
+            button(gr, RectF(bx + cw - 26.f, by, 26.f, 32.f), L"×", clr, body);
+        };
+        const float bx1 = x + w - right_w;
+        const float bx2 = bx1 + bw + gap;
+        const float by = fy + (fh - 32.f) * 0.5f;
+        pcap(bx1, by, bw, ID_PAUSE_KEY, ID_PAUSE_KEY_CLEAR, g.cap == CAP_PAUSE_KEY, g.s.pause_key, false);
+        pcap(bx2, by, bw, ID_PAUSE_BTN, ID_PAUSE_BTN_CLEAR, g.cap == CAP_PAUSE_BTN, g.s.pause_button, true);
     }
     using namespace cv_enhanced_text;
-    const float ty=yy+hh+108;
+    const float ty=yy+hh+86;
     text(gr,ptbr_ui(0),x,ty,body,C_TEXT,StringAlignmentNear,240,32);
     const auto text_choices=g.s.region_selected==2?std::vector<std::wstring>{k_lang_name[LANG_JA]}:game_text_choices(true);
     const int text_choice=g.s.region_selected==2?0:cv_original_language::text_entry(g.s.original_language,g.s.game_text_ptbr,true);
@@ -2431,9 +2720,13 @@ void scan_patch_dir()
     g.patch_scroll = 0;
 }
 
+bool enhancement_is_live(int opt) {
+    return opt == E_HIDE || opt == E_SKIP_TRANSITIONS || opt == E_FAST_INVENTORY
+        || opt == E_HOLD_DOOR || opt == E_INVENTORY_EDGES || opt == E_TERMINAL_KEYBOARD;
+}
 void draw_enhancement(Graphics& gr,float x,float& y,float w,int option,const Font& body,const Font& fsm) {
     if(option==E_SMOOTH)return;
-    const bool usable=!g.running||option==E_HIDE;
+    const bool usable=!g.running||enhancement_is_live(option);
     option_card(gr,x,y,w,56,g.s.enhancements[option],usable?ID_ENHANCEMENT+option:-1,
                 enhancement_text(g_lang,option,false),enhancement_text(g_lang,option,true),body,fsm);
     y+=62;
@@ -2447,7 +2740,7 @@ void door_skip_card(Graphics& gr, float x, float y, float w, const Font& body, c
     const int mode = std::clamp(g.s.door_skip_mode, 0, 3);
     const bool skip_on = g.s.enhancements[E_SKIP_TRANSITIONS] != 0;
     const bool hold_on = g.s.enhancements[E_HOLD_DOOR] != 0;
-    const bool usable = !g.running;
+    const bool usable = !g.running || enhancement_is_live(E_SKIP_TRANSITIONS);
     const int skip_id = ID_ENHANCEMENT + E_SKIP_TRANSITIONS;
     const int hold_id = ID_ENHANCEMENT + E_HOLD_DOOR;
     RectF card(x, y, w, h);
@@ -2545,18 +2838,48 @@ void draw_patches(Graphics& gr, const Font& head, const Font& body, const Font& 
 
     /* 2. Inventory */
     patch_cat(1);
-    patch_card(gr, x, y, w, 64, g.s.enhancements[E_FAST_INVENTORY], !g.running, ID_ENHANCEMENT + E_FAST_INVENTORY,
+    patch_card(gr, x, y, w, 64, g.s.enhancements[E_FAST_INVENTORY], true, ID_ENHANCEMENT + E_FAST_INVENTORY,
                enhancement_text(g_lang, E_FAST_INVENTORY, false), enhancement_text(g_lang, E_FAST_INVENTORY, true),
                T(S_PATCH_LOGO_C), false, body, fsm);
     y += 70;
-    patch_card(gr, x, y, w, 64, g.s.enhancements[E_INVENTORY_EDGES], !g.running, ID_ENHANCEMENT + E_INVENTORY_EDGES,
+    patch_card(gr, x, y, w, 64, g.s.enhancements[E_INVENTORY_EDGES], true, ID_ENHANCEMENT + E_INVENTORY_EDGES,
                enhancement_text(g_lang, E_INVENTORY_EDGES, false), enhancement_text(g_lang, E_INVENTORY_EDGES, true),
                T(S_PATCH_LOGO_C), false, body, fsm);
     y += 70;
-    patch_card(gr, x, y, w, 64, g.s.enhancements[E_TERMINAL_KEYBOARD], !g.running, ID_ENHANCEMENT + E_TERMINAL_KEYBOARD,
-               enhancement_text(g_lang, E_TERMINAL_KEYBOARD, false), enhancement_text(g_lang, E_TERMINAL_KEYBOARD, true),
-               T(S_PATCH_LOGO_C), false, body, fsm);
-    y += 74;
+    {
+        const bool on = g.s.enhancements[E_TERMINAL_KEYBOARD], hot = g.hover == ID_ENHANCEMENT + E_TERMINAL_KEYBOARD;
+        const float ch = 88.f;
+        panel(gr, RectF(x, y, w, ch), on, hot);
+        RectF sw(x + w - 56, y + (ch - 22) / 2, 40, 22);
+        GraphicsPath* sp = round_rect(sw, 11);
+        SolidBrush sb(on ? C_RED : Color(255, 60, 52, 52)); gr.FillPath(&sb, sp); delete sp;
+        SolidBrush knob(C_TEXT);
+        gr.FillEllipse(&knob, on ? sw.X + sw.Width - 19 : sw.X + 3, sw.Y + 3, 16.0f, 16.0f);
+        text(gr, enhancement_text(g_lang, E_TERMINAL_KEYBOARD, false), x + 14, y + 6, body, C_TEXT, StringAlignmentNear, w - 190, 22);
+        text(gr, T(S_PATCH_LOGO_C), x + 14, y + 7, fsm, Color(255, 120, 110, 104), StringAlignmentFar, w - 80, 20);
+        {
+            const std::wstring d = enhancement_text(g_lang, E_TERMINAL_KEYBOARD, true);
+            const std::wstring dt = g_lang == LANG_AR ? L"\u202B" + d + L"\u202C" : d;
+            StringFormat sf; sf.SetAlignment(StringAlignmentNear); sf.SetLineAlignment(StringAlignmentNear);
+            sf.SetTrimming(StringTrimmingEllipsisWord);
+            SolidBrush db(C_DIM);
+            gr.DrawString(dt.c_str(), -1, &fsm, RectF(x + 14, y + 28, w - 90, 32), &sf, &db);
+        }
+        static const wchar_t* const k_esc_hint[LANG_COUNT] = {
+            L"para sair do computador no jogo.", L"to exit the in-game computer.", L"para salir del ordenador del juego.",
+            L"\u3067\u30b2\u30fc\u30e0\u5185\u7aef\u672b\u3092\u9589\u3058\u307e\u3059\u3002", L"pour quitter l\u2019ordinateur du jeu.",
+            L"zum Verlassen des Spiel-Terminals.", L"per uscire dal computer del gioco.", L"aby wyj\u015b\u0107 z komputera w grze.",
+            L"oyun i\u00e7i bilgisayardan \u00e7\u0131kmak i\u00e7in.", L"\u0644\u0644\u062e\u0631\u0648\u062c \u0645\u0646 \u0627\u0644\u062d\u0627\u0633\u0648\u0628 \u062f\u0627\u062e\u0644 \u0627\u0644\u0644\u0639\u0628\u0629.",
+            L"\u9000\u51fa\u6e38\u620f\u5185\u7535\u8111\u754c\u9762\u3002", L"\uac8c\uc784 \ub0b4 \ucef4\ud4e8\ud130\uc5d0\uc11c \ub098\uac00\uae30.",
+            L"\u0434\u043b\u044f \u0432\u044b\u0445\u043e\u0434\u0430 \u0438\u0437 \u0438\u0433\u0440\u043e\u0432\u043e\u0433\u043e \u043a\u043e\u043c\u043f\u044c\u044e\u0442\u0435\u0440\u0430."
+        };
+        const int lg = (g_lang >= 0 && g_lang < LANG_COUNT) ? g_lang : LANG_EN;
+        const float ey = y + 63.f;
+        key_glyph(gr, VK_ESCAPE, x + 14.f, ey, 19.f);
+        text(gr, k_esc_hint[lg], x + 38.f, ey - 1.f, fsm, C_DIM, StringAlignmentNear, w - 132.f, 21.f);
+        hit(x, y, w, ch, ID_ENHANCEMENT + E_TERMINAL_KEYBOARD);
+    }
+    y += 98;
 
     /* 3. Startup */
     patch_cat(2);
@@ -2946,7 +3269,12 @@ void draw_controles(Graphics& gr, const Font& head, const Font& body, const Font
         hit(px + 6, py + 46, pw - 12, 182, ID_RUMBLE);
         text(gr, std::to_wstring(g.s.rumble) + L"%", px + 8, py + 228, body, C_TEXT, StringAlignmentCenter, pw - 16, 26);
     }
-    text(gr, cv_axis_hints[g_lang], x, by + 46, fsm, C_DIM, StringAlignmentNear, tpw - 20, 52);
+    {
+        StringFormat asf; asf.SetLineAlignment(StringAlignmentNear);
+        if (g_lang == LANG_AR) asf.SetFormatFlags(StringFormatFlagsDirectionRightToLeft);
+        SolidBrush aink(C_DIM);
+        gr.DrawString(cv_axis_hints[g_lang], -1, &fsm, RectF(x, by + 46, W - SIDE - 64.0f, 52), &asf, &aink);
+    }
     g_page_end = std::max(g_page_end, by + 100);
 }
 
@@ -2972,6 +3300,179 @@ std::wstring lang_choice_name()
     return std::wstring(T(S_LANG_SYSTEM)) + L" (" + k_lang_name[g_lang] + L")";
 }
 
+/* ---------------------------------------------------------------- Log tab (live run-log.txt viewer) */
+struct LogViewerState {
+    uint64_t last_size = ~0ull;
+    uint64_t skip_bytes = 0;
+    ULONGLONG last_poll_ms = 0;
+    ULONGLONG copied_until_ms = 0;
+    int scroll = 0;
+    int max_scroll = 0;
+    bool follow_bottom = true;
+    bool dragging = false;
+    float track_y = 0.f, track_h = 1.f, thumb_h = 28.f;
+    std::vector<std::wstring> lines;
+    std::wstring raw_text;
+};
+static LogViewerState g_logv;
+static void log_viewer_drag_to(float my) {
+    if (g_logv.max_scroll <= 0) return;
+    const float span = std::max(1.f, g_logv.track_h - g_logv.thumb_h);
+    const float t = std::clamp((my - g_logv.track_y - g_logv.thumb_h * 0.5f) / span, 0.f, 1.f);
+    g_logv.scroll = std::clamp(int(std::lround(t * g_logv.max_scroll)), 0, g_logv.max_scroll);
+    g_logv.follow_bottom = (g_logv.scroll >= g_logv.max_scroll);
+}
+
+static fs::path run_log_path() {
+    wchar_t mod[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, mod, MAX_PATH);
+    return fs::path(mod).parent_path() / L"run-log.txt";
+}
+static void log_viewer_refresh(bool force = false) {
+    const ULONGLONG now = GetTickCount64();
+    if (!force && now - g_logv.last_poll_ms < 450) return;
+    g_logv.last_poll_ms = now;
+    std::error_code ec;
+    const fs::path p = run_log_path();
+    const uint64_t sz = fs::exists(p, ec) ? fs::file_size(p, ec) : 0;
+    if (sz < g_logv.skip_bytes) g_logv.skip_bytes = 0; /* file was truncated on new launch */
+    if (!force && sz == g_logv.last_size) return;
+    g_logv.last_size = sz;
+    g_logv.lines.clear();
+    g_logv.raw_text.clear();
+    if (sz <= g_logv.skip_bytes) return;
+    FILE* f = _wfopen(p.c_str(), L"rb");
+    if (!f) return;
+    constexpr uint64_t MAX_TAIL = 48 * 1024;
+    uint64_t start = g_logv.skip_bytes;
+    if (sz - start > MAX_TAIL) start = sz - MAX_TAIL;
+    _fseeki64(f, (long long)start, SEEK_SET);
+    std::string buf(size_t(sz - start), '\0');
+    size_t got = std::fread(buf.data(), 1, buf.size(), f);
+    std::fclose(f);
+    buf.resize(got);
+    if (start > g_logv.skip_bytes) {
+        size_t nl = buf.find('\n');
+        if (nl != std::string::npos) buf.erase(0, nl + 1);
+    }
+    /* Convert UTF-8/ACP to UTF-16 and split lines */
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, buf.data(), int(buf.size()), nullptr, 0);
+    if (wlen > 0) {
+        g_logv.raw_text.resize(size_t(wlen));
+        MultiByteToWideChar(CP_UTF8, 0, buf.data(), int(buf.size()), g_logv.raw_text.data(), wlen);
+    }
+    std::wstring cur;
+    for (wchar_t ch : g_logv.raw_text) {
+        if (ch == L'\r') continue;
+        if (ch == L'\n') {
+            g_logv.lines.push_back(cur);
+            cur.clear();
+        } else {
+            cur.push_back(ch);
+        }
+    }
+    if (!cur.empty()) g_logv.lines.push_back(cur);
+}
+static const wchar_t* log_ui_text(int lang, int idx) {
+    /* 0=subtitle, 1=copy, 2=copied, 3=clear, 4=open, 5=empty, 6=lines */
+    static const wchar_t* const k[LANG_COUNT][7] = {
+        { L"Sa\u00edda da sess\u00e3o atual (run-log.txt) atualizada em tempo real enquanto esta aba est\u00e1 aberta.", L"Copiar", L"Copiado!", L"Limpar", L"Abrir run-log.txt", L"Nenhuma linha no log ainda. Inicie o jogo para visualizar a sa\u00edda em tempo real.", L"linhas" },
+        { L"Current session output (run-log.txt), updated live while this tab is open.", L"Copy", L"Copied!", L"Clear", L"Open run-log.txt", L"No log lines yet. Start the game to view live output.", L"lines" },
+        { L"Salida de la sesi\u00f3n actual (run-log.txt), actualizada en tiempo real mientras esta pesta\u00f1a est\u00e1 abierta.", L"Copiar", L"\u00a1Copiado!", L"Limpiar", L"Abrir run-log.txt", L"A\u00fan no hay l\u00edneas de registro. Inicia el juego para ver la salida en vivo.", L"l\u00edneas" },
+        { L"\u73fe\u5728\u306e\u30bb\u30c3\u30b7\u30e7\u30f3\u51fa\u529b (run-log.txt)\u3002\u3053\u306e\u30bf\u30d6\u3092\u958b\u3044\u3066\u3044\u308b\u9593\u30ea\u30a2\u30eb\u30bf\u30a4\u30e0\u66f4\u65b0\u3055\u308c\u307e\u3059\u3002", L"\u30b3\u30d4\u30fc", L"\u30b3\u30d4\u30fc\u6e08\u307f", L"\u30af\u30ea\u30a2", L"run-log.txt \u3092\u958b\u304f", L"\u30ed\u30b0\u306f\u307e\u3060\u3042\u308a\u307e\u305b\u3093\u3002\u30b2\u30fc\u30e0\u3092\u8d77\u52d5\u3059\u308b\u3068\u8868\u793a\u3055\u308c\u307e\u3059\u3002", L"\u884c" },
+        { L"Sortie de la session en cours (run-log.txt), mise \u00e0 jour en direct tant que cet onglet est ouvert.", L"Copier", L"Copi\u00e9 !", L"Effacer", L"Ouvrir run-log.txt", L"Aucune ligne de journal pour le moment. Lancez le jeu pour voir la sortie en direct.", L"lignes" },
+        { L"Ausgabe der aktuellen Sitzung (run-log.txt), wird live aktualisiert, solange dieser Tab ge\u00f6ffnet ist.", L"Kopieren", L"Kopiert!", L"Leeren", L"run-log.txt \u00f6ffnen", L"Noch keine Log-Zeilen. Starte das Spiel f\u00fcr die Live-Ausgabe.", L"Zeilen" },
+        { L"Output della sessione corrente (run-log.txt), aggiornato in tempo reale mentre questa scheda \u00e8 aperta.", L"Copia", L"Copiato!", L"Pulisci", L"Apri run-log.txt", L"Nessuna riga di log al momento. Avvia il gioco per vedere l'output live.", L"righe" },
+        { L"Dane wyj\u015bciowe bie\u017c\u0105cej sesji (run-log.txt), aktualizowane na \u017cywo przy otwartej zak\u0142adce.", L"Kopiuj", L"Skopiowano!", L"Wyczy\u015b\u0107", L"Otw\u00f3rz run-log.txt", L"Brak wpis\u00f3w w logu. Uruchom gr\u0119, aby zobaczy\u0107 wyj\u015bcie na \u017cywo.", L"wierszy" },
+        { L"Ge\u00e7erli oturum \u00e7\u0131kt\u0131s\u0131 (run-log.txt), bu sekme a\u00e7\u0131kken canl\u0131 g\u00fcncellenir.", L"Kopyala", L"Kopyaland\u0131!", L"Temizle", L"run-log.txt a\u00e7", L"Hen\u00fcz g\u00fcnl\u00fck sat\u0131r\u0131 yok. Canl\u0131 \u00e7\u0131kt\u0131 i\u00e7in oyunu ba\u015flat\u0131n.", L"sat\u0131r" },
+        { L"\u0645\u062e\u0631\u062c\u0627\u062a \u0627\u0644\u062c\u0644\u0633\u0629 \u0627\u0644\u062d\u0627\u0644\u064a\u0629 (run-log.txt)\u060c \u062a\u062a\u062d\u062f\u062b \u0645\u0628\u0627\u0634\u0631\u0629 \u0623\u062b\u0646\u0627\u0621 \u0641\u062a\u062d \u0647\u0630\u0627 \u0627\u0644\u062a\u0628\u0648\u064a\u0628.", L"\u0646\u0633\u062e", L"\u062a\u0645 \u0627\u0644\u0646\u0633\u062e!", L"\u0645\u0633\u062d", L"\u0641\u062a\u062d run-log.txt", L"\u0644\u0627 \u062a\u0648\u062c\u062f \u0633\u0637\u0648\u0631 \u0633\u062c\u0644 \u0628\u0639\u062f.", L"\u0633\u0637\u0631" },
+        { L"\u5f53\u524d\u4f1a\u8bdd\u8f93\u51fa (run-log.txt)\uff0c\u6253\u5f00\u6b64\u6807\u7b7e\u9875\u65f6\u5b9e\u65f6\u66f4\u65b0\u3002", L"\u590d\u5236", L"\u5df2\u590d\u5236\uff01", L"\u6e05\u7a7a", L"\u6253\u5f00 run-log.txt", L"\u6682\u65e0\u65e5\u5fd7\u3002\u542f\u52a8\u6e38\u620f\u5373\u53ef\u5b9e\u65f6\u67e5\u770b\u8f93\u51fa\u3002", L"\u884c" },
+        { L"\ud604\uc7ac \uc138\uc158 \ucd9c\ub825 (run-log.txt) \u2014 \uc774 \ud0ed\uc774 \uc5f4\ub824 \uc788\ub294 \ub3d9\uc548 \uc2e4\uc2dc\uac04 \uac31\uc2e0\ub429\ub2c8\ub2e4.", L"\ubcf5\uc0ac", L"\ubcf5\uc0ac\ub428!", L"\uc9c0\uc6b0\uae30", L"run-log.txt \uc5f4\uae30", L"\uc544\uc9c1 \ub85c\uadf8\uac00 \uc5c6\uc2b5\ub2c8\ub2e4. \uac8c\uc784\uc744 \uc2dc\uc791\ud558\uba74 \uc2e4\uc2dc\uac04 \ucd9c\ub825\uc774 \ud45c\uc2dc\ub429\ub2c8\ub2e4.", L"\uc904" },
+        { L"\u0412\u044b\u0432\u043e\u0434 \u0442\u0435\u043a\u0443\u0449\u0435\u0439 \u0441\u0435\u0441\u0441\u0438\u0438 (run-log.txt), \u043e\u0431\u043d\u043e\u0432\u043b\u044f\u0435\u0442\u0441\u044f \u0432 \u0440\u0435\u0430\u043b\u044c\u043d\u043e\u043c \u0432\u0440\u0435\u043c\u0435\u043d\u0438, \u043f\u043e\u043a\u0430 \u043e\u0442\u043a\u0440\u044b\u0442\u0430 \u044d\u0442\u0430 \u0432\u043a\u043b\u0430\u0434\u043a\u0430.", L"\u041a\u043e\u043f\u0438\u0440\u043e\u0432\u0430\u0442\u044c", L"\u0421\u043a\u043e\u043f\u0438\u0440\u043e\u0432\u0430\u043d\u043e!", L"\u041e\u0447\u0438\u0441\u0442\u0438\u0442\u044c", L"\u041e\u0442\u043a\u0440\u044b\u0442\u044c run-log.txt", L"\u0417\u0430\u043f\u0438\u0441\u0435\u0439 \u043f\u043e\u043a\u0430 \u043d\u0435\u0442. \u0417\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0435 \u0438\u0433\u0440\u0443 \u0434\u043b\u044f \u043f\u0440\u043e\u0441\u043c\u043e\u0442\u0440\u0430 \u0432\u044b\u0432\u043e\u0434\u0430.", L"\u0441\u0442\u0440\u043e\u043a" }
+    };
+    return k[lang >= 0 && lang < LANG_COUNT ? lang : LANG_EN][idx];
+}
+static const wchar_t* log_folder_label(int lang) {
+    static const wchar_t* const k[LANG_COUNT] = {
+        L"Abrir pasta", L"Open folder", L"Abrir carpeta", L"\u30d5\u30a9\u30eb\u30c0\u3092\u958b\u304f",
+        L"Ouvrir le dossier", L"Ordner \u00f6ffnen", L"Apri cartella", L"Otw\u00f3rz folder",
+        L"Klas\u00f6r\u00fc a\u00e7", L"\u0641\u062a\u062d \u0627\u0644\u0645\u062c\u0644\u062f",
+        L"\u6253\u5f00\u6587\u4ef6\u5939", L"\ud3f4\ub354 \uc5f4\uae30", L"\u041e\u0442\u043a\u0440\u044b\u0442\u044c \u043f\u0430\u043f\u043a\u0443"
+    };
+    return k[lang >= 0 && lang < LANG_COUNT ? lang : LANG_EN];
+}
+void draw_log(Graphics& gr, const Font& head, const Font& body, const Font& fsm)
+{
+    log_viewer_refresh(false);
+    const float x = SIDE + 32.0f, w = W - SIDE - 64.0f;
+    float y = 34.f;
+    section(gr, log_nav_label(g_lang), x, y, w, head);
+    text(gr, log_ui_text(g_lang, 0), x, y + 32, fsm, C_DIM, StringAlignmentNear, w, 20);
+    y += 62.f;
+    const bool just_copied = GetTickCount64() < g_logv.copied_until_ms;
+    button(gr, RectF(x, y, 102, 30), log_ui_text(g_lang, just_copied ? 2 : 1), ID_LOGTAB_COPY, fsm, false, !g_logv.raw_text.empty());
+    button(gr, RectF(x + 110, y, 96, 30), log_ui_text(g_lang, 3), ID_LOGTAB_CLEAR, fsm, false, !g_logv.lines.empty());
+    button(gr, RectF(x + 214, y, 162, 30), log_ui_text(g_lang, 4), ID_LOGTAB_OPEN, fsm, false, true);
+    button(gr, RectF(x + 384, y, 134, 30), log_folder_label(g_lang), ID_LOGTAB_FOLDER, fsm, false, true);
+    std::wstring cnt = std::to_wstring(g_logv.lines.size()) + L" " + log_ui_text(g_lang, 6);
+    text(gr, cnt, x + 530, y, fsm, C_DIM, StringAlignmentNear, w - 530, 30);
+    y += 42.f;
+    const float line_h = 18.f;
+    const float box_h = std::max(320.f, PAGE_BOTTOM - y - 16.f);
+    const RectF box(x, y, w, box_h);
+    {
+        /* Solid dark backdrop for crisp ClearType monospace text */
+        SolidBrush bg(Color(255, 14, 12, 13));
+        Pen bd(C_FIELD_BD, 1.f);
+        gr.FillRectangle(&bg, box);
+        gr.DrawRectangle(&bd, box);
+    }
+    const int vis_rows = std::max(1, int((box_h - 20.f) / line_h));
+    const int total = int(g_logv.lines.size());
+    g_logv.max_scroll = std::max(0, total - vis_rows);
+    if (g_logv.follow_bottom) g_logv.scroll = g_logv.max_scroll;
+    g_logv.scroll = std::clamp(g_logv.scroll, 0, g_logv.max_scroll);
+    const float sb_w = 10.f;
+    const float text_w = w - 28.f - (g_logv.max_scroll > 0 ? sb_w + 8.f : 0.f);
+    if (g_logv.lines.empty()) {
+        text(gr, log_ui_text(g_lang, 5), x + 16, y + 16, body, C_DIM, StringAlignmentNear, w - 32, 30);
+    } else {
+        GraphicsState saved = gr.Save();
+        gr.SetClip(RectF(x + 8.f, y + 8.f, text_w + 8.f, box_h - 16.f), CombineModeIntersect);
+        gr.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
+        Font mono(L"Consolas", 12.5f, FontStyleRegular, UnitPixel);
+        StringFormat sf(StringFormat::GenericTypographic());
+        sf.SetFormatFlags(StringFormatFlagsNoWrap);
+        sf.SetTrimming(StringTrimmingEllipsisCharacter);
+        const int end_i = std::min(total, g_logv.scroll + vis_rows + 1);
+        for (int i = g_logv.scroll; i < end_i; ++i) {
+            const float ly = y + 10.f + float(i - g_logv.scroll) * line_h;
+            const auto& ln = g_logv.lines[size_t(i)];
+            Color col(255, 214, 208, 202);
+            if (ln.find(L"ERROR") != std::wstring::npos || ln.find(L"FAIL") != std::wstring::npos || ln.find(L"REJECT") != std::wstring::npos || ln.find(L"HANG") != std::wstring::npos)
+                col = Color(255, 245, 110, 110);
+            else if (ln.find(L"=== SESSAO") != std::wstring::npos || ln.find(L"[FRAME-PACING]") != std::wstring::npos || ln.find(L"[BENCH]") != std::wstring::npos || ln.find(L"[SPU-") != std::wstring::npos)
+                col = Color(255, 130, 220, 155);
+            SolidBrush br(col);
+            gr.DrawString(ln.c_str(), -1, &mono, RectF(x + 12.f, ly, text_w, line_h), &sf, &br);
+        }
+        gr.Restore(saved);
+    }
+    /* Internal scrollbar inside the log box (clickable + draggable) */
+    if (g_logv.max_scroll > 0) {
+        const float tx = x + w - sb_w - 6.f, ty = y + 8.f, th = box_h - 16.f;
+        SolidBrush track(Color(255, 28, 23, 24));
+        gr.FillRectangle(&track, tx, ty, sb_w, th);
+        const float thumb_h = std::max(28.f, th * float(vis_rows) / float(total));
+        const float thumb_y = ty + (th - thumb_h) * (float(g_logv.scroll) / float(g_logv.max_scroll));
+        SolidBrush thumb((g_logv.dragging || g.hover == ID_LOGTAB_SCROLL) ? C_RED_HI : (g_logv.follow_bottom ? C_RED : Color(255, 110, 96, 94)));
+        gr.FillRectangle(&thumb, tx + 1.f, thumb_y, sb_w - 2.f, thumb_h);
+        g_logv.track_y = ty; g_logv.track_h = th; g_logv.thumb_h = thumb_h;
+        hit(tx - 4.f, ty, sb_w + 8.f, th, ID_LOGTAB_SCROLL);
+    }
+    g_page_end = PAGE_BOTTOM;
+}
+
 void draw_avancado(Graphics& gr, const Font& head, const Font& body, const Font& fsm)
 {
     float x = SIDE + 32.0f, y = 34;
@@ -2979,13 +3480,6 @@ void draw_avancado(Graphics& gr, const Font& head, const Font& body, const Font&
     section(gr, T(S_ADV_LAUNCHER), x, y, w, head);
     text(gr, T(S_ADV_HINT), x, y + 32, fsm, C_DIM, StringAlignmentNear, w, 20);
     y += 60;
-    {   /* language */
-        panel(gr, RectF(x, y, w, 76));
-        text(gr, T(S_LANG), x + 14, y + 10, body, C_LABEL, StringAlignmentNear, 226, 32);
-        dropdown(gr, RectF(x + 250, y + 10, 270, 32), lang_choice_name(), ID_DD_LANG, body);
-        text(gr, T(S_LANG_HINT), x + 14, y + 48, fsm, C_DIM, StringAlignmentNear, w - 28, 20);
-        y += 88;
-    }
     /* Updates from the GitHub releases (cv_updater.h) */
     option_card(gr, x, y, w, 56, g.s.check_updates, ID_UPD_TOGGLE, ux(upd_text::OPTION), ux(upd_text::OPTION_DESC), body, fsm);
     y += 62;
@@ -3026,6 +3520,13 @@ void draw_avancado(Graphics& gr, const Font& head, const Font& body, const Font&
         text(gr, T(S_CACHE_HINT), x + 14, y + 96, fsm, C_DIM, StringAlignmentNear, w - 28, 22);
     }
     y += 140;
+    g_page_end = std::max(g_page_end, y + 16);
+}
+
+void draw_overlay(Graphics& gr, const Font& head, const Font& body, const Font& fsm)
+{
+    float x = SIDE + 32.0f, y = 34;
+    const float w = W - SIDE - 64.0f;
     /* The performance overlay: a switch, then what it shows */
     section(gr, T(S_OV_TITLE), x, y, w, head);
     y += 40;
@@ -3049,7 +3550,7 @@ void draw_avancado(Graphics& gr, const Font& head, const Font& body, const Font&
     float cx = x + 16;
     for (int i = 0; i < NOVERLAY; i++) {
         if (!k_overlay_items[i].name) continue;   /* ms: shown with FPS */
-        const std::wstring name = k_overlay_items[i].name;
+        const std::wstring name = overlay_item_label(i);
         const bool ticked = (g.s.overlay_items >> i) & 1, hot = g.hover == ID_OVERLAY_ITEM + i;
         const bool live = g.s.overlay;
         const Color ink = !live ? C_DIM : C_TEXT;
@@ -3065,51 +3566,32 @@ void draw_avancado(Graphics& gr, const Font& head, const Font& body, const Font&
             Pen bp(hot && live ? C_TEXT : Color(120, 225, 214, 200), 1); gr.DrawRectangle(&bp, box.X + .5f, box.Y + .5f, box.Width - 1, box.Height - 1);
         }
         RectF m; gr.MeasureString(name.c_str(), -1, &body, PointF(0, 0), &sf, &m);
-        text(gr, name, cx + 28, ty, body, ink, StringAlignmentNear, m.Width + 8, 30);
-        hit(cx, ty, 28 + m.Width + 8, 30, ID_OVERLAY_ITEM + i);
-        cx += 28 + m.Width + 26;
+        text(gr, name, cx + 26, ty, body, ink, StringAlignmentNear, m.Width + 8, 30);
+        hit(cx, ty, 26 + m.Width + 8, 30, ID_OVERLAY_ITEM + i);
+        cx += 26 + m.Width + 16;
     }
     y += 52;
-    /* where it sits, and its numbers side by side or one under the other:
-     * one row, each name followed by its list */
-    {   /* then its size, and the box behind it or the numbers alone */
+    /* position, size and background (column layout is always used) */
+    {
         const float col = (w - 28 - 24) / 2;
-        const int layouts[] = { S_OV_ROW, S_OV_COLUMN };
         const design::Id sizes[] = { design::OV_SMALL, design::OV_MEDIUM, design::OV_LARGE };
-        const std::wstring names[] = { T(S_OV_POSITION), T(S_OV_LAYOUT), lx(design::OV_SIZE), lx(design::OV_BG) };
-        const std::wstring values[] = { T(S_SRT_TL + g.s.overlay_corner), T(layouts[g.s.overlay_layout]),
+        const std::wstring names[] = { T(S_OV_POSITION), lx(design::OV_SIZE), lx(design::OV_BG) };
+        const std::wstring values[] = { T(S_SRT_TL + g.s.overlay_corner),
                                         lx(sizes[g.s.overlay_size]), lx(g.s.overlay_text_only ? design::OV_BG_TEXT : design::OV_BG_BOX) };
-        const int ids[] = { ID_DD_OV_CORNER, ID_DD_OV_LAYOUT, ID_DD_OV_SIZE, ID_DD_OV_BG };
-        // Share each column's label width across both rows, in every language.
+        const int ids[] = { ID_DD_OV_CORNER, ID_DD_OV_SIZE, ID_DD_OV_BG };
         float label_width[2]={};
-        for(int i=0;i<4;i++){
+        for(int i=0;i<3;i++){
             RectF measured;gr.MeasureString(names[i].c_str(),-1,&body,PointF(0,0),&sf,&measured);
             label_width[i%2]=std::max(label_width[i%2],std::min(measured.Width+14,col*0.55f));
         }
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 3; i++) {
             const float cx0 = x + 14 + (i % 2) * (col + 24), ry = y + (i / 2) * 46;
             const float lw=label_width[i%2];
             text(gr, names[i], cx0, ry, body, C_LABEL, StringAlignmentNear, lw, 34);
             dropdown(gr, RectF(cx0 + lw, ry, col - lw, 34), values[i], ids[i], body);
         }
     }
-    y += 118;
-    /* The game's log: view it live, copy it, save a copy */
-    section(gr, T(S_LOG_TITLE), x, y, w, head);
-    y += 40;
-    static const std::wstring lp = log_file_path(); // stdout destination is stable for this process
-    panel(gr, RectF(x, y, w, 100));
-    button(gr, RectF(x + 14, y + 14, 160, 34), T(S_LOG_VIEW), ID_LOG_VIEW, body);
-    button(gr, RectF(x + 184, y + 14, 160, 34), T(S_LOG_COPY), ID_LOG_COPY, body, false, !lp.empty());
-    button(gr, RectF(x + 354, y + 14, 190, 34), T(S_LOG_SAVE), ID_LOG_SAVE, body, false, !lp.empty());
-    button(gr, RectF(x + 554, y + 14, 160, 34), T(S_OPEN_FOLDER), ID_LOG_FOLDER, body, false, !lp.empty());
-    std::wstring log_note = g.log_msg;
-    if (log_note.empty()) {
-        if (lp.empty()) log_note = T(log_to_console() ? S_LOG_CONSOLE : S_LOG_NONE);
-        else log_note = lp; // do not flush the game log or query its size while painting
-    }
-    text(gr, log_note, x + 14, y + 60, fsm, g.log_msg.empty() ? C_DIM : C_OK, StringAlignmentNear, w - 28, 28);
-    g_page_end = std::max(g_page_end, y + 116);
+    g_page_end = std::max(g_page_end, y + 120);
 }
 
 /* A switch card whose description wraps (the options' texts run to two
@@ -3185,12 +3667,25 @@ void srt_slider(Graphics& gr,int id,RectF r,int value,int minimum,int maximum,co
 }
 const wchar_t* slt(cv_srt_layout_text::Id id){return cv_srt_layout_text::texts[g_lang][id];}
 RectF srt_layout_preview(){return g_srt_preview_rect;}
+float srt_main_logical_h(){
+    const bool any_main=g.s.srt_parts[0]||g.s.srt_parts[1]||g.s.srt_parts[2]||g.s.srt_parts[3]||g.s.srt_parts[5]||g.s.srt_enemies>0;
+    if(!any_main)return 0.f;
+    int h=16+(g.s.srt_parts[0]?28:0)+(g.s.srt_parts[1]?104:0)+(g.s.srt_parts[2]?(g.s.srt_parts[5]?36:40):0)+(g.s.srt_parts[5]?40:0)+(g.s.srt_parts[3]?45:0);
+    if(g.s.srt_enemies>0){
+        const int ec=(g.s.srt_enemies==99)?5:g.s.srt_enemies;
+        h+=28+ec*39+(g.s.srt_boss_bar==0?68:0);
+    }
+    h+=26;
+    return float(h);
+}
 RectF srt_layout_panel(int which){
     const auto area=srt_layout_preview();const bool split=g.s.srt_separate;
     const bool side=g.s.srt_parts[4]&&!split&&!g.s.srt_inventory_below;
     const float scale=(which?g.s.srt_inventory_scale:g.s.srt_scale)/100.f;
-    const float pw=std::min(area.Width,(which||!side?304.f:620.f)*area.Width/1600.f*scale);
-    const float ph=std::min(area.Height,(which?380.f:420.f+(g.s.srt_parts[4]&&!split&&g.s.srt_inventory_below?380.f:0.f))*area.Height/900.f*scale);
+    const float main_h=srt_main_logical_h();
+    const float pw=std::min(area.Width,(which||!side?340.f:640.f)*area.Width/1600.f*scale);
+    const float base_h=which?380.f:(main_h>0.f?main_h:120.f);
+    const float ph=std::min(area.Height,(base_h+(which?0.f:(g.s.srt_parts[4]&&!split&&g.s.srt_inventory_below?380.f:0.f)))*area.Height/900.f*scale);
     const int nx=which?g.s.srt_inv_x:g.s.srt_main_x,ny=which?g.s.srt_inv_y:g.s.srt_main_y;
     return RectF(area.X+cv_srt_layout::position(area.Width,pw,nx),area.Y+cv_srt_layout::position(area.Height,ph,ny),pw,ph);
 }
@@ -3339,7 +3834,7 @@ void draw_srt(Graphics& gr,const Font& head,const Font& body,const Font& fsm)
         panel(gr,RectF(bx,by,bw,bh));
     };
 
-    section(gr,T(S_SRT_TITLE),x,22,w,head);
+    section(gr,L"SRT \u2014 Speedrun Tool",x,22,w,head);
     text(gr,T(S_SRT_INTRO),x,54,fsm,C_DIM,StringAlignmentNear,w,22);
     option_card(gr,x,82,w,48,g.s.srt,ID_SRT,T(S_SRT_ENABLE),L"",body,fsm);
 
@@ -3347,8 +3842,27 @@ void draw_srt(Graphics& gr,const Font& head,const Font& body,const Font& fsm)
     y+=shortcut_block(gr,x,y,w,sx(cv_launcher_stats::SHORTCUT_INGAME),T(S_SC_SRT),
                       hk_key(cv_port_hotkeys::SRT).c_str(),L"R1+R2+L1+L2+✕",L"RB+RT+LB+LT+A",L"R+ZR+L+ZL+B",body,fsm)+12.f;
 
-    /* 1. Content: 3x2 switches + Enemies & Boss bar side by side */
-    cat_bar(slt(st::SEC_SHOW),y);
+    /* 1. Game info: 3x2 switches + Area enemies & Boss bar side by side */
+    static const wchar_t* const k_srt_sec_info[LANG_COUNT] = {
+        L"INFORMA\u00c7\u00d5ES DO JOGO", L"GAME INFO", L"INFORMACI\u00d3N DEL JUEGO", L"\u30b2\u30fc\u30e0\u60c5\u5831",
+        L"INFOS DU JEU", L"SPIELINFOS", L"INFO DI GIOCO", L"INFORMACJE O GRZE", L"OYUN B\u0130LG\u0130S\u0130",
+        L"\u0645\u0639\u0644\u0648\u0645\u0627\u062a \u0627\u0644\u0644\u0639\u0628\u0629", L"\u6e38\u620f\u4fe1\u606f",
+        L"\uac8c\uc784 \uc815\ubcf4", L"\u0418\u041d\u0424\u041e\u0420\u041c\u0410\u0426\u0418\u042f \u041e\u0411 \u0418\u0413\u0420\u0415"
+    };
+    static const wchar_t* const k_srt_char_hp[LANG_COUNT] = {
+        L"Vida do personagem", L"Character health", L"Salud del personaje", L"\u30ad\u30e3\u30e9\u30af\u30bf\u30fc\u306eHP",
+        L"Sant\u00e9 du personnage", L"Charakter-Gesundheit", L"Salute personaggio", L"Zdrowie postaci", L"Karakter can\u0131",
+        L"\u0635\u062d\u0629 \u0627\u0644\u0634\u062e\u0635\u064a\u0629", L"\u89d2\u8272\u751f\u547d\u503c",
+        L"\uce90\ub9ad\ud130 \uccb4\ub825", L"\u0417\u0434\u043e\u0440\u043e\u0432\u044c\u0435 \u043f\u0435\u0440\u0441\u043e\u043d\u0430\u0436\u0430"
+    };
+    static const wchar_t* const k_srt_area_enemies[LANG_COUNT] = {
+        L"Inimigos do cen\u00e1rio", L"Area enemies", L"Enemigos del escenario", L"\u30a8\u30ea\u30a2\u306e\u6575",
+        L"Ennemis de la zone", L"Gegner im Bereich", L"Nemici nell\u2019area", L"Wrogowie w lokacji", L"B\u00f6lge d\u00fc\u015fmanlar\u0131",
+        L"\u0623\u0639\u062f\u0627\u0621 \u0627\u0644\u0645\u0646\u0637\u0642\u0629", L"\u573a\u666f\u654c\u4eba",
+        L"\uad6c\uc5ed \uc801", L"\u0412\u0440\u0430\u0433\u0438 \u0432 \u043b\u043e\u043a\u0430\u0446\u0438\u0438"
+    };
+    const int lg_srt = (g_lang >= 0 && g_lang < LANG_COUNT) ? g_lang : LANG_EN;
+    cat_bar(k_srt_sec_info[lg_srt],y);
     draw_box(x,y,w,164.f);
     const float ix=x+14.f,iw=w-28.f;
     const float c3=(iw-20.f)/3.f,half=(iw-16.f)/2.f;
@@ -3356,10 +3870,11 @@ void draw_srt(Graphics& gr,const Font& head,const Font& body,const Font& fsm)
     const int order[]={0,1,2,5,3,4};
     for(int k=0;k<6;k++){
         int i=order[k];
-        option_card(gr,ix+(k%3)*(c3+10.f),y+12.f+(k/3)*40.f,c3,34.f,g.s.srt_parts[i],ID_SRT_PART+i,T(names[i]),L"",body,fsm);
+        const std::wstring lbl = (i == 1) ? std::wstring(k_srt_char_hp[lg_srt]) : T(names[i]);
+        option_card(gr,ix+(k%3)*(c3+10.f),y+12.f+(k/3)*40.f,c3,34.f,g.s.srt_parts[i],ID_SRT_PART+i,lbl,L"",body,fsm);
     }
     { Pen sep(line_c,1); gr.DrawLine(&sep,ix,y+98.f,ix+iw,y+98.f); }
-    text(gr,T(S_SRT_ENEMIES),ix,y+105.f,fsm,C_DIM,StringAlignmentNear,half,18);
+    text(gr,k_srt_area_enemies[lg_srt],ix,y+105.f,fsm,C_DIM,StringAlignmentNear,half,18);
     dropdown(gr,RectF(ix,y+124.f,half,30.f),srt_enemy_value(g.s.srt_enemies),ID_DD_SRT_ENEMIES,body);
     text(gr,T(S_SRT_BOSS_BAR),ix+half+16.f,y+105.f,fsm,C_DIM,StringAlignmentNear,half,18);
     dropdown(gr,RectF(ix+half+16.f,y+124.f,half,30.f),T(S_SRT_BOSS_PANEL+g.s.srt_boss_bar),ID_DD_SRT_BOSSBAR,body);
@@ -3385,7 +3900,7 @@ void draw_srt(Graphics& gr,const Font& head,const Font& body,const Font& fsm)
 
     /* 3. Positioning & Interactive Preview side by side (always free & separated) */
     cat_bar(slt(st::SEC_PLACE),y,true);
-    const float lw=iw*0.38f,rx=ix+lw+18.f,rw=iw-lw-18.f;
+    const float lw=iw*0.30f,rx=ix+lw+18.f,rw=iw-lw-18.f;
     float win_note_h=0.f;
     if(g.s.srt_window){
         RectF used;gr.MeasureString(T(S_SRT_WINDOW_HINT),-1,&fsm,RectF(0,0,lw,80),&sf,&used);
@@ -3427,14 +3942,54 @@ void draw_srt(Graphics& gr,const Font& head,const Font& body,const Font& fsm)
             std::wstring scr=lx(design::DISPLAY);CharUpperBuffW(scr.data(),(DWORD)scr.size());
             text(gr,scr,area.X,area.Y,head,Color(72,225,214,200),StringAlignmentCenter,area.Width,area.Height);
         }
-        for(int i=0;i<(inv_on?2:1);i++){
-            const auto panel=srt_layout_panel(i);
+        /* Show Boss Health Bar preview strip at top-center or bottom-center when enabled */
+        if(g.s.srt_boss_bar==1||g.s.srt_boss_bar==2){
+            const float bw=area.Width*0.44f, bh=std::max(14.f, area.Height*0.075f);
+            const float bx=area.X+(area.Width-bw)*0.5f;
+            const float by=(g.s.srt_boss_bar==1)?(area.Y+5.f):(area.Y+area.Height-bh-5.f);
+            SolidBrush bf(Color(210,72,18,26)); Pen bb(Color(220,214,68,84),1.f);
+            gr.FillRectangle(&bf,bx,by,bw,bh); gr.DrawRectangle(&bb,bx,by,bw,bh);
+            Font tiny(L"Segoe UI",9.f,FontStyleRegular,UnitPixel);
+            text(gr,T(S_SRT_BOSS_BAR),bx+4.f,by,tiny,Color(235,235,220,220),StringAlignmentCenter,bw-8.f,bh);
+        }
+        const bool main_on=srt_main_logical_h()>0.f;
+        for(int i=0;i<2;i++){
+            if(i==0&&!main_on)continue;
+            if(i==1&&!inv_on)continue;
+            const auto pbox=srt_layout_panel(i);
             SolidBrush fill(i?Color(235,58,47,24):Color(235,48,22,28));
             Pen border(i?gold:C_RED_HI,1.5f);
-            gr.FillRectangle(&fill,panel);gr.DrawRectangle(&border,panel);
-            const std::wstring name=i?T(S_SRT_INVENTORY):T(S_SRT_HEALTH);
-            text(gr,name,panel.X+5,panel.Y+5,fsm,C_TEXT,StringAlignmentNear,panel.Width-10,22);
-            hit(panel.X,panel.Y,panel.Width,panel.Height,i?ID_SRT_INV_MOVE:ID_SRT_MAIN_MOVE);
+            gr.FillRectangle(&fill,pbox);gr.DrawRectangle(&border,pbox);
+            if(i==1){
+                text(gr,T(S_SRT_INVENTORY),pbox.X+5,pbox.Y+5,fsm,C_TEXT,StringAlignmentNear,pbox.Width-10,22);
+            } else {
+                /* Draw proportional stacked layers matching the exact enabled SRT sections */
+                struct Layer { std::wstring label; float h; };
+                std::vector<Layer> layers;
+                if(g.s.srt_parts[0])layers.push_back({T(S_SRT_NAME),28.f});
+                if(g.s.srt_parts[1])layers.push_back({T(S_SRT_HEALTH),104.f});
+                if(g.s.srt_parts[2])layers.push_back({T(S_SRT_TIME),g.s.srt_parts[5]?36.f:40.f});
+                if(g.s.srt_parts[5])layers.push_back({T(S_SRT_LRT),40.f});
+                if(g.s.srt_parts[3])layers.push_back({T(S_SRT_STATS),45.f});
+                if(g.s.srt_enemies>0){
+                    const int ec=(g.s.srt_enemies==99)?5:g.s.srt_enemies;
+                    std::wstring el=std::wstring(T(S_SRT_ENEMIES))+L" ("+srt_enemy_value(g.s.srt_enemies)+L")";
+                    if(g.s.srt_boss_bar==0)layers.push_back({T(S_SRT_BOSS),68.f});
+                    layers.push_back({el,float(28+ec*39)});
+                }
+                float sum_h=0.f; for(const auto& l:layers)sum_h+=l.h;
+                const float inner_h=std::max(1.f,pbox.Height-6.f);
+                float cur_y=pbox.Y+3.f;
+                Pen div(Color(115,225,180,185),1.f);
+                Font mini(L"Segoe UI",8.8f,FontStyleRegular,UnitPixel);
+                for(size_t li=0;li<layers.size();li++){
+                    const float lh=(sum_h>0.f)?(inner_h*layers[li].h/sum_h):inner_h;
+                    if(li>0)gr.DrawLine(&div,pbox.X+3.f,cur_y,pbox.X+pbox.Width-3.f,cur_y);
+                    if(lh>=9.f)text(gr,layers[li].label,pbox.X+4.f,cur_y,mini,C_TEXT,StringAlignmentNear,pbox.Width-8.f,lh);
+                    cur_y+=lh;
+                }
+            }
+            hit(pbox.X,pbox.Y,pbox.Width,pbox.Height,i?ID_SRT_INV_MOVE:ID_SRT_MAIN_MOVE);
         }
     }
     y+=box_h+14.f;
@@ -4394,7 +4949,7 @@ void paint(HDC hdc)
     Graphics gr(g_bm_ui);
     gr.Clear(Color(0, 0, 0, 0));   /* the UI layer is transparent: the plate and the letters show through */
     gr.SetSmoothingMode(SmoothingModeAntiAlias);
-    gr.SetTextRenderingHint(TextRenderingHintAntiAlias);   /* ClearType needs an opaque surface; no grid fitting: smoother small text */
+    gr.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);   /* crisp ClearType text across the opaque launcher backbuffer */
     gr.SetInterpolationMode(InterpolationModeHighQualityBicubic);
     g.hits.clear();
 
@@ -4422,6 +4977,8 @@ void paint(HDC hdc)
     else if (g.page == P_TROPHIES) draw_trophies(gr,fHead,fBody,fSmall);
     else if (g.page == P_SRT) draw_srt(gr, fHead, fBody, fSmall);
     else if (g.page == P_INVENTARIO) draw_inventario(gr, fHead, fBody, fSmall);
+    else if (g.page == P_PERF_OV) draw_overlay(gr, fHead, fBody, fSmall);
+    else if (g.page == P_LOG) draw_log(gr, fHead, fBody, fSmall);
     else draw_avancado(gr, fHead, fBody, fSmall);
     gr.ResetTransform(); gr.ResetClip();
     g_in_page = false; g_page_dy = 0;
@@ -4436,12 +4993,24 @@ void paint(HDC hdc)
         std::vector<std::wstring> items; std::vector<int> item_lang; int sel = 0;
         const float x=g_dd_anchor.X,bw=g_dd_anchor.Width;float y=g_dd_anchor.Y+g_dd_anchor.Height;
         if (g.open_dd == ID_DD_MODE) { for (int i = 0; i < 3; i++) items.push_back(mode_name(i)); sel = g.s.mode; }
+        else if (g.open_dd == ID_DD_MONITOR) {
+            auto mons = list_monitors();
+            sel = 0;
+            for (int i = 0; i < int(mons.size()); i++) {
+                items.push_back(mons[i].label);
+                if (!g.s.monitor.empty() && _wcsicmp(mons[i].device.c_str(), g.s.monitor.c_str()) == 0) sel = i;
+            }
+        }
         else if(g.open_dd==ID_DD_TROPHY_CORNER){for(int i=0;i<4;i++)items.push_back(T(S_SRT_TL+i));sel=g.s.trophy_corner;}
         else if(g.open_dd==ID_DD_TROPHY_FILTER){items={trophy_text(tt::All),trophy_text(tt::Unlocked),trophy_text(tt::Locked)};sel=trophy_filter;}
         else if (g.open_dd == ID_DD_RES) { for (int i = 0; i < 5; i++) items.push_back(res_name(i)); sel = g.s.res; }
         else if (g.open_dd == ID_DD_AA) { for (int i = 0; i < 3; i++) items.push_back(aa_name(i)); sel = g.s.aa; }
         else if(g.open_dd==ID_DD_POSE_DEVICE){for(int i=0;i<2;i++)items.push_back(pose_device_name(i));sel=g.s.pose_device;}
-        else if (g.open_dd == ID_DD_FPS) { for (int i = 0; i < 2; i++) items.push_back(fps_name(i)); sel = g.s.fps; }
+        else if (g.open_dd == ID_DD_FPS) {
+            const int start_i = (g.running && g.applied_fps >= 1) ? 1 : 0;
+            for (int i = start_i; i < FPS_COUNT; i++) items.push_back(fps_name(i));
+            sel = std::clamp(g.s.fps, start_i, FPS_COUNT - 1) - start_i;
+        }
         else if (g.open_dd == ID_DD_GAME_TEXT) {items=game_text_choices(g.s.region_selected!=2);sel=cv_original_language::text_entry(g.s.original_language,g.s.game_text_ptbr,g.s.region_selected!=2);}
         else if (g.open_dd == ID_DD_ORIGINAL_LANGUAGE) {items={k_original_language_text[g_lang][1],k_lang_name[LANG_DE],k_original_language_text[g_lang][3]};sel=g.s.original_language;}
         else if(g.open_dd==ID_DD_MANUAL_RELOAD){items={cv_enhanced_text::get(g_lang,cv_enhanced_text::Off),cv_enhanced_text::get(g_lang,cv_enhanced_text::On)};sel=g.s.manual_reload?1:0;}
@@ -4621,6 +5190,7 @@ void rumble_test()
  * English otherwise. Original PS3 text uses its separate system language. */
 void refresh_game_menu_language() { cv_enhanced_language_set(g.s.game_text_ptbr ? 0 : 1); }
 
+std::atomic<int> g_pause_key_live{VK_F1};
 void apply_live(bool restore_menu = true)
 {
     refresh_game_menu_language();
@@ -4631,13 +5201,21 @@ void apply_live(bool restore_menu = true)
     cv_item_menu_enable(g.s.items_menu);
     cv_cheats_set(g.s.patch[2],g.s.patch[3],g.s.patch[4]);
     cv_enhanced_set(8,g.s.music_volume);cv_enhanced_set(9,g.s.sfx_volume);cv_enhanced_set(15,g.s.voice_volume);cv_enhanced_set(10,g.s.battle_unlocked);cv_enhanced_set(11,g.s.film_filter);cv_enhanced_set(12,g.s.dynamic_shadows);cv_enhanced_set(13,g.s.combat_hud);cv_enhanced_set(14,g.s.manual_reload);cv_manual_reload_bindings_set(g.s.reload_key,g.s.reload_button);cv_quick::configure(g.s.quick);apply_hotkeys();
-    cv_focus_pause_enable(g.s.focus_pause);
+    cv_focus_pause_enable(0);
+    g_pause_key_live.store(g.s.pause_key, std::memory_order_relaxed);
     cv_focus_pause_label(T(S_PAUSED));
     if (!g.running) return;
     if (g.s.mode != g.applied_mode) {
         g.applied_mode = g.s.mode;
         rsx_d3d12_set_window_mode(g.s.mode);
         if (restore_menu) SetTimer(g.hwnd, 2, 200, NULL);   /* then put the menu back on top */
+    }
+    if (g.s.monitor != g.applied_monitor) {
+        g.applied_monitor = g.s.monitor;
+        std::string dev; dev.reserve(g.s.monitor.size());
+        for (wchar_t ch : g.s.monitor) dev.push_back(ch < 128 ? char(ch) : '?');
+        rsx_d3d12_set_monitor(dev.c_str());
+        if (restore_menu) SetTimer(g.hwnd, 2, 200, NULL);
     }
     if (g.s.res != g.applied_res) {
         g.applied_res = g.s.res;
@@ -4650,7 +5228,17 @@ void apply_live(bool restore_menu = true)
     rsx_d3d12_set_color_adjust(g.s.brightness, g.s.contrast);
     rsx_d3d12_set_saturation(g.s.saturation);
     rsx_d3d12_set_sharpness(g.s.sharpness);
-    if(!opt30_comparison()&&!(g.s.fps==1&&g.s.frame_generation&&frame_generation_allowed()))rsx_d3d12_set_vsync(g.s.vsync);
+    if (g.applied_fps >= 1 && g.s.fps >= 1 && g.s.fps != g.applied_fps && !opt30_comparison()) {
+        g.applied_fps = g.s.fps;
+        const int cap_hz = k_fps_caps[std::clamp(g.s.fps, 1, FPS_COUNT - 1)];
+        cv_set_fps_cap(float(cap_hz));
+        /* Keep VBLANK_HZ at 1000 for >60 FPS so main.cpp's 1ms timer never
+         * under-clocks the exact RTSS-style Present() limiter (e.g. 116 vs 120). */
+        cv_set_vblank_hz(cap_hz <= 60 ? 60.0 : 1000.0);
+        rsx_d3d12_set_vblank_target(cap_hz);
+        rsx_d3d12_set_fps_cap(cap_hz);
+    }
+    if(!opt30_comparison()&&!(g.s.fps>=1&&g.s.frame_generation&&frame_generation_allowed()))rsx_d3d12_set_vsync(g.s.vsync);
     rsx_d3d12_set_frame_pace(frame_pace_target(g.s));
     g_pad_shortcut_chords=1;
     cellpad_set_map(&g.s.btn[0][0], &g.s.key[0][0]);
@@ -4706,6 +5294,8 @@ static_assert(WM_PC_SETTINGS_READ_EFFECTS!=WM_TOGGLE_TEXTURES && WM_PC_SETTINGS_
  * game window's own. */
 void key_hook(unsigned vk) {   /* game window thread; the keys are the player's (cv_port_hotkeys.h), F5 is fixed */
     namespace hk=cv_port_hotkeys;
+    const int pk = g_pause_key_live.load(std::memory_order_relaxed);
+    if (pk > 0 && int(vk) == pk) { cv_focus_pause_toggle(); return; }
     if (hk::is(hk::TEXTURES, vk)) PostMessageW(g.hwnd, WM_TOGGLE_TEXTURES, 0, 0);
     else if(vk==VK_F5)menu_hook();
     else if(hk::is(hk::ITEMS,vk))PostMessageW(g.hwnd,WM_ITEM_MENU,0,0);
@@ -4735,6 +5325,7 @@ void toggle_srt()
 volatile LONG g_quit_all = 0;
 void quit_game()
 {
+    cv_focus_pause_set_manual(0);
     InterlockedExchange(&g_quit_all, 1);
     if (rsx_d3d12_window()) rsx_d3d12_close();
     else { stats_stop(); ExitProcess(0); }   /* still booting: nothing to close yet */
@@ -4795,6 +5386,33 @@ void click(int id)
     if (id == ID_UPD_CANCEL && g_upd.step == UPD_DOWNLOADING) { g_upd.prog.cancel = true; return; }
     /* the game must not start while its files are being downloaded or replaced */
     if (id == ID_PLAY && upd_busy()) return;
+    if(id==ID_LOGTAB_COPY&&!g_logv.raw_text.empty()){
+        if(OpenClipboard(g.hwnd)){
+            EmptyClipboard();
+            const size_t bytes=(g_logv.raw_text.size()+1)*sizeof(wchar_t);
+            HGLOBAL hg=GlobalAlloc(GMEM_MOVEABLE,bytes);
+            if(hg){std::memcpy(GlobalLock(hg),g_logv.raw_text.c_str(),bytes);GlobalUnlock(hg);SetClipboardData(CF_UNICODETEXT,hg);}
+            CloseClipboard();
+        }
+        g_logv.copied_until_ms=GetTickCount64()+1600;
+        InvalidateRect(g.hwnd,NULL,FALSE);return;
+    }
+    if(id==ID_LOGTAB_CLEAR){
+        std::error_code ec;const fs::path p=run_log_path();
+        g_logv.skip_bytes=fs::exists(p,ec)?fs::file_size(p,ec):0;
+        g_logv.last_size=g_logv.skip_bytes;g_logv.lines.clear();g_logv.raw_text.clear();
+        g_logv.scroll=0;g_logv.max_scroll=0;g_logv.follow_bottom=true;
+        InvalidateRect(g.hwnd,NULL,FALSE);return;
+    }
+    if(id==ID_LOGTAB_OPEN){
+        const fs::path p=run_log_path();
+        ShellExecuteW(NULL,L"open",p.c_str(),NULL,NULL,SW_SHOWNORMAL);return;
+    }
+    if(id==ID_LOGTAB_FOLDER){
+        const fs::path p=run_log_path();
+        std::wstring arg=L"/select,\""+p.wstring()+L"\"";
+        ShellExecuteW(NULL,L"open",L"explorer.exe",arg.c_str(),NULL,SW_SHOWNORMAL);return;
+    }
     if(id==ID_SOCIAL_GITHUB||id==ID_SOCIAL_YOUTUBE){
         const auto url=social_url(id-ID_SOCIAL_GITHUB);
         if(!url.empty())ShellExecuteW(g.hwnd,L"open",url.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
@@ -4838,12 +5456,19 @@ void click(int id)
             int i = id - ID_DD_ITEM;
             if(g.open_dd>=ID_QUICK_SLOT&&g.open_dd<ID_QUICK_SLOT+4){const auto choices=quick_item_choices();if(i>=0&&i<int(choices.size()))g.s.quick.items[g.open_dd-ID_QUICK_SLOT]=choices[i];}
             else if (g.open_dd == ID_DD_MODE) g.s.mode = i;
+            else if (g.open_dd == ID_DD_MONITOR) {
+                auto mons = list_monitors();
+                if (i >= 0 && i < int(mons.size())) g.s.monitor = mons[i].device;
+            }
             else if(g.open_dd==ID_DD_TROPHY_CORNER)g.s.trophy_corner=i;
             else if(g.open_dd==ID_DD_TROPHY_FILTER)trophy_filter=i;
             else if(g.open_dd==ID_SHADER_COMPILER)g.s.shader_compiler=i!=0;
             else if (g.open_dd == ID_DD_RES) g.s.res = i;
             else if (g.open_dd == ID_DD_AA) g.s.aa = i;
-            else if (g.open_dd == ID_DD_FPS && !opt30_comparison()) g.s.fps = i;
+            else if (g.open_dd == ID_DD_FPS && !opt30_comparison()) {
+                const int start_i = (g.running && g.applied_fps >= 1) ? 1 : 0;
+                g.s.fps = std::clamp(start_i + i, 0, FPS_COUNT - 1);
+            }
             else if(g.open_dd==ID_DD_POSE_DEVICE)g.s.pose_device=i;
             else if (g.open_dd == ID_DD_GAME_TEXT) {
                 if(!g.running&&g.s.region_selected!=2){bool ptbr=g.s.game_text_ptbr!=0;
@@ -4925,16 +5550,21 @@ void click(int id)
     else if(id==ID_GRAPHICS_LETTERBOX){g.s.no_letterbox=!g.s.no_letterbox;changed();}
     else if(id==ID_GRAPHICS_DOF&&!g.running){g.s.enhancements[E_DOF]=!g.s.enhancements[E_DOF];changed();}
     else if(id==ID_GRAPHICS_FRAME_GEN&&!g.running&&frame_generation_allowed()){g.s.frame_generation=!g.s.frame_generation;if(g.s.frame_generation){g.s.vsync=0;g.s.frame_pace=0;}changed();}
-    else if(id==ID_GRAPHICS_VSYNC&&!(g.running&&g.s.fps==1&&g.s.frame_generation&&frame_generation_allowed())){g.s.vsync=!g.s.vsync;if(g.s.vsync&&!g.running)g.s.frame_generation=0;changed();}
-    else if(id==ID_GRAPHICS_FRAME_PACE&&!(g.running&&g.s.fps==1&&g.s.frame_generation&&frame_generation_allowed())){g.s.frame_pace=!g.s.frame_pace;if(g.s.frame_pace&&!g.running)g.s.frame_generation=0;changed();}
-    else if(id>=ID_ENHANCEMENT&&id<ID_ENHANCEMENT+int(E_COUNT)&&id!=ID_ENHANCEMENT+int(E_SMOOTH)&&(!g.running||id==ID_ENHANCEMENT+int(E_HIDE))){g.s.enhancements[id-ID_ENHANCEMENT]^=true;changed();}
+    else if(id==ID_GRAPHICS_VSYNC&&!(g.running&&g.s.fps>=1&&g.s.frame_generation&&frame_generation_allowed())){g.s.vsync=!g.s.vsync;if(g.s.vsync&&!g.running)g.s.frame_generation=0;changed();}
+    else if(id==ID_GRAPHICS_FRAME_PACE&&!(g.running&&g.s.fps>=1&&g.s.frame_generation&&frame_generation_allowed())){g.s.frame_pace=!g.s.frame_pace;if(g.s.frame_pace&&!g.running)g.s.frame_generation=0;changed();}
+    else if(id>=ID_ENHANCEMENT&&id<ID_ENHANCEMENT+int(E_COUNT)&&id!=ID_ENHANCEMENT+int(E_SMOOTH)&&(!g.running||enhancement_is_live(id-ID_ENHANCEMENT))){
+        const int opt=id-ID_ENHANCEMENT;
+        g.s.enhancements[opt]^=true;
+        if(g.running&&enhancement_is_live(opt))set_env(enhancement_env[opt],g.s.enhancements[opt]?"1":"0");
+        changed();
+    }
     else if (id >= ID_DOOR_MODE && id < ID_DOOR_MODE + 4) {
         g.s.door_skip_mode = id - ID_DOOR_MODE;
         g.s.patch[0] = (g.s.door_skip_mode > 0);
         changed();
     }
     else if (id >= ID_PATCH && id < ID_PATCH + NPATCHES) { g.s.patch[id - ID_PATCH] ^= true; changed(); }
-    else if (id == ID_DD_ORIGINAL_LANGUAGE || id == ID_DD_MANUAL_RELOAD || id == ID_DD_COMBAT_HUD || id == ID_DD_GAME_TEXT || id == ID_DD_TROPHY_CORNER || id == ID_DD_TROPHY_FILTER || id == ID_DD_MODE || id == ID_DD_RES || id == ID_DD_AA || id == ID_DD_FPS || id == ID_DD_POSE_DEVICE || id == ID_DD_SHARP || id == ID_DD_LANG || id == ID_DD_CURSOR || id==ID_DD_SRT_ENEMIES || id==ID_DD_SRT_CORNER || id==ID_DD_SRT_LANGUAGE || id == ID_DD_OV_CORNER || id == ID_DD_OV_LAYOUT || id == ID_DD_OV_SIZE || id == ID_DD_OV_BG || id == ID_DD_SRT_INVPOS || id == ID_DD_SRT_WINDOW || id == ID_DD_SRT_BOSSBAR) {
+    else if (id == ID_DD_ORIGINAL_LANGUAGE || id == ID_DD_MANUAL_RELOAD || id == ID_DD_COMBAT_HUD || id == ID_DD_GAME_TEXT || id == ID_DD_TROPHY_CORNER || id == ID_DD_TROPHY_FILTER || id == ID_DD_MODE || id == ID_DD_MONITOR || id == ID_DD_RES || id == ID_DD_AA || id == ID_DD_FPS || id == ID_DD_POSE_DEVICE || id == ID_DD_SHARP || id == ID_DD_LANG || id == ID_DD_CURSOR || id==ID_DD_SRT_ENEMIES || id==ID_DD_SRT_CORNER || id==ID_DD_SRT_LANGUAGE || id == ID_DD_OV_CORNER || id == ID_DD_OV_LAYOUT || id == ID_DD_OV_SIZE || id == ID_DD_OV_BG || id == ID_DD_SRT_INVPOS || id == ID_DD_SRT_WINDOW || id == ID_DD_SRT_BOSSBAR) {
         g.open_dd = id; g.dd_scroll = 0;
         if (id == ID_DD_LANG && g_lang_pick >= 0)   /* open with the chosen language in view */
             for (int i = 0; i < LANG_COUNT; i++)
@@ -4946,7 +5576,10 @@ void click(int id)
     else if(id==ID_TEST_ENABLE){g.s.test_tools=!g.s.test_tools;cv_test_tools_enable(g.s.test_tools);changed();}
     else if(id==ID_TEST_OPEN&&g.running&&g.s.test_tools)cv_test_tools_show(g.hwnd,g.s.game,g_lang,PAD_INPUT_KEYBOARD);
     else if(id==ID_BATTLE){g.s.battle_unlocked=!g.s.battle_unlocked;changed();}
-    else if(id==ID_FOCUS_PAUSE){g.s.focus_pause=!g.s.focus_pause;changed();}
+    else if(id==ID_PAUSE_KEY){g.cap=CAP_PAUSE_KEY;g.cap_since=GetTickCount64();SetFocus(g.hwnd);InvalidateRect(g.hwnd,nullptr,FALSE);return;}
+    else if(id==ID_PAUSE_BTN){g.cap=CAP_PAUSE_BTN;g.cap_since=GetTickCount64();for(int i=0;i<PAD_PHYS_MAX;i++){PadPhys p{};pad_phys_poll(i,&p);g.pad_prev[i]=p.buttons;}SetFocus(g.hwnd);InvalidateRect(g.hwnd,nullptr,FALSE);return;}
+    else if(id==ID_PAUSE_KEY_CLEAR){g.s.pause_key=0;changed();return;}
+    else if(id==ID_PAUSE_BTN_CLEAR){g.s.pause_button=-1;changed();return;}
     else if(id==ID_UPD_TOGGLE){g.s.check_updates=!g.s.check_updates;changed();}
     else if(id==ID_DISCORD){g.s.discord=!g.s.discord;changed();}
     else if(id==ID_ANIM_BG){g.s.anim_bg=!g.s.anim_bg;changed();}
@@ -5189,6 +5822,7 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         if (perf) { const double dt = launcher_perf_ms() - t0; if (dt > 16.0) fprintf(stderr, "[launcher-perf] paint %.1f ms (page %d)%c", dt, (int)g.page, 10); }
         return 0; }
     case WM_MOUSEMOVE: {
+        if(g_logv.dragging){log_viewer_drag_to(float(logical_y(GET_Y_LPARAM(lp))));InvalidateRect(h,NULL,FALSE);return 0;}
         if(g_upd.notes_drag){upd_notes_drag_to(float(logical_y(GET_Y_LPARAM(lp))));return 0;}
         if(g.srt_layout_drag>=0){move_srt_preview(logical_x(GET_X_LPARAM(lp)),logical_y(GET_Y_LPARAM(lp)));return 0;}
         if(g.srt_drag>=0) {update_srt_slider(g.srt_drag,logical_x(GET_X_LPARAM(lp)),logical_y(GET_Y_LPARAM(lp)));HCURSOR hc=cv_custom_cursor::get(g.s.custom_cursor,true);SetCursor(hc?hc:LoadCursor(NULL,IDC_HAND));return 0;}
@@ -5225,6 +5859,11 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         if (g.open_dd >= 0) {
             g.dd_scroll += GET_WHEEL_DELTA_WPARAM(wp) > 0 ? -1 : 1;
             InvalidateRect(h, NULL, FALSE);
+        } else if (g.page == P_LOG && g_logv.max_scroll > 0) {
+            const int delta = GET_WHEEL_DELTA_WPARAM(wp) > 0 ? -4 : 4;
+            g_logv.scroll = std::clamp(g_logv.scroll + delta, 0, g_logv.max_scroll);
+            g_logv.follow_bottom = (g_logv.scroll >= g_logv.max_scroll);
+            InvalidateRect(h, NULL, FALSE);
         } else if (g.page == P_PATCHES && g.patch_scroll_max > 0) {
             g.patch_scroll += GET_WHEEL_DELTA_WPARAM(wp) > 0 ? -60.0f : 60.0f;
             InvalidateRect(h, NULL, FALSE);
@@ -5236,6 +5875,10 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     case WM_SETCURSOR: if (LOWORD(lp) == HTCLIENT) { HCURSOR hc = cv_custom_cursor::get(g.s.custom_cursor, g.hover >= 0 || g.srt_drag >= 0); SetCursor(hc ? hc : LoadCursor(NULL, (g.hover >= 0 || g.srt_drag >= 0) ? IDC_HAND : IDC_ARROW)); return TRUE; } break;
     case WM_LBUTTONDOWN: {
         const int id=hit_at(logical_x(GET_X_LPARAM(lp)),logical_y(GET_Y_LPARAM(lp)));
+        if(id==ID_LOGTAB_SCROLL&&g.page==P_LOG&&g_logv.max_scroll>0){
+            g_logv.dragging=true;log_viewer_drag_to(float(logical_y(GET_Y_LPARAM(lp))));
+            SetCapture(h);InvalidateRect(h,NULL,FALSE);return 0;
+        }
         if(upd_modal()){
             if(id==ID_UPD_NOTES_THUMB){g_upd.notes_drag=true;g_upd.notes_grab=logical_y(GET_Y_LPARAM(lp))-g_upd.notes_thumb.Y;SetCapture(h);return 0;}
             if(id==ID_UPD_NOTES_TRACK){upd_notes_scroll_to(g_upd.notes_scroll+(logical_y(GET_Y_LPARAM(lp))<g_upd.notes_thumb.Y?-1.f:1.f)*g_upd.notes_view.Height);return 0;}
@@ -5262,6 +5905,7 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         click(id);return 0;
     }
     case WM_LBUTTONUP:
+        if(g_logv.dragging){g_logv.dragging=false;ReleaseCapture();InvalidateRect(h,NULL,FALSE);return 0;}
         if(g_upd.notes_drag){g_upd.notes_drag=false;ReleaseCapture();InvalidateRect(h,nullptr,FALSE);return 0;}
         if(g.srt_layout_drag>=0){finish_srt_drag();return 0;}
         if (g.page_drag) { g.page_drag = false; ReleaseCapture(); InvalidateRect(h, NULL, FALSE); return 0; }
@@ -5293,6 +5937,8 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         if(g.cap==CAP_QUICK_BTN&&wp==VK_ESCAPE){g.cap=CAP_NONE;InvalidateRect(h,nullptr,FALSE);return 0;}
         if(g.cap==CAP_RELOAD_KEY){if(wp==VK_ESCAPE){g.cap=CAP_NONE;InvalidateRect(h,nullptr,FALSE);return 0;}g.s.reload_key=vk_from_msg(wp,lp);g.cap=CAP_NONE;changed();return 0;}
         if(g.cap==CAP_RELOAD_BTN&&wp==VK_ESCAPE){g.cap=CAP_NONE;InvalidateRect(h,nullptr,FALSE);return 0;}
+        if(g.cap==CAP_PAUSE_KEY){if(wp==VK_ESCAPE){g.cap=CAP_NONE;InvalidateRect(h,nullptr,FALSE);return 0;}g.s.pause_key=vk_from_msg(wp,lp);g.cap=CAP_NONE;changed();return 0;}
+        if(g.cap==CAP_PAUSE_BTN&&wp==VK_ESCAPE){g.cap=CAP_NONE;InvalidateRect(h,nullptr,FALSE);return 0;}
         if (g.cap == CAP_KEY) {
             if (wp == VK_ESCAPE) { g.cap = CAP_NONE; InvalidateRect(h, NULL, FALSE); return 0; }
             int vk = vk_from_msg(wp, lp);
@@ -5335,7 +5981,14 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
             if (GetForegroundWindow() == h || IsWindowVisible(h)) show_menu();
             return 0;
         }
-        if (wp == 1) { stats_tick(); anim_tick(); }
+        if (wp == 1) {
+            stats_tick(); anim_tick();
+            if (g.page == P_LOG && IsWindowVisible(h)) {
+                const uint64_t prev_sz = g_logv.last_size;
+                log_viewer_refresh(false);
+                if (g_logv.last_size != prev_sz) InvalidateRect(h, NULL, FALSE);
+            }
+        }
         if (g.running) {   /* L2+R3+R1, all on the same controller, toggles the menu. */
             uint32_t test_combo=0;int test_input=PAD_KIND_NONE;
             for(int i=0;i<PAD_PHYS_MAX;i++){PadPhys p{};if(pad_phys_poll(i,&p)&&cv_launcher_controls::chord_active(p.buttons,cv_launcher_controls::test_chord)){test_combo|=1u<<i;if(!(g.test_combo_prev&(1u<<i)))test_input=p.kind;}}
@@ -5373,6 +6026,12 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
             uint32_t shot=0;   /* R1+R2+L1+L2+R3: a screenshot, as F10 */
             for(int i=0;i<PAD_PHYS_MAX;i++){PadPhys p{};if(pad_phys_poll(i,&p)&&cv_launcher_controls::chord_active(p.buttons,cv_launcher_controls::shot_chord))shot|=1u<<i;}
             if(shot&~g.shot_combo_prev)rsx_d3d12_request_screenshot();g.shot_combo_prev=shot;
+            if(g.s.pause_button>=0&&g.s.pause_button<PB_COUNT&&g.cap!=CAP_PAUSE_BTN){
+                uint32_t pb=0;const uint32_t bit=1u<<g.s.pause_button;
+                for(int i=0;i<PAD_PHYS_MAX;i++){PadPhys p{};if(pad_phys_poll(i,&p)&&(p.buttons&bit))pb|=1u<<i;}
+                if(pb&~g.pause_btn_prev)cv_focus_pause_toggle();
+                g.pause_btn_prev=pb;
+            } else g.pause_btn_prev=0;
         }
         /* controller status + button capture */
         std::wstring st; int cnt = 0;
@@ -5413,6 +6072,8 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         if(g.cap==CAP_QUICK_BTN){for(int i=0;i<PAD_PHYS_MAX;i++){PadPhys p{};pad_phys_poll(i,&p);uint32_t pressed=p.buttons&~g.pad_prev[i];g.pad_prev[i]=p.buttons;for(int b=0;b<PB_COUNT;b++)if(pressed&(1u<<b)){g.s.quick.button=b;g.cap=CAP_NONE;changed();return 0;}}if(GetTickCount64()-g.cap_since>10000){g.cap=CAP_NONE;redraw=true;}}
         if(g.cap==CAP_RELOAD_KEY&&GetTickCount64()-g.cap_since>10000){g.cap=CAP_NONE;redraw=true;}
         if(g.cap==CAP_RELOAD_BTN){for(int i=0;i<PAD_PHYS_MAX;i++){PadPhys p{};pad_phys_poll(i,&p);uint32_t pressed=p.buttons&~g.pad_prev[i];g.pad_prev[i]=p.buttons;for(int b=0;b<PB_COUNT;b++)if(pressed&(1u<<b)){g.s.reload_button=b;g.cap=CAP_NONE;changed();return 0;}}if(GetTickCount64()-g.cap_since>10000){g.cap=CAP_NONE;redraw=true;}}
+        if(g.cap==CAP_PAUSE_KEY&&GetTickCount64()-g.cap_since>10000){g.cap=CAP_NONE;redraw=true;}
+        if(g.cap==CAP_PAUSE_BTN){for(int i=0;i<PAD_PHYS_MAX;i++){PadPhys p{};pad_phys_poll(i,&p);uint32_t pressed=p.buttons&~g.pad_prev[i];g.pad_prev[i]=p.buttons;for(int b=0;b<PB_COUNT;b++)if(pressed&(1u<<b)){g.s.pause_button=b;g.cap=CAP_NONE;changed();return 0;}}if(GetTickCount64()-g.cap_since>10000){g.cap=CAP_NONE;redraw=true;}}
         if (g.cap == CAP_BTN) {
             for (int i = 0; i < PAD_PHYS_MAX; i++) {
                 PadPhys p; pad_phys_poll(i, &p);
@@ -5541,7 +6202,7 @@ void set_overlay_env()
     set_env("PERF_OVERLAY", items);
     const char* corners[] = { "tl", "tr", "bl", "br" };
     set_env("PERF_OVERLAY_CORNER", corners[g.s.overlay_corner]);
-    set_env("PERF_OVERLAY_LAYOUT", g.s.overlay_layout ? "column" : "row");
+    set_env("PERF_OVERLAY_LAYOUT", "column");
     const char* scales[] = { "0.75", "1", "1.35" };
     set_env("PERF_OVERLAY_SCALE", scales[g.s.overlay_size]);
     set_env("PERF_OVERLAY_BG", g.s.overlay_text_only ? "0" : "1");
@@ -5693,11 +6354,11 @@ void start_game()
         std::fprintf(stderr,"[LANGUAGE-US] using original EU resources: %s; read only\n",narrow(locale.wstring()).c_str());
     }
 
-    const bool smooth=s.fps==1&&!opt30_comparison();
+    const bool smooth=s.fps>=1&&!opt30_comparison();
     /* "Improved confirmation" is no longer a choice: it keeps short presses that
      * fall between the 30 Hz logic ticks at 60 FPS (menus, inventory), and the
      * game stays as it was at 30 FPS. */
-    for(int i=0;i<E_COUNT;i++)set_env(enhancement_env[i],(i==E_SMOOTH?smooth:i==E_INPUT?s.fps==1:s.enhancements[i])?"1":"0");
+    for(int i=0;i<E_COUNT;i++)set_env(enhancement_env[i],(i==E_SMOOTH?smooth:i==E_INPUT?s.fps>=1:s.enhancements[i])?"1":"0");
     set_env("CV_INVENTORY_UI_SMOOTH",smooth?"1":"0");
     set_env("CV_NO_LETTERBOX",s.no_letterbox?"1":"0");
     set_env("CV_DEPTH_OF_FIELD",s.enhancements[E_DOF]?"0":"1");
@@ -5728,8 +6389,10 @@ void start_game()
     const auto rap = rap_for_game(s, GAME_CODE);
     if (!rap.empty()) set_env("PS3_RAP_DIR", narrow(fs::path(rap).parent_path().wstring()));
     if (!s.fw.empty()) set_env("PS3_DEV_FLASH", narrow(s.fw));
-    set_env("RES_SCALE", k_res[s.res].scale);
+    const char* bench_res = std::getenv("CV_BENCH_RES_SCALE");
+    set_env("RES_SCALE", (bench_res && *bench_res) ? bench_res : k_res[s.res].scale);
     set_env("WINDOW_MODE", k_mode_env[s.mode]);
+    set_env("DISPLAY_MONITOR", narrow(s.monitor));
     set_env("AA_MODE", std::to_string(s.aa));
     set_env("CV_DISCORD", s.discord ? "1" : "0");
     set_env("RSX_ANISO", "0");
@@ -5742,26 +6405,33 @@ void start_game()
     /* Uncapped benchmark (its own shortcut only): vblank at 1000 Hz and no
      * frame generation, so the counter shows the real ceiling. */
     const char* unlocked_env=std::getenv("CV_FPS_UNLOCKED");
-    const bool fps_unlocked=fps_diagnostic&&unlocked_env&&std::strcmp(unlocked_env,"1")==0;
-    if(opt30_comparison() || (!fps_diagnostic && s.fps==0)) {
-        set_env("CV_FPS_TEST_60", "");set_env("CV_FPS_BENCHMARK_RAW", "");
+    const int fps_idx=std::clamp(s.fps,0,FPS_COUNT-1);
+    const int cap_hz=k_fps_caps[fps_idx];
+    const bool fps_unlocked=(!opt30_comparison()&&fps_idx>=FPS_UNLIMITED_IDX)||(fps_diagnostic&&unlocked_env&&std::strcmp(unlocked_env,"1")==0);
+    set_env("CV_FPS_UNLOCKED", fps_unlocked?"1":"");
+    if(opt30_comparison() || (!fps_diagnostic && fps_idx==0)) {
+        set_env("CV_FPS_TEST_60", "");set_env("CV_FPS_BENCHMARK_RAW", "");set_env("CV_FPS_CAP", "");
         set_env("CV_RENDER_INTERPOLATION", "");set_env("VBLANK_HZ", "60");set_env("CV_POSE_COMPUTE","");set_env("CV_FSR_FRAME_GENERATION","");
-    } else if (s.fps == 1 || fps_diagnostic) {
+    } else if (fps_idx >= 1 || fps_diagnostic) {
+        const int target_hz=fps_unlocked?1000:(fps_diagnostic?60:cap_hz);
         set_env("CV_FPS_TEST_60", "1");
+        set_env("CV_FPS_CAP", std::to_string(target_hz));
         if(!fps_diagnostic)set_env("CV_FPS_BENCHMARK_RAW", "");
         if(!fps_diagnostic)set_env("CV_RENDER_INTERPOLATION", native_camera?"0":"1");
-        set_env("VBLANK_HZ", fps_unlocked?"1000":"60");
+        set_env("VBLANK_HZ", target_hz <= 60 ? "60" : "1000");
         if(!fps_diagnostic){set_env("CV_POSE_CPU_BLEND","1");set_env("CV_POSE_CPU","");set_env("CV_POSE_COMPUTE",s.pose_device?"1":"");}
     }
-    if(!opt30_comparison()&&(s.fps==1||fps_diagnostic)){
+    if(!opt30_comparison()&&(fps_idx>=1||fps_diagnostic)){
         /* Existing CPU/GPU benchmarks remain comparable after saving FSR on. */
-        set_env("CV_FSR_FRAME_GENERATION",!fps_unlocked&&s.frame_generation&&frame_generation_allowed()?"1":"");
+        set_env("CV_FSR_FRAME_GENERATION",!fps_diagnostic&&s.frame_generation&&frame_generation_allowed()?"1":"");
     }
+    const bool fg_on=!fps_diagnostic&&fps_idx>=1&&s.frame_generation&&frame_generation_allowed();
+    const bool vsync_on=!opt30_comparison()&&!fps_diagnostic&&s.vsync&&!fg_on;
     const int pace_hz=fps_diagnostic?0:frame_pace_target(s);
-    std::fprintf(stderr,"[FRAME-PACING] region=%s smooth=%d fps60=%d fg_requested=%d legacy_pose_interpolation=%s vsync=%d pace_hz=%d\n",CV_TITLE_ID,int(native_camera),int(s.fps==1),int(s.frame_generation),native_camera?"off":"on",int(s.vsync),pace_hz);
+    std::fprintf(stderr,"[FRAME-PACING] region=%s smooth=%d fps_cap=%d unlocked=%d fg_requested=%d legacy_pose_interpolation=%s vsync=%d pace_hz=%d\n",CV_TITLE_ID,int(native_camera),fps_idx==0?30:(fps_unlocked?1000:cap_hz),int(fps_unlocked),int(s.frame_generation),native_camera?"off":"on",int(vsync_on),pace_hz);
     set_env("CV_FRAME_PACE",pace_hz?"1":"");
     set_env("CV_FRAME_PACE_HZ",pace_hz==60?"60":pace_hz==30?"30":"");
-    set_env("VSYNC",!opt30_comparison()&&!fps_diagnostic&&s.vsync&&!(s.fps==1&&s.frame_generation&&frame_generation_allowed())?"1":"");
+    set_env("VSYNC",vsync_on?"1":"");
     if(!fps_diagnostic) {
         for(const char* name:{"CV_POSE_PROFILE","CV_POSE_SEARCH_PROFILE","CV_FRAME_PROFILE",
                              "CV_FRAME_DETAIL","CV_PRODUCER_PROFILE"})set_env(name,"");
@@ -5819,7 +6489,7 @@ void start_game()
     set_env_default("PS3_TITLE", "Resident Evil Code: Veronica X");
     refresh_game_menu_language();
     g.running = true; stats_start();
-    g.applied_mode = s.mode; g.applied_res = s.res; g.applied_aa = s.aa;
+    g.applied_mode = s.mode; g.applied_monitor = s.monitor; g.applied_res = s.res; g.applied_aa = s.aa; g.applied_fps = std::clamp(s.fps, 0, FPS_COUNT - 1);
     g_rsx_menu_hook = menu_hook;
     g_rsx_key_hook = key_hook;
     g.page = P_JOGO;   /* the first tab */

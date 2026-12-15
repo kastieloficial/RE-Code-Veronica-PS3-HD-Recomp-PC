@@ -2163,7 +2163,10 @@ void CV_FD_FN_VB_BUILDER(ppu_context* ctx)
     uint8_t* out_p = vm_base + dst_vbuf;
 
     if (prim_type == 3u) {
-        /* Triangle strip -> triangle list */
+        /* Triangle strip -> triangle list.
+         * Pack each unique strip vertex ONCE into a small stack cache, then
+         * copy the packed bytes into the 3 triangles that reference it (~3x less work). */
+        uint8_t stack_cache[16384];
         for (uint32_t g = 0; g < num_groups; ++g) {
             const uint32_t grp_addr     = groups_base + g * 0x10u;
             const uint32_t n_verts      = read_be32_fast(vm_base + grp_addr + 0x0u);
@@ -2171,22 +2174,21 @@ void CV_FD_FN_VB_BUILDER(ppu_context* ctx)
             const uint8_t  has_uv       = vm_base[grp_addr + 0x5u];
             const uint32_t idx_arr      = read_be32_fast(vm_base + grp_addr + 0x8u);
             const uint32_t uv_arr       = read_be32_fast(vm_base + grp_addr + 0xCu);
+            if (n_verts < 3u) continue;
             const uint32_t n_tris       = n_verts - 2u;
 
-            for (uint32_t t = 0; t < n_tris; ++t) {
-                const bool rev = ((flip_winding != 0u) ^ ((t & 1u) != 0u));
-                for (uint32_t k = 0; k < 3u; ++k) {
-                    const uint32_t vi   = rev ? (t + 2u - k) : (t + k);
-                    const uint32_t vidx = (vi < n_verts && idx_arr)
+            if (n_verts * vtx_stride <= sizeof(stack_cache)) {
+                std::memset(stack_cache, 0, n_verts * vtx_stride);
+                uint8_t* cp = stack_cache;
+                for (uint32_t vi = 0; vi < n_verts; ++vi) {
+                    const uint32_t vidx = idx_arr
                                         ? read_be32_fast(vm_base + idx_arr + vi * 4u)
                                         : read_be32_fast(vm_base);
-
                     const uint8_t* pp = vm_base + ((pos_base + (vidx << 4)) & ~0xFu);
                     const float pos[4] = {
                         read_bef32_fast(pp + 0x0u), read_bef32_fast(pp + 0x4u),
                         read_bef32_fast(pp + 0x8u), read_bef32_fast(pp + 0xCu)
                     };
-
                     float nrm[4];
                     if (has_normals) {
                         const uint8_t* np = vm_base + ((nrm_base + (vidx << 4)) & ~0xFu);
@@ -2198,21 +2200,68 @@ void CV_FD_FN_VB_BUILDER(ppu_context* ctx)
                         nrm[0] = def_nrm[0]; nrm[1] = def_nrm[1];
                         nrm[2] = def_nrm[2]; nrm[3] = def_nrm[3];
                     }
-
                     float uv[2];
                     if (has_uv == 1u) {
-                        const uint32_t uv_a = (vi < n_verts && uv_arr) ? (uv_arr + vi * 12u) : 0u;
+                        const uint32_t uv_a = uv_arr ? (uv_arr + vi * 12u) : 0u;
                         uv[0] = read_bef32_fast(vm_base + uv_a + 0x0u);
                         uv[1] = read_bef32_fast(vm_base + uv_a + 0x4u);
                     } else {
                         uv[0] = def_uv[0];
                         uv[1] = def_uv[1];
                     }
-
-                    cv_pack_vertex_attr_impl(out_p, desc_pos, [&pos](uint32_t i) { return pos[i]; });
-                    cv_pack_vertex_attr_impl(out_p, desc_nrm, [&nrm](uint32_t i) { return nrm[i]; });
-                    cv_pack_vertex_attr_impl(out_p, desc_uv,  [&uv ](uint32_t i) { return uv[i]; });
-                    out_p += vtx_stride;
+                    cv_pack_vertex_attr_impl(cp, desc_pos, [&pos](uint32_t i) { return pos[i]; });
+                    cv_pack_vertex_attr_impl(cp, desc_nrm, [&nrm](uint32_t i) { return nrm[i]; });
+                    cv_pack_vertex_attr_impl(cp, desc_uv,  [&uv ](uint32_t i) { return uv[i]; });
+                    cp += vtx_stride;
+                }
+                for (uint32_t t = 0; t < n_tris; ++t) {
+                    if ((flip_winding != 0u) ^ ((t & 1u) != 0u)) {
+                        std::memcpy(out_p,                  stack_cache + (t + 2u) * vtx_stride, vtx_stride);
+                        std::memcpy(out_p + vtx_stride,     stack_cache + (t + 1u) * vtx_stride, vtx_stride);
+                        std::memcpy(out_p + vtx_stride * 2u, stack_cache + t * vtx_stride,       vtx_stride);
+                    } else {
+                        std::memcpy(out_p, stack_cache + t * vtx_stride, vtx_stride * 3u);
+                    }
+                    out_p += vtx_stride * 3u;
+                }
+            } else {
+                for (uint32_t t = 0; t < n_tris; ++t) {
+                    const bool rev = ((flip_winding != 0u) ^ ((t & 1u) != 0u));
+                    for (uint32_t k = 0; k < 3u; ++k) {
+                        const uint32_t vi   = rev ? (t + 2u - k) : (t + k);
+                        const uint32_t vidx = (vi < n_verts && idx_arr)
+                                            ? read_be32_fast(vm_base + idx_arr + vi * 4u)
+                                            : read_be32_fast(vm_base);
+                        const uint8_t* pp = vm_base + ((pos_base + (vidx << 4)) & ~0xFu);
+                        const float pos[4] = {
+                            read_bef32_fast(pp + 0x0u), read_bef32_fast(pp + 0x4u),
+                            read_bef32_fast(pp + 0x8u), read_bef32_fast(pp + 0xCu)
+                        };
+                        float nrm[4];
+                        if (has_normals) {
+                            const uint8_t* np = vm_base + ((nrm_base + (vidx << 4)) & ~0xFu);
+                            nrm[0] = read_bef32_fast(np + 0x0u);
+                            nrm[1] = read_bef32_fast(np + 0x4u);
+                            nrm[2] = read_bef32_fast(np + 0x8u);
+                            nrm[3] = read_bef32_fast(np + 0xCu);
+                        } else {
+                            nrm[0] = def_nrm[0]; nrm[1] = def_nrm[1];
+                            nrm[2] = def_nrm[2]; nrm[3] = def_nrm[3];
+                        }
+                        float uv[2];
+                        if (has_uv == 1u) {
+                            const uint32_t uv_a = (vi < n_verts && uv_arr) ? (uv_arr + vi * 12u) : 0u;
+                            uv[0] = read_bef32_fast(vm_base + uv_a + 0x0u);
+                            uv[1] = read_bef32_fast(vm_base + uv_a + 0x4u);
+                        } else {
+                            uv[0] = def_uv[0];
+                            uv[1] = def_uv[1];
+                        }
+                        cv_pack_vertex_attr_impl(out_p, desc_pos, [&pos](uint32_t i) { return pos[i]; });
+                        cv_pack_vertex_attr_impl(out_p, desc_nrm, [&nrm](uint32_t i) { return nrm[i]; });
+                        cv_pack_vertex_attr_impl(out_p, desc_uv,  [&uv ](uint32_t i) { return uv[i]; });
+                        out_p += vtx_stride;
+                    }
                 }
             }
         }

@@ -1,22 +1,30 @@
 #pragma once
 // Included AFTER the lift's memory helpers/macros, before any guest function.
-// Disabled: keep the original inline coherent store, with one unlikely branch.
+// Fast single-range guard covers all three cheat targets (INVENTORY, HEALTH,
+// ENEMIES[0..63]) in one unsigned subtract+compare (~266 KB window), so 99.99%
+// of stores skip cv_cheats_filter() even when cheats are enabled.
 #include "cv_cheats.h"
 #include "cv_version.h"
-static inline uint32_t cv_cheats_store_value(uint64_t a,uint32_t v,unsigned width) {
-    const unsigned flags=cv_cheats_flags.load(std::memory_order_relaxed);
-    if(__builtin_expect(flags!=0,0)) {
-        const bool hp=(flags&CV_CHEAT_HEALTH)&&a>=CV_SRT_HEALTH&&a<CV_SRT_HEALTH+4;
-        const bool ammo=(flags&CV_CHEAT_AMMO)&&a>=CV_SRT_INVENTORY+4&&a<CV_SRT_INVENTORY+4*0x40;
-        const bool one_hit=(flags&CV_CHEAT_ONE_HIT)&&a>=CV_SRT_ENEMIES&&a<CV_SRT_ENEMIES+64u*0x578u&&
-            ((uint32_t(a)-CV_SRT_ENEMIES)%0x578u)>=0x574u;
-        if(hp||ammo||one_hit)return cv_cheats_filter(a,v,width,flags);
-    }
-    return v;
+#define CV_CHEATS_WIN_LO   (CV_SRT_INVENTORY)
+#define CV_CHEATS_WIN_SPAN ((CV_SRT_ENEMIES + 64u * 0x578u) - CV_SRT_INVENTORY)
+static inline void cv_cheats_store8(uint64_t a, uint8_t v) {
+    unsigned f = cv_cheats_flags_fast;
+    if (__builtin_expect(f != 0u && ((uint32_t)a - CV_CHEATS_WIN_LO) < CV_CHEATS_WIN_SPAN, 0))
+        v = uint8_t(cv_cheats_filter(a, v, 1, f));
+    vm_write8(a, v);
 }
-static inline void cv_cheats_store8(uint64_t a,uint8_t v) {vm_write8(a,uint8_t(cv_cheats_store_value(a,v,1)));}
-static inline void cv_cheats_store16(uint64_t a,uint16_t v) {vm_write16(a,uint16_t(cv_cheats_store_value(a,v,2)));}
-static inline void cv_cheats_store32(uint64_t a,uint32_t v) {vm_write32(a,cv_cheats_store_value(a,v,4));}
+static inline void cv_cheats_store16(uint64_t a, uint16_t v) {
+    unsigned f = cv_cheats_flags_fast;
+    if (__builtin_expect(f != 0u && ((uint32_t)a - CV_CHEATS_WIN_LO) < CV_CHEATS_WIN_SPAN, 0))
+        v = uint16_t(cv_cheats_filter(a, v, 2, f));
+    vm_write16(a, v);
+}
+static inline void cv_cheats_store32(uint64_t a, uint32_t v) {
+    unsigned f = cv_cheats_flags_fast;
+    if (__builtin_expect(f != 0u && ((uint32_t)a - CV_CHEATS_WIN_LO) < CV_CHEATS_WIN_SPAN, 0))
+        v = cv_cheats_filter(a, v, 4, f);
+    vm_write32(a, v);
+}
 #undef vm_write8
 #undef vm_write16
 #undef vm_write32

@@ -49,7 +49,11 @@ namespace {
 constexpr uint32_t kCursor=CV_MENU_CURSOR, kInput=CV_MENU_INPUT, kRepeat=CV_MENU_REPEAT;
 constexpr uint32_t kDialog=CV_MENU_DIALOG;
 constexpr uint32_t kUp=0x10, kDown=0x40, kLeft=0x80, kRight=0x20;
-constexpr uint32_t kConfirm=0xC000, kCancel=0x2001;
+#ifdef CV_REGION_JP
+constexpr uint32_t kConfirm=0xA000, kCancel=0x4001; /* JP OPTION: Circle/Square confirm, Cross cancels */
+#else
+constexpr uint32_t kConfirm=0xC000, kCancel=0x2001; /* EU/US OPTION: Cross/Square confirm, Circle cancels */
+#endif
 /* The screen the OPTION menu shows (0 its rows, 3 MONITOR TUNING, -1 closed;
  * it switches at the darkest frame) and the black layer the game draws over
  * everything while changing screens (0 clear, 1 black), at the same offsets
@@ -66,11 +70,135 @@ int claire_chris_pick=-1; // a Chris skin Claire wears from her own row (same in
 int steve_chris_pick=-1;  // the same for Steve's row
 int chris_claire_pick=-1; // a Claire skin Chris wears from his row (index among her skins), -1 = none
 int steve_claire_pick=-1; // the same for Steve's row
+// Deferred Appearance tab selection: scrolling with Left/Right only updates this lightweight
+// draft and its 2D preview image (0 ms, zero PS3 RAM allocation, zero archive loads). The
+// actual 3D model / skin swap is requested ONCE when the player confirms, switches tabs, or
+// closes Recomp Settings — preventing Issue #75 softlocks and PS3 memory exhaustion.
+struct AppearanceDraft {
+ bool active=false;
+ bool dirty[3]={false,false,false};
+ unsigned choice[3]={0,2,1};
+ int skin_pick=-1;
+ int chris_skin_pick=-1;
+ int claire_chris_pick=-1;
+ int steve_chris_pick=-1;
+ int chris_claire_pick=-1;
+ int steve_claire_pick=-1;
+} draft;
+void sync_appearance_draft(){
+ for(unsigned r=0;r<3;++r){
+  unsigned c=cv_appearance::choice_of(r);
+  if(cv_appearance::is_skin_slot(c))c=cv_appearance::is_chris_skin_slot(c)?2u:0u;
+  draft.choice[r]=c;
+  draft.dirty[r]=false;
+ }
+ draft.skin_pick=skin_pick;
+ draft.chris_skin_pick=chris_skin_pick;
+ draft.claire_chris_pick=claire_chris_pick;
+ draft.steve_chris_pick=steve_chris_pick;
+ draft.chris_claire_pick=chris_claire_pick;
+ draft.steve_claire_pick=steve_claire_pick;
+ draft.active=true;
+}
 // Chris and Steve rows that wear a Claire skin follow her row (textures are shared by the whole game).
 void claire_followers(ppu_context* ctx,unsigned choice){
  const unsigned target=skin_pick>=0?choice:0u;
  if(chris_claire_pick>=0){chris_claire_pick=skin_pick;cv_appearance::request(ctx,1,target,appearance_preview.asset(target));}
  if(steve_claire_pick>=0){steve_claire_pick=skin_pick;cv_appearance::request(ctx,2,target,appearance_preview.asset(target));}
+}
+bool apply_appearance_row(ppu_context* ctx,unsigned row){
+ if(row>=3)return true;
+ unsigned choice=draft.choice[row];
+ if(row==0){
+  const int chris_pick=draft.claire_chris_pick;
+  const int pick=draft.skin_pick;
+  if(chris_pick>=0){
+   skin_pick=-1;cv_appearance::skins::select(-1);
+   const bool applied=cv_appearance::skins::select(chris_pick,1);
+   chris_skin_pick=applied?chris_pick:-1;claire_chris_pick=chris_skin_pick;
+   appearance_preview.set_skin(-1);appearance_preview.set_chris_skin(chris_skin_pick);
+   choice=2;
+   if(applied){const unsigned slot=cv_appearance::skins::game_slot(chris_pick,1);if(slot){appearance_preview.invalidate(slot);choice=slot;}}
+   const bool ok=cv_appearance::request(ctx,0,choice,appearance_preview.asset(choice))&&applied;
+   if(!ok&&cv_appearance::is_skin_slot(choice)){choice=2;cv_appearance::request(ctx,0,2,appearance_preview.asset(2));}
+   if(applied){cv_appearance::request(ctx,1,choice,appearance_preview.asset(choice));
+    if(steve_chris_pick>=0){steve_chris_pick=chris_skin_pick;cv_appearance::request(ctx,2,choice,appearance_preview.asset(choice));}}
+   claire_followers(ctx,choice);
+   return ok;
+  }
+  claire_chris_pick=-1;
+  const bool applied=cv_appearance::skins::select(pick);
+  skin_pick=applied?pick:-1;appearance_preview.set_skin(skin_pick);
+  if(applied&&pick>=0){const unsigned slot=cv_appearance::skins::game_slot(pick);if(slot){appearance_preview.invalidate(slot);choice=slot;}}
+  const bool ok=cv_appearance::request(ctx,0,choice,appearance_preview.asset(choice))&&(pick<0||applied);
+  if(!ok&&cv_appearance::is_skin_slot(choice)){choice=0;cv_appearance::request(ctx,0,0,appearance_preview.asset(0));}
+  claire_followers(ctx,choice);
+  return ok;
+ }
+ if(row==1){
+  constexpr unsigned chris=2;
+  if(draft.chris_claire_pick>=0){
+   const int cp=draft.chris_claire_pick;choice=0;chris_claire_pick=-1;
+   cv_appearance::skins::select(-1,1);chris_skin_pick=-1;appearance_preview.set_chris_skin(-1);
+   const bool applied=cv_appearance::skins::select(cp,0);
+   skin_pick=applied?cp:-1;chris_claire_pick=skin_pick;appearance_preview.set_skin(skin_pick);
+   if(applied){const unsigned slot=cv_appearance::skins::game_slot(cp,0);if(slot){appearance_preview.invalidate(slot);choice=slot;}}
+   const bool ok=cv_appearance::request(ctx,1,choice,appearance_preview.asset(choice))&&applied;
+   if(!ok&&cv_appearance::is_skin_slot(choice)){choice=0;cv_appearance::request(ctx,1,0,appearance_preview.asset(0));}
+   if(applied){cv_appearance::request(ctx,0,choice,appearance_preview.asset(choice));claire_followers(ctx,choice);}
+   return ok;
+  }
+  chris_claire_pick=-1;
+  const int pick=draft.chris_skin_pick;
+  const bool applied=cv_appearance::skins::select(pick,1);
+  chris_skin_pick=applied?pick:-1;appearance_preview.set_chris_skin(chris_skin_pick);
+  if(applied&&pick>=0){const unsigned slot=cv_appearance::skins::game_slot(pick,1);if(slot){appearance_preview.invalidate(slot);choice=slot;}}
+  const bool ok=cv_appearance::request(ctx,1,choice,appearance_preview.asset(choice))&&(pick<0||applied);
+  if(!ok&&cv_appearance::is_skin_slot(choice)){choice=chris;cv_appearance::request(ctx,1,chris,appearance_preview.asset(chris));}
+  if(claire_chris_pick>=0){claire_chris_pick=chris_skin_pick;cv_appearance::request(ctx,0,choice,appearance_preview.asset(choice));}
+  if(steve_chris_pick>=0){steve_chris_pick=chris_skin_pick;cv_appearance::request(ctx,2,choice,appearance_preview.asset(choice));}
+  return ok;
+ }
+ /* row == 2 (Steve) */
+ if(draft.steve_claire_pick>=0){
+  const int cp=draft.steve_claire_pick;choice=0;steve_chris_pick=-1;
+  const bool applied=cv_appearance::skins::select(cp,0);
+  skin_pick=applied?cp:-1;steve_claire_pick=skin_pick;appearance_preview.set_skin(skin_pick);
+  if(applied){const unsigned slot=cv_appearance::skins::game_slot(cp,0);if(slot){appearance_preview.invalidate(slot);choice=slot;}}
+  const bool ok=cv_appearance::request(ctx,2,choice,appearance_preview.asset(choice))&&applied;
+  if(!ok&&cv_appearance::is_skin_slot(choice)){choice=0;cv_appearance::request(ctx,2,0,appearance_preview.asset(0));}
+  if(applied){cv_appearance::request(ctx,0,choice,appearance_preview.asset(choice));claire_followers(ctx,choice);}
+  return ok;
+ }
+ if(draft.steve_chris_pick>=0){
+  const int pick=draft.steve_chris_pick;choice=2;steve_claire_pick=-1;
+  const bool applied=cv_appearance::skins::select(pick,1);
+  chris_skin_pick=applied?pick:-1;steve_chris_pick=chris_skin_pick;appearance_preview.set_chris_skin(chris_skin_pick);
+  if(applied){const unsigned slot=cv_appearance::skins::game_slot(pick,1);if(slot){appearance_preview.invalidate(slot);choice=slot;}}
+  const bool ok=cv_appearance::request(ctx,2,choice,appearance_preview.asset(choice))&&applied;
+  if(!ok&&cv_appearance::is_skin_slot(choice)){choice=2;cv_appearance::request(ctx,2,2,appearance_preview.asset(2));}
+  if(applied)cv_appearance::request(ctx,1,choice,appearance_preview.asset(choice));
+  return ok;
+ }
+ steve_chris_pick=-1;steve_claire_pick=-1;
+ return cv_appearance::request(ctx,2,choice,appearance_preview.asset(choice));
+}
+bool commit_appearance_draft(ppu_context* ctx){
+ if(!draft.active)return true;
+ const unsigned playing=cv_appearance::playing_character();
+ bool all_ok=true;
+ /* Apply non-playing slots first (instant, no async load), then the currently playing slot last. */
+ for(unsigned r=0;r<3;++r){
+  if(draft.dirty[r]&&r!=playing){
+   if(!apply_appearance_row(ctx,r))all_ok=false;
+   draft.dirty[r]=false;
+  }
+ }
+ if(playing<3&&draft.dirty[playing]){
+  if(!apply_appearance_row(ctx,playing))all_ok=false;
+  draft.dirty[playing]=false;
+ }
+ return all_ok;
 }
 bool appearance_assets_attempted=false;
 constexpr int kSettingCount=9, kResetColorsRow=kSettingCount;
@@ -250,6 +378,7 @@ void draw_appearance_tab(cv_menu_text::TextBatch& batch){
     using namespace cv_enhanced_text;
     static const char* const names[3]={"Claire","Chris","Steve"};
     open_preview_assets();
+    if(!draft.active)sync_appearance_draft();
     const unsigned playing=cv_appearance::playing_character();
     cv_menu_chrome::band(batch,20,378,138,352);
     for(int row=0;row<5;row++){
@@ -263,15 +392,22 @@ void draw_appearance_tab(cv_menu_text::TextBatch& batch){
                 const float width=std::min(160.f,cv_menu_text::raster(tag).width*.42f);
                 batch.text(tag,370-width,y+3,0xFFE0BB6C,.42f,false,160);
             }
-            batch.text(std::string("< ")+(row==0&&skin_pick>=0?cv_appearance::skins::name(unsigned(skin_pick)):row==0&&claire_chris_pick>=0?cv_appearance::skins::name(unsigned(claire_chris_pick),1):row==2&&steve_chris_pick>=0?cv_appearance::skins::name(unsigned(steve_chris_pick),1):row==1&&chris_claire_pick>=0?cv_appearance::skins::name(unsigned(chris_claire_pick)):row==2&&steve_claire_pick>=0?cv_appearance::skins::name(unsigned(steve_claire_pick)):row==1&&chris_skin_pick>=0?cv_appearance::skins::name(unsigned(chris_skin_pick),1):cv_appearance::catalog[cv_appearance::choice_of(unsigned(row))].name)+" >",32,y+21,color,.43f,false,335);
+            const std::string label=
+                (row==0&&draft.skin_pick>=0)?cv_appearance::skins::name(unsigned(draft.skin_pick)):
+                (row==0&&draft.claire_chris_pick>=0)?cv_appearance::skins::name(unsigned(draft.claire_chris_pick),1):
+                (row==2&&draft.steve_chris_pick>=0)?cv_appearance::skins::name(unsigned(draft.steve_chris_pick),1):
+                (row==1&&draft.chris_claire_pick>=0)?cv_appearance::skins::name(unsigned(draft.chris_claire_pick)):
+                (row==2&&draft.steve_claire_pick>=0)?cv_appearance::skins::name(unsigned(draft.steve_claire_pick)):
+                (row==1&&draft.chris_skin_pick>=0)?cv_appearance::skins::name(unsigned(draft.chris_skin_pick),1):
+                cv_appearance::catalog[draft.choice[row]].name;
+            batch.text(std::string("< ")+label+" >",32,y+21,color,.43f,false,335);
         }else batch.text(tr(row==3?RestoreAll:Back),32,y,color,.62f,false,335);
     }
-    unsigned shown=pc_row<3?cv_appearance::choice_of(unsigned(pc_row)):cv_appearance::choice_of(playing<3?playing:0);
-    if(cv_appearance::is_skin_slot(shown))shown=cv_appearance::is_chris_skin_slot(shown)?2u:0u;   // a skin with pieces is drawn by the skin preview (Chris's on his own body)
-    {   // The skins' textures are shared by the whole game, but the preview only wears the one this row chose.
-     const unsigned who=pc_row<3?unsigned(pc_row):(playing<3?playing:0u);
-     const int own_claire=who==0?skin_pick:who==1?chris_claire_pick:steve_claire_pick;
-     const int own_chris=who==0?claire_chris_pick:who==1?chris_skin_pick:steve_chris_pick;
+    const unsigned who=pc_row<3?unsigned(pc_row):(playing<3?playing:0u);
+    unsigned shown=draft.choice[who];
+    {
+     const int own_claire=who==0?draft.skin_pick:who==1?draft.chris_claire_pick:draft.steve_claire_pick;
+     const int own_chris=who==0?draft.claire_chris_pick:who==1?draft.chris_skin_pick:draft.steve_chris_pick;
      appearance_preview.set_skin(shown==0?own_claire:-1);
      appearance_preview.set_chris_skin(shown==2?own_chris:-1);
     }
@@ -319,110 +455,66 @@ void draw_extra(cv_menu_text::TextBatch& batch,const ppu_context* caller){
  cv_menu_chrome::band(batch,20,620,418,444);
  cv_menu_chrome::legend(batch,tab_hint_kind());
 }
-// Appearance tab input. Back (Circle, or Confirm on the last row) closes the menu like the other tabs.
+// Appearance tab input. Scrolling with Left/Right updates only the draft + 2D preview
+// instantaneously (zero 3D model loading); Confirm / tab switch / Back applies the final choice once.
 bool appearance_input(ppu_context* ctx,uint32_t input,uint32_t repeat){
- if(cv_appearance::busy())return true;
+ if(!draft.active)sync_appearance_draft();
  if(repeat&kUp){pc_row=(pc_row+4)%5;sound(ctx,2);}
  else if(repeat&kDown){pc_row=(pc_row+1)%5;sound(ctx,2);}
- else if(pc_row<3&&((repeat&(kLeft|kRight))||(input&kConfirm))){
-  unsigned choice=cv_appearance::choice_of(unsigned(pc_row));
+ else if(pc_row<3&&(repeat&(kLeft|kRight))){
+  unsigned choice=draft.choice[pc_row];
   if(pc_row==0){
-   // Claire's list: her original, her skins, Chris's skins (she plays with his body and motions), then the alternate and the rest.
    const unsigned skins=cv_appearance::skins::count(),chris_skins=cv_appearance::skins::count(1),extra=skins+chris_skins,total=cv_appearance::visible_appearance_count+extra;
-   if(cv_appearance::is_skin_slot(choice))choice=cv_appearance::is_chris_skin_slot(choice)?2u:0u;
-   unsigned at=skin_pick>=0?1+unsigned(skin_pick):claire_chris_pick>=0?1+skins+unsigned(claire_chris_pick):choice==0?0:extra+choice;
-   if(repeat&(kLeft|kRight))at=(at+((repeat&kRight)?1:total-1))%total;
-   int pick=at>=1&&at<=skins?int(at-1):-1;
-   int chris_pick=at>skins&&at<=extra?int(at-skins-1):-1;
-   if(pick>=0||chris_pick>=0||at==0)choice=0;else choice=at-extra;
-   bool applied=true;
+   unsigned at=draft.skin_pick>=0?1+unsigned(draft.skin_pick):draft.claire_chris_pick>=0?1+skins+unsigned(draft.claire_chris_pick):choice==0?0:extra+choice;
+   at=(at+((repeat&kRight)?1:total-1))%total;
+   const int pick=at>=1&&at<=skins?int(at-1):-1;
+   const int chris_pick=at>skins&&at<=extra?int(at-skins-1):-1;
    if(chris_pick>=0){
-    // Chris's skin on Claire: his body (catalog entry 2) plus the skin; textures are shared with Chris's own row.
-    skin_pick=-1;cv_appearance::skins::select(-1);
-    applied=cv_appearance::skins::select(chris_pick,1);chris_skin_pick=applied?chris_pick:-1;claire_chris_pick=chris_skin_pick;
-    appearance_preview.set_skin(-1);appearance_preview.set_chris_skin(chris_skin_pick);
-    choice=2;
-    if(applied){const unsigned slot=cv_appearance::skins::game_slot(chris_pick,1);if(slot){appearance_preview.invalidate(slot);choice=slot;}}
-    const bool ok=cv_appearance::request(ctx,0,choice,appearance_preview.asset(choice))&&applied;
-    if(!ok&&cv_appearance::is_skin_slot(choice)){choice=2;cv_appearance::request(ctx,0,2,appearance_preview.asset(2));}
-    if(applied){cv_appearance::request(ctx,1,choice,appearance_preview.asset(choice));   // his own row follows, so the textures and the pieces match
-     if(steve_chris_pick>=0){steve_chris_pick=chris_skin_pick;cv_appearance::request(ctx,2,choice,appearance_preview.asset(choice));}}
-    claire_followers(ctx,choice);
-    sound(ctx,ok?3:0);
+    draft.skin_pick=-1;draft.claire_chris_pick=chris_pick;draft.choice[0]=2;
    }else{
-   claire_chris_pick=-1;
-   applied=cv_appearance::skins::select(pick);skin_pick=applied?pick:-1;appearance_preview.set_skin(skin_pick);
-   // A skin with 3D pieces plays on its own slot (Claire's body plus the pieces); one with textures only stays on her original.
-   if(applied&&pick>=0){const unsigned slot=cv_appearance::skins::game_slot(pick);if(slot){appearance_preview.invalidate(slot);choice=slot;}}
-   const bool ok=cv_appearance::request(ctx,0,choice,appearance_preview.asset(choice))&&(pick<0||applied);
-   if(!ok&&cv_appearance::is_skin_slot(choice)){choice=0;cv_appearance::request(ctx,0,0,appearance_preview.asset(0));}   // pieces could not be built: textures only
-   claire_followers(ctx,choice);
-   sound(ctx,ok?3:0);
+    draft.claire_chris_pick=-1;draft.skin_pick=pick;draft.choice[0]=(pick>=0||at==0)?0u:(at-extra);
    }
   }else if(pc_row==1){
-   // Chris's list is the catalog with his skins right after his own appearance (they are textures over his original body).
    constexpr unsigned chris=2;
    const unsigned skins=cv_appearance::skins::count(1),claire_skins=cv_appearance::skins::count(0),visible=cv_appearance::visible_appearance_count,total=visible+skins+claire_skins;
-   if(cv_appearance::is_skin_slot(choice))choice=cv_appearance::is_chris_skin_slot(choice)?chris:0u;
-   unsigned at=chris_claire_pick>=0?visible+skins+unsigned(chris_claire_pick):chris_skin_pick>=0?chris+1+unsigned(chris_skin_pick):choice<=chris?choice:choice+skins;
-   if(repeat&(kLeft|kRight))at=(at+((repeat&kRight)?1:total-1))%total;
+   unsigned at=draft.chris_claire_pick>=0?visible+skins+unsigned(draft.chris_claire_pick):draft.chris_skin_pick>=0?chris+1+unsigned(draft.chris_skin_pick):choice<=chris?choice:choice+skins;
+   at=(at+((repeat&kRight)?1:total-1))%total;
    if(at>=visible+skins){
-    // A Claire skin on Chris: her body and motions, with her skin's pieces.
-    const int cp=int(at-visible-skins);choice=0;chris_claire_pick=-1;
-    cv_appearance::skins::select(-1,1);chris_skin_pick=-1;appearance_preview.set_chris_skin(-1);
-    const bool applied=cv_appearance::skins::select(cp,0);skin_pick=applied?cp:-1;chris_claire_pick=skin_pick;appearance_preview.set_skin(skin_pick);
-    if(applied){const unsigned slot=cv_appearance::skins::game_slot(cp,0);if(slot){appearance_preview.invalidate(slot);choice=slot;}}
-    const bool ok=cv_appearance::request(ctx,1,choice,appearance_preview.asset(choice))&&applied;
-    if(!ok&&cv_appearance::is_skin_slot(choice)){choice=0;cv_appearance::request(ctx,1,0,appearance_preview.asset(0));}
-    if(applied){cv_appearance::request(ctx,0,choice,appearance_preview.asset(choice));claire_followers(ctx,choice);}
-    sound(ctx,ok?3:0);
+    draft.chris_skin_pick=-1;draft.chris_claire_pick=int(at-visible-skins);draft.choice[1]=0;
+   }else if(at>chris&&at<=chris+skins){
+    draft.chris_claire_pick=-1;draft.chris_skin_pick=int(at-chris-1);draft.choice[1]=chris;
    }else{
-   chris_claire_pick=-1;
-   int pick=-1;
-   if(at>chris&&at<=chris+skins){pick=int(at-chris-1);choice=chris;}else choice=at<=chris?at:at-skins;
-   const bool applied=cv_appearance::skins::select(pick,1);chris_skin_pick=applied?pick:-1;appearance_preview.set_chris_skin(chris_skin_pick);
-   // A skin with 3D pieces plays on its own slot (Chris's body plus the pieces); one with textures only stays on his original.
-   if(applied&&pick>=0){const unsigned slot=cv_appearance::skins::game_slot(pick,1);if(slot){appearance_preview.invalidate(slot);choice=slot;}}
-   const bool ok=cv_appearance::request(ctx,1,choice,appearance_preview.asset(choice))&&(pick<0||applied);
-   if(!ok&&cv_appearance::is_skin_slot(choice)){choice=chris;cv_appearance::request(ctx,1,chris,appearance_preview.asset(chris));}   // pieces could not be built: textures only
-   if(claire_chris_pick>=0){claire_chris_pick=chris_skin_pick;cv_appearance::request(ctx,0,choice,appearance_preview.asset(choice));}   // Claire and Steve wearing his skin follow it
-   if(steve_chris_pick>=0){steve_chris_pick=chris_skin_pick;cv_appearance::request(ctx,2,choice,appearance_preview.asset(choice));}
-   sound(ctx,ok?3:0);
-   }
-  }else if(pc_row==2){
-   // Steve's list: the catalog, then Chris's skins (he plays with Chris's body and motions).
-   const unsigned visible=cv_appearance::visible_appearance_count,chris_skins=cv_appearance::skins::count(1),claire_skins=cv_appearance::skins::count(0),total=visible+chris_skins+claire_skins;
-   if(cv_appearance::is_skin_slot(choice))choice=cv_appearance::is_chris_skin_slot(choice)?2u:0u;
-   unsigned at=steve_claire_pick>=0?visible+chris_skins+unsigned(steve_claire_pick):steve_chris_pick>=0?visible+unsigned(steve_chris_pick):choice;
-   if(repeat&(kLeft|kRight))at=(at+((repeat&kRight)?1:total-1))%total;
-   if(at>=visible+chris_skins){
-    // A Claire skin on Steve: her body and motions, with her skin's pieces.
-    const int cp=int(at-visible-chris_skins);choice=0;steve_chris_pick=-1;
-    const bool applied=cv_appearance::skins::select(cp,0);skin_pick=applied?cp:-1;steve_claire_pick=skin_pick;appearance_preview.set_skin(skin_pick);
-    if(applied){const unsigned slot=cv_appearance::skins::game_slot(cp,0);if(slot){appearance_preview.invalidate(slot);choice=slot;}}
-    const bool ok=cv_appearance::request(ctx,2,choice,appearance_preview.asset(choice))&&applied;
-    if(!ok&&cv_appearance::is_skin_slot(choice)){choice=0;cv_appearance::request(ctx,2,0,appearance_preview.asset(0));}
-    if(applied){cv_appearance::request(ctx,0,choice,appearance_preview.asset(choice));claire_followers(ctx,choice);}
-    sound(ctx,ok?3:0);
-   }else if(at>=visible){
-    const int pick=int(at-visible);choice=2;steve_claire_pick=-1;
-    const bool applied=cv_appearance::skins::select(pick,1);chris_skin_pick=applied?pick:-1;steve_chris_pick=chris_skin_pick;
-    appearance_preview.set_chris_skin(chris_skin_pick);
-    if(applied){const unsigned slot=cv_appearance::skins::game_slot(pick,1);if(slot){appearance_preview.invalidate(slot);choice=slot;}}
-    const bool ok=cv_appearance::request(ctx,2,choice,appearance_preview.asset(choice))&&applied;
-    if(!ok&&cv_appearance::is_skin_slot(choice)){choice=2;cv_appearance::request(ctx,2,2,appearance_preview.asset(2));}
-    if(applied)cv_appearance::request(ctx,1,choice,appearance_preview.asset(choice));
-    sound(ctx,ok?3:0);
-   }else{
-    steve_chris_pick=-1;steve_claire_pick=-1;choice=at;
-    const bool ok=cv_appearance::request(ctx,2,choice,appearance_preview.asset(choice));sound(ctx,ok?3:0);
+    draft.chris_claire_pick=-1;draft.chris_skin_pick=-1;draft.choice[1]=at<=chris?at:at-skins;
    }
   }else{
-  if(repeat&(kLeft|kRight))choice=(choice+((repeat&kRight)?1:cv_appearance::visible_appearance_count-1))%cv_appearance::visible_appearance_count;
-  const bool ok=cv_appearance::request(ctx,unsigned(pc_row),choice,appearance_preview.asset(choice));sound(ctx,ok?3:0);
+   const unsigned visible=cv_appearance::visible_appearance_count,chris_skins=cv_appearance::skins::count(1),claire_skins=cv_appearance::skins::count(0),total=visible+chris_skins+claire_skins;
+   unsigned at=draft.steve_claire_pick>=0?visible+chris_skins+unsigned(draft.steve_claire_pick):draft.steve_chris_pick>=0?visible+unsigned(draft.steve_chris_pick):choice;
+   at=(at+((repeat&kRight)?1:total-1))%total;
+   if(at>=visible+chris_skins){
+    draft.steve_chris_pick=-1;draft.steve_claire_pick=int(at-visible-chris_skins);draft.choice[2]=0;
+   }else if(at>=visible){
+    draft.steve_claire_pick=-1;draft.steve_chris_pick=int(at-visible);draft.choice[2]=2;
+   }else{
+    draft.steve_chris_pick=-1;draft.steve_claire_pick=-1;draft.choice[2]=at;
+   }
+  }
+  draft.dirty[pc_row]=true;
+  sound(ctx,2);
+ }
+ else if(pc_row<3&&(input&kConfirm)){
+  if(!cv_appearance::busy()){
+   draft.dirty[pc_row]=true;
+   const bool ok=commit_appearance_draft(ctx);
+   sound(ctx,ok?3:0);
   }
  }
- else if(pc_row==3&&(input&kConfirm)){cv_appearance::restore_all(ctx);cv_appearance::skins::select(-1);cv_appearance::skins::select(-1,1);skin_pick=-1;chris_skin_pick=-1;claire_chris_pick=-1;steve_chris_pick=-1;chris_claire_pick=-1;steve_claire_pick=-1;appearance_preview.set_skin(-1);appearance_preview.set_chris_skin(-1);sound(ctx,3);}
+ else if(pc_row==3&&(input&kConfirm)){
+  cv_appearance::restore_all(ctx);cv_appearance::skins::select(-1);cv_appearance::skins::select(-1,1);
+  skin_pick=-1;chris_skin_pick=-1;claire_chris_pick=-1;steve_chris_pick=-1;chris_claire_pick=-1;steve_claire_pick=-1;
+  appearance_preview.set_skin(-1);appearance_preview.set_chris_skin(-1);
+  sync_appearance_draft();
+  sound(ctx,3);
+ }
  return true;
 }
 bool extra_input(ppu_context* ctx,uint32_t input,uint32_t repeat){
@@ -517,26 +609,36 @@ void CV_FN_MENU_COLOR(ppu_context* ctx) {
     if(drawing_main && pc_selected && uint32_t(ctx->gpr[5])==CV_MENU_ROW_TEXT)ctx->gpr[4]=0x7FAFAFAF;
     CV_OG_MENU_COLOR(ctx);
 }
+static std::atomic<ULONGLONG> g_option_active_until{0};
 void CV_FN_MENU_INPUT(ppu_context* ctx) {
+    g_option_active_until.store(GetTickCount64() + 140, std::memory_order_relaxed);
     if(!enabled()) {pad_keyboard_reserve(0,0);rsx_d3d12_set_ui_retained(0);CV_OG_MENU_INPUT(ctx);return;}
     const uint32_t port=uint32_t(ctx->gpr[3]);
     if(port>6) {CV_OG_MENU_INPUT(ctx);return;}
     const bool interactive=ctx->gpr[4]!=0 && vm_read32(kDialog)==0;
     const uint32_t input_address=kInput+port*60,repeat_address=kRepeat+port*60;
-    const uint32_t input=interactive?vm_read32(input_address):0;
-    const uint32_t repeat=interactive?vm_read32(repeat_address):0;
+    uint32_t input=interactive?vm_read32(input_address):0;
+    uint32_t repeat=interactive?vm_read32(repeat_address):0;
     uint32_t cursor=vm_read32(kCursor);
     if(pc_selected && cursor!=5)pc_selected=false;
+
     if(pc_open) {
-        const int tab_change=keyboard_tab(port,interactive);
-        if(!cv_appearance::busy() && (input&kCancel || ((input&kConfirm)&&menu_back()))) {
+        int tab_change=keyboard_tab(port,interactive);
+        if(input&kCancel || ((input&kConfirm)&&menu_back())) {
+            if(pc_tab==3&&!cv_appearance::busy())commit_appearance_draft(ctx);
+            draft.active=false;
             rsx_d3d12_set_ui_retained(0);
             rsx_d3d12_set_ui_quads(nullptr,0);
             pad_keyboard_reserve(0,0);
             pc_open=false;pc_selected=true;vm_write32(kCursor,5);sound(ctx,0);
-            consume(input_address,repeat_address);ctx->gpr[4]=0;
+            consume(input_address,repeat_address);input=0;repeat=0;ctx->gpr[4]=0;
         } else {
-            if(!cv_appearance::busy() && tab_change) {pc_tab=(pc_tab+tab_change+kTabCount)%kTabCount;pc_row=0;pc_adjust_direction=0;sound(ctx,2);}
+            if(tab_change) {
+                if(pc_tab==3&&!cv_appearance::busy())commit_appearance_draft(ctx);
+                pc_tab=(pc_tab+tab_change+kTabCount)%kTabCount;pc_row=0;pc_adjust_direction=0;
+                if(pc_tab==3)sync_appearance_draft();
+                sound(ctx,2);
+            }
             else if(extra_input(ctx,input,repeat)) {}
             else if(repeat&kUp) {pc_row=(pc_row+kPcRowCount-1)%kPcRowCount;pc_adjust_direction=0;sound(ctx,2);}
             else if(repeat&kDown) {pc_row=(pc_row+1)%kPcRowCount;pc_adjust_direction=0;sound(ctx,2);}
@@ -561,11 +663,12 @@ void CV_FN_MENU_INPUT(ppu_context* ctx) {
             } else pc_adjust_direction=0;
             consume(input_address,repeat_address);draw_settings(ctx);ctx->gpr[3]=0;return;
         }
-    } else if(interactive && !(input&(kCancel|kConfirm))) {
+    }
+    if(!pc_open && interactive && !(input&(kCancel|kConfirm))) {
         if(move_extra_row(cursor,pc_selected,repeat)) {
             vm_write32(kCursor,cursor);consume(input_address,repeat_address);sound(ctx,2);
         }
-    } else if(interactive && pc_selected && (input&kConfirm) && !(input&kCancel)) {
+    } else if(!pc_open && interactive && pc_selected && (input&kConfirm) && !(input&kCancel)) {
         pc_open=true;pc_selected=false;pc_row=0;pc_tab=0;
         pad_keyboard_reserve('Q','E');
         tab_pad.fill(0);if(port<PAD_PHYS_MAX)tab_pad[port]=tab_buttons(port);
@@ -586,6 +689,7 @@ void CV_FN_MENU_INPUT(ppu_context* ctx) {
     drawing_main=true;CV_OG_MENU_INPUT(ctx);finish(ctx);drawing_main=false;
     draw_entry(ctx,screen,fade);
 }
+
 extern "C" int cv_native_pc_menu_selftest(void) {
     int failures=0;
     auto check=[&](bool ok,const char* message) { if(!ok) {++failures;std::fprintf(stderr,"[pc-menu-test] FAIL: %s\n",message);} };

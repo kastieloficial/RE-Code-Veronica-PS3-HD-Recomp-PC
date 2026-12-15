@@ -11,8 +11,10 @@ void vm_write16(uint64_t,uint16_t);
 void vm_write32(uint64_t,uint32_t);
 }
 std::atomic<unsigned> cv_cheats_flags{0};
+volatile unsigned cv_cheats_flags_fast = 0;
 extern "C" void cv_cheats_set(bool health,bool ammo,bool one_hit) {
     const unsigned next=(health?CV_CHEAT_HEALTH:0)|(ammo?CV_CHEAT_AMMO:0)|(one_hit?CV_CHEAT_ONE_HIT:0);
+    cv_cheats_flags_fast = next;
     const unsigned before=cv_cheats_flags.exchange(next,std::memory_order_relaxed);
     if(before!=next)std::fprintf(stderr,"[CHEATS %s] health=%u ammo=%u one_hit=%u\n",CV_TITLE_ID,unsigned(health),unsigned(ammo),unsigned(one_hit));
 }

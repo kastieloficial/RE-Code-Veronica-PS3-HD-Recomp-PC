@@ -42,7 +42,8 @@ namespace {
 
 std::atomic<int> g_enabled{1};
 std::atomic<int> g_held{0};   /* a port window that pauses the game while open (the F6 item menu) */
-bool g_applied = false;       /* the pause in effect: focus or held */
+std::atomic<int> g_manual{0}; /* manual pause/resume toggled by the user's keyboard or controller hotkey */
+bool g_applied = false;       /* the pause in effect: focus, held, or manual */
 SRWLOCK g_label_lock = SRWLOCK_INIT;
 wchar_t g_label[64] = L"Paused";
 cv_focus::Tracker g_tracker;
@@ -158,7 +159,7 @@ void show_notice(HWND game, bool on)
     place_notice(game);
 }
 
-void apply(bool pause, HWND game, bool held)
+void apply(bool pause, HWND game, bool held, bool manual)
 {
     if (pause) {
         cellAudio_set_paused(1);
@@ -166,13 +167,15 @@ void apply(bool pause, HWND game, bool held)
         g_paused_at = GetTickCount64();
         g_guest_at = ps3_guest_qpc();
         g_frames_at = ppu_boot_frames_presented();
-        std::fprintf(stderr, held ? "[pause] held by a port window: paused\n" : "[pause] the game window lost focus: paused\n");
+        std::fprintf(stderr, held ? "[pause] held by a port window: paused\n"
+                           : manual ? "[pause] manual hotkey: paused\n"
+                                    : "[pause] the game window lost focus: paused\n");
     } else {
         LARGE_INTEGER f; QueryPerformanceFrequency(&f);
         const double guest_ms = double(ps3_guest_qpc() - g_guest_at) * 1000.0 / double(f.QuadPart);
         ps3_guest_clock_hold(0);
         cellAudio_set_paused(0);
-        std::fprintf(stderr, "[pause] focus back: resumed after %.1f s (guest clock moved %.1f ms, %u frames shown)\n",
+        std::fprintf(stderr, "[pause] resumed after %.1f s (guest clock moved %.1f ms, %u frames shown)\n",
                      (GetTickCount64() - g_paused_at) / 1000.0, guest_ms,
                      ppu_boot_frames_presented() - g_frames_at);
     }
@@ -186,6 +189,10 @@ extern "C" void cv_focus_pause_enable(int on) { g_enabled.store(on ? 1 : 0); }
 /* Pause while a port window is open, whatever the option says; the frame
  * clock applies it on its next poll. */
 extern "C" void cv_focus_pause_hold(int on) { g_held.store(on ? 1 : 0); }
+
+/* Manual pause/resume toggle triggered by the user's configured keyboard/controller hotkey. */
+extern "C" void cv_focus_pause_toggle(void) { g_manual.store(g_manual.load() ? 0 : 1); }
+extern "C" void cv_focus_pause_set_manual(int on) { g_manual.store(on ? 1 : 0); }
 
 /* Whether a pause is in effect now (read by the hang watchdog: no frame while paused is not a freeze). */
 extern "C" int cv_focus_pause_active(void) { return g_applied ? 1 : 0; }
@@ -220,8 +227,9 @@ extern "C" int cv_focus_pause_poll(void)
     }
     const bool enabled = forced >= 0 ? forced != 0 : g_enabled.load() != 0;
     const bool held = g_held.load() != 0;
-    const bool paused = g_tracker.update(enabled, s, now) || held;
-    if (paused != g_applied) { g_applied = paused; apply(paused, game, held); }
+    const bool manual = g_manual.load() != 0;
+    const bool paused = g_tracker.update(enabled, s, now) || held || manual;
+    if (paused != g_applied) { g_applied = paused; apply(paused, game, held, manual); }
     else if (paused && !held) {   /* the menu closed with the game still out of focus */
         if (g_notice && IsWindowVisible(g_notice)) place_notice(game);
         else show_notice(game, true);

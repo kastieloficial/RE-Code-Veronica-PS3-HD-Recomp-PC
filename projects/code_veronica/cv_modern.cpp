@@ -192,4 +192,6 @@ extern "C" void cv_modern_turn(){
  const int32_t yaw=int32_t(vm_read32(actor+32));vm_write32(actor+32,uint32_t(yaw+int(turn(float(yaw),wanted))));
 }
 
-extern "C" unsigned cv_title_input(unsigned input){return input&(cv_options::enabled("CV_INPUT_COMFORT")?0xc008u:8u);}
+extern "C" unsigned cv_title_input(unsigned input){
+ return input&(cv_options::enabled("CV_INPUT_COMFORT")?0xc008u:8u);
+}
