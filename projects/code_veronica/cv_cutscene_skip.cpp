@@ -219,6 +219,7 @@ int cv_cutscene_skip_active(){
     const bool room915Done=(labDoorRoom&0xFFFF0000u)==0x09150000u&&room==labDoorRoom&&((f70&0x200u)||(tasks&0x200u));
     const bool room301Done=(labDoorRoom&0xFFFFFF00u)==0x03010200u&&room==labDoorRoom&&((f70&0x200u)||(tasks&0x200u)||controlReturned);
     const bool room306Done=labDoorRoom==0x03060000u&&room==labDoorRoom&&controlReturned&&!((labWord((CV_SKIP_VM_TASKS+4u))|labWord(CV_SKIP_VM_TASKS+0x134+4))&0x01000000u);
+    const bool room402CraneDone=labDoorRoom==0x04020000u&&labDoorMode==12&&room==labDoorRoom&&!(f74&7u);
     // In rm_917 v0, event 1's real task 1 (TASK 2) ends without FF (stays state=01FF0000);
     // exit on the exact tick control returns and real task 2 (player) finishes.
     const bool room917Done=(labDoorRoom&0xFFFF0000u)==0x09170000u&&room==labDoorRoom&&controlReturned&&
@@ -246,7 +247,7 @@ int cv_cutscene_skip_active(){
         !((labWord(CV_SKIP_VM_TASKS+0x134+4)|labWord(CV_SKIP_VM_TASKS+2*0x134+4))&0x01000000u);
     const bool room401OldDone=labDoorRoom==0x04010000u&&labDoorMode==0&&room==labDoorRoom&&controlReturned&&
         !(labWord(CV_SKIP_VM_TASKS+11*0x134+4)&0x01000000u);
-    const bool done=markedSceneDone||introReachedNextTask||room004Done||room005Done||room007Done||room008Done||room009Done||room009V1Done||room00BDone||room102Done||room204Done||room206Done||room10DTransfer||room301Done||room306Done||room401OldDone||room401Transfer||room401Control||room401Return||room601Done||room603Handoff||room607Done||room602Handoff||room700Handoff||room70BOr710Transfer||room70EDone||room800Done||room801Done||room715Done||room70ADone||room904Done||room911Done||room90BDone||room91DDone||room920Done||room915Done||room917Done||room91EDone||((labDoorMode==1)
+    const bool done=markedSceneDone||introReachedNextTask||room004Done||room005Done||room007Done||room008Done||room009Done||room009V1Done||room00BDone||room102Done||room204Done||room206Done||room10DTransfer||room301Done||room306Done||room402CraneDone||room401OldDone||room401Transfer||room401Control||room401Return||room601Done||room603Handoff||room607Done||room602Handoff||room700Handoff||room70BOr710Transfer||room70EDone||room800Done||room801Done||room715Done||room70ADone||room904Done||room911Done||room90BDone||room91DDone||room920Done||room915Done||room917Done||room91EDone||((labDoorMode==1)
         ?(room==labDoorRoom&&((tasks&0x1000u)||!(labWord(sys+0x74)&4u)))
         :(labDoorMode==2)
             ?(room==labDoorRoom&&(!(labWord(CV_SKIP_VM_TASKS+3*0x134+4)&0x01000000u)||(labWord(sys+0x78)&0x00400000u)||!(labWord(sys+0x74)&4u)))
@@ -1401,7 +1402,17 @@ static bool labSkip312(){
 static bool labSkip402(){
     const uint32_t sys=labWord(CV_SCENE_SYSTEM),thread=CV_SKIP_VM_TASKS+2*0x134,pc=labWord(thread+12);
     const uint32_t room=labWord(CV_SRT_ROOM),f70=labWord(sys+0x70),f74=labWord(sys+0x74);
-    if(labDoorArmed||room!=0x04020000||!(f74&4u)||(f70&0x01010010u)!=0x01010010u||labWord(sys+0x1B130)||labWord(sys+0x1B170))return false;
+    if(labDoorArmed||room!=0x04020000||!(f74&4u)||labWord(sys+0x1B130)||labWord(sys+0x1B170))return false;
+    // Claw/crane minigame (ENEMY 0 id=00380000): while positioning horizontally Y stays at -15.0f (0xC1700000);
+    // once Action is pressed to grab the crate, Y moves vertically -> safe to skip to control return.
+    if((f70&0x01000205u)==5u&&(f74&0x00003044u)==0x00003044u&&
+       labWord(CV_SKIP_ENEMY_BASE+0x04u)==0x00380000u&&labWord(CV_SKIP_ENEMY_BASE+0x0Cu)==0x01000000u&&
+       labWord(CV_SKIP_ENEMY_BASE+0x14u)!=0xC1700000u){
+        labDoorRoom=0x04020000u;labDoorMode=12;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
+        InterlockedExchange(&labVisualState,1);
+        return true;
+    }
+    if((f70&0x01010010u)!=0x01010010u)return false;
     if(!(labWord(thread+4)&0x01000000u)||labWord(thread+8)!=labWord(CV_SCENE_ACTOR))return false;
     static const unsigned char ending[]={0x69,0x29,1,0,0x69,0x17,1,0,0x64,0x80,0xFF,0,0,0,0xFF,0,0,0,0x24,1,1,1,0x65,1,1,0};
     bool matched=false;
