@@ -41,8 +41,9 @@ unsigned ppu_boot_frames_presented(void);   /* main.cpp */
 namespace {
 
 std::atomic<int> g_enabled{1};
-std::atomic<int> g_held{0};   /* a port window that pauses the game while open (the F6 item menu) */
-std::atomic<int> g_manual{0}; /* manual pause/resume toggled by the user's keyboard or controller hotkey */
+std::atomic<int> g_held{0};    /* a port window that pauses the game while open (the F6 item menu) */
+std::atomic<int> g_manual{0};  /* manual pause/resume toggled by the user's keyboard or controller hotkey */
+std::atomic<int> g_working{0}; /* a modal is briefly letting the game tick to capture a save */
 bool g_applied = false;       /* the pause in effect: focus, held, or manual */
 SRWLOCK g_label_lock = SRWLOCK_INIT;
 wchar_t g_label[64] = L"Paused";
@@ -193,6 +194,7 @@ extern "C" void cv_focus_pause_hold(int on) { g_held.store(on ? 1 : 0); }
 /* Manual pause/resume toggle triggered by the user's configured keyboard/controller hotkey. */
 extern "C" void cv_focus_pause_toggle(void) { g_manual.store(g_manual.load() ? 0 : 1); }
 extern "C" void cv_focus_pause_set_manual(int on) { g_manual.store(on ? 1 : 0); }
+extern "C" void cv_focus_pause_working(int on) { g_working.store(on ? 1 : 0); }
 
 /* Whether a pause is in effect now (read by the hang watchdog: no frame while paused is not a freeze). */
 extern "C" int cv_focus_pause_active(void) { return g_applied ? 1 : 0; }
@@ -228,7 +230,8 @@ extern "C" int cv_focus_pause_poll(void)
     const bool enabled = forced >= 0 ? forced != 0 : g_enabled.load() != 0;
     const bool held = g_held.load() != 0;
     const bool manual = g_manual.load() != 0;
-    const bool paused = g_tracker.update(enabled, s, now) || held || manual;
+    const bool working = g_working.load() != 0;
+    const bool paused = !working && (g_tracker.update(enabled, s, now) || held || manual);
     if (paused != g_applied) { g_applied = paused; apply(paused, game, held, manual); }
     else if (paused && !held) {   /* the menu closed with the game still out of focus */
         if (g_notice && IsWindowVisible(g_notice)) place_notice(game);

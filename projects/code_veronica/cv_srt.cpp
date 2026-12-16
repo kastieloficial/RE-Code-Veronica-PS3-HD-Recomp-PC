@@ -1572,6 +1572,25 @@ extern "C" const rsx_ui_quad* cv_srt_design(const cv_srt_state* state,uint32_t w
     return design(state,width,height,count,true,true);
 }
 extern "C" float cv_srt_top_boss_bottom(void) { return top_boss_bottom.load(std::memory_order_relaxed); }
+extern "C" int cv_srt_pause_poll(void) {
+    bool allowed=false;
+    AcquireSRWLockShared(&config_lock);
+    allowed=config.enabled&&config.free&&!config.window&&(config.name||config.health||config.time||config.lrt||config.stats||config.enemies||config.inventory);
+    ReleaseSRWLockShared(&config_lock);
+    if(!allowed||!layout_width||!layout_height)return 0;
+    static bool was_active=false,was_down=false;
+    static float prev_x=-1.f,prev_y=-1.f;
+    static ULONGLONG last_move=0;
+    float x=0,y=0;bool down=false;
+    const bool active=game_pointer(x,y,down);
+    if(!active&&!was_active&&mouse_drag.panel<0)return 0;
+    const ULONGLONG now=GetTickCount64();
+    const bool drag_change=(down!=was_down)||(mouse_drag.panel>=0&&(std::fabs(x-prev_x)>=0.5f||std::fabs(y-prev_y)>=0.5f));
+    const bool hover_move=(active!=was_active)||(active&&now-last_move>=33&&(std::fabs(x-prev_x)>=2.f||std::fabs(y-prev_y)>=2.f));
+    if(!drag_change&&!hover_move)return 0;
+    was_active=active;was_down=down;prev_x=x;prev_y=y;last_move=now;
+    return 1;
+}
 extern "C" const rsx_ui_sprite* cv_srt_sprites(uint32_t* count,const uint32_t** rgba,uint32_t* w,uint32_t* h,uint64_t* gen) {
     *count=uint32_t(sprites.size());*rgba=atlas.rgba.data();*w=atlas.w;*h=atlas.h;*gen=atlas.gen;
     return sprites.empty()?nullptr:sprites.data();

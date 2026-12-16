@@ -7,13 +7,14 @@
 extern "C" int g_pad_block;
 extern "C" void* rsx_d3d12_window(void);
 extern "C" void cv_focus_pause_hold(int on);   // cv_focus_pause.cpp
+extern "C" void cv_focus_pause_working(int on);
 namespace cv_port_modal {
 namespace {
 Core core;HWND windows[8]={};void (*closers[8])()={};bool switching=false;
 HWND game() {return static_cast<HWND>(rsx_d3d12_window());}
 bool ours(HWND h) {if(!h)return false;for(HWND w:windows)if(w&&w==h)return true;return false;}
 // The only writer of the game-facing state.
-void recompute() {g_pad_block=core.pad_block()?1:0;cv_focus_pause_hold(core.pause()?1:0);}
+void recompute() {g_pad_block=core.pad_block()?1:0;cv_focus_pause_working(core.working!=0?1:0);cv_focus_pause_hold(core.pause()?1:0);}
 
 // OBS / Window-Capture mirror state: holds the last painted RGBA bitmap of the
 // active modal popup (F6 items, F7 archives/maps, F2 title return) and its

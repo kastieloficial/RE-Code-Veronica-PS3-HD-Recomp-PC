@@ -16,6 +16,7 @@
 #include "cv_custom_cursor.h"
 #include "cv_title_flow.h"
 #include "cv_title_return.h"
+extern "C" void cv_focus_pause_set_manual(int on);
 #include <cwctype>
 #include <algorithm>
 #include <array>
@@ -275,7 +276,7 @@ std::wstring room_label(unsigned stage,unsigned room,unsigned variant){
 void activate(bool overwrite=false){
  if(busy)return;const int ctx=context.load();
  if(!tf::load_allowed(ctx)){set_status(tr(ui::UNAVAILABLE),au::Tone::WARN);repaint();return;}
- if(page==au::PAGE_MAPS){if(selected>=0&&selected<int(filtered_maps.size())&&travel_to&&travel_to(maps[filtered_maps[selected]].key(),unsigned(spawn)))close_window();else{set_status(mt(cv_test_i18n::REFUSED),au::Tone::BAD);repaint();}return;}
+ if(page==au::PAGE_MAPS){if(selected>=0&&selected<int(filtered_maps.size())&&travel_to&&travel_to(maps[filtered_maps[selected]].key(),unsigned(spawn))){cv_focus_pause_set_manual(0);close_window();}else{set_status(mt(cv_test_i18n::REFUSED),au::Tone::BAD);repaint();}return;}
  if(saving&&!tf::save_allowed(ctx)){set_status(tr(ui::SAVE_TITLE_BLOCKED),au::Tone::WARN);repaint();return;}   // no save at the title
  Pending p;p.save=saving;const int index=selected-(saving?1:0);const auto& list=active_entries();
  if(saving){if(index>=0&&!overwrite){confirming=true;confirm_delete=false;confirm_yes=false;repaint();return;}
@@ -283,7 +284,7 @@ void activate(bool overwrite=false){
  else if(index<0||index>=int(list.size())||!read(list[index],p.data)){set_status(tr(ui::CORRUPT),au::Tone::BAD);repaint();return;}
  else{if(list[index].legacy>=0)last_loaded_legacy=list[index].legacy;else last_loaded_path=list[index].path;}
  {std::lock_guard<std::mutex> lock(queue_lock);if(have_request)return;queued=std::move(p);have_request=true;busy=true;}
- set_status(tr(ui::WORKING));if(!saving)cv_port_modal::close(cv_port_modal::ARCHIVES);else cv_port_modal::set_working(cv_port_modal::ARCHIVES,true);   // a save is written with the game running, the window still shown
+ set_status(tr(ui::WORKING));if(!saving){cv_focus_pause_set_manual(0);cv_port_modal::close(cv_port_modal::ARCHIVES);}else cv_port_modal::set_working(cv_port_modal::ARCHIVES,true);   // a save is written with the game running, the window still shown
  repaint();
 }
 void request_overwrite(){const auto* e=selection();if(busy||!tf::save_allowed(context.load())||!saving||!e||e->legacy>=0)return;confirming=true;confirm_delete=false;confirm_yes=false;repaint();}

@@ -90,6 +90,7 @@ extern "C" const rsx_ui_sprite* (*g_rsx_modal_hook)(uint32_t,uint32_t,const uint
 extern "C" const rsx_ui_sprite* cv_port_modal_mirror_hook(uint32_t,uint32_t,const uint32_t**,uint32_t*,uint32_t*,uint64_t*);
 #endif
 extern "C" int cv_focus_pause_poll(void);   /* cv_focus_pause.cpp */
+extern "C" int cv_srt_pause_poll(void);     /* cv_srt.cpp */
 extern "C" void cv_launcher_relaunch(void);  /* launcher.cpp: the options window again */
 #endif
 extern "C" void pad_phys_rumble_off(void);   /* libs/input/pad_phys.c */
@@ -476,7 +477,7 @@ static DWORD WINAPI frame_clock(LPVOID)
                 rsx_backend_present();
             }
 #ifdef _WIN32
-            else if (paused && cv_port_modal::mirror_take_dirty()) {
+            else if (paused && (cv_port_modal::mirror_take_dirty() || cv_srt_pause_poll())) {
                 rsx_d3d12_present_modal();
             }
 #endif
