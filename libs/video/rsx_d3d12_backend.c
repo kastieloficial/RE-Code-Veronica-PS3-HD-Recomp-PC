@@ -643,7 +643,11 @@ static int ui_interpolated(void) {
 static u32 s_ui_render_flip;   /* the frame being rendered: s_rb's, set by render_frame */
 /* A per-frame upload buffer of quad vertices, grown on demand. */
 typedef struct QuadVb { ID3D12Resource* vb[FRAME_COUNT]; void* mapped[FRAME_COUNT]; u32 quads[FRAME_COUNT]; u64 last_hash[FRAME_COUNT]; u32 last_count[FRAME_COUNT]; } QuadVb;
-static QuadVb s_ui_vbs, s_ov_vbs, s_srt_vbs, s_spr_vbs;   /* the game's UI batch; the performance overlay; the SRT and its images */
+static QuadVb s_ui_vbs, s_ov_vbs, s_srt_vbs, s_spr_vbs, s_skip_fade_vbs;   /* the game's UI batch; the performance overlay; the SRT and its images; cutscene skip fade */
+static int (*s_cutscene_skip_hold_hook)(void);
+static int s_skip_black;
+static ULONGLONG s_skip_fade_until;
+void rsx_d3d12_set_cutscene_skip_hold_hook(int (*hold_fn)(void)) { s_cutscene_skip_hold_hook = hold_fn; }
 typedef struct UiVertex { float x,y,z,r,g,b,a,u,v; } UiVertex;
 void rsx_d3d12_set_ui_quads(const rsx_ui_quad* quads,u32 count)
 {
@@ -1142,6 +1146,27 @@ static void perf_overlay_draw(u32 fi)
     mvp[0]=2.f/(float)w;mvp[5]=-2.f/(float)h;mvp[10]=mvp[15]=1;mvp[12]=-1;mvp[13]=1;
     loading_screen_draw(fi,w,h,mvp);
     if(s_loading_screen_on){trophy_popup_draw(fi,w,h,mvp);return;}
+    if(s_skip_black) {
+        rsx_ui_quad q={0};
+        q.x=0.f;q.y=0.f;q.w=(float)w;q.h=(float)h;
+        q.argb=0xFF000000u;
+        quad_batch_draw(fi,&q,1,mvp,&s_skip_fade_vbs);
+    } else if(s_skip_fade_until) {
+        ULONGLONG now=GetTickCount64();
+        if(now<s_skip_fade_until) {
+            float t=(float)(s_skip_fade_until-now)/300.0f;
+            if(t>1.0f)t=1.0f;
+            u32 alpha=(u32)(t*t*255.0f+0.5f);
+            if(alpha>0) {
+                rsx_ui_quad q={0};
+                q.x=0.f;q.y=0.f;q.w=(float)w;q.h=(float)h;
+                q.argb=(alpha<<24);
+                quad_batch_draw(fi,&q,1,mvp,&s_skip_fade_vbs);
+            }
+        } else {
+            s_skip_fade_until=0;
+        }
+    }
     if(g_rsx_srt_hook) {
         const rsx_ui_quad* srt=g_rsx_srt_hook(w,h,&count);
         u32 ns=0,aw=0,ah=0;u64 gen=0;const uint32_t* atlas=NULL;
@@ -2003,7 +2028,6 @@ static LRESULT CALLBACK d3d12_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (lighter_probe_key(wp, lp)) return 0;
         /* Esc no longer quits: the window's X or Alt+F4 does. */
         if (wp != VK_F10 && (LONG)wp == g_rsx_shot_key) { if (!(lp & (1 << 30))) InterlockedExchange(&s_shot_request, 1); }   /* a screenshot key the player chose */
-        else if (wp == VK_INSERT && !(lp & (1 << 30)) && g_rsx_menu_hook) g_rsx_menu_hook();
         else if (!(lp & (1 << 30)) && g_rsx_key_hook) g_rsx_key_hook((unsigned)wp);
 
 #ifndef CV_DISTRIBUTION
@@ -4333,8 +4357,7 @@ static HRESULT shader_compile_cached(const char*, size_t, const char*, const cha
 static HRESULT shader_compile_guest(const char* src, size_t len, const char* name,
     const char* target, ID3DBlob** out, ID3DBlob** error)
 {
-    if (shader_uses_dxc()) return shader_compile_cached(src, len, name, target, out, error);
-    return D3DCompile(src, len, name, NULL, NULL, "main", target, 0, 0, out, error);
+    return shader_compile_cached(src, len, name, target, out, error);
 }
 
 static HRESULT shader_compile_cached(const char* src, size_t len, const char* name,
@@ -5127,10 +5150,56 @@ static int vf_wrap_vs(char* hlsl, size_t cap)
         "}\n";
     char* at = strstr(hlsl, entry);
     if (!at || strstr(at + 1, entry)) return 0;
+    const char* tail_ptr = tail;
+    size_t tail_len = sizeof tail - 1;
+    char fxc_tail[1200];
+    if (!shader_uses_dxc()) {
+        /* FXC-only optimization: only emit vf_fetch() for input.aN attributes
+         * actually referenced in vf_main (zero-init the rest). FXC otherwise
+         * inlines and analyzes all 16 unrolled vf_fetch copies before DCE,
+         * costing 30-170 ms per VS. DXC path above is left completely untouched. */
+        u32 used_mask = vf_pose_enabled() ? 1u : 0u;
+        const char* p = at + (sizeof entry - 1);
+        while ((p = strstr(p, "input.a")) != NULL) {
+            p += 7;
+            if (*p >= '0' && *p <= '9') {
+                unsigned idx = (unsigned)(*p - '0');
+                p++;
+                if (*p >= '0' && *p <= '9') { idx = idx * 10u + (unsigned)(*p - '0'); p++; }
+                if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || *p == '_')) {
+                    if (idx < 16u) used_mask |= (1u << idx);
+                }
+            }
+        }
+        if (!used_mask) used_mask = 0xFFFFu;
+        int n = snprintf(fxc_tail, sizeof fxc_tail,
+            "cbuffer VFDraw : register(b2) { uint vf_first; };\n"
+            "VSOutput main(uint vf_vid : SV_VertexID) {\n"
+            "    uint2 rec = vf_buf.Load2((vf_first + vf_vid) * 8u);\n"
+            "    VSInput input;\n");
+        for (unsigned i = 0; i < 16 && n > 0 && (size_t)n < sizeof fxc_tail - 128; i++) {
+            if (used_mask & (1u << i))
+                n += snprintf(fxc_tail + n, sizeof fxc_tail - (size_t)n,
+                    "    input.a%u = vf_fetch(rec.y, %uu, rec.x);\n", i, i);
+            else
+                n += snprintf(fxc_tail + n, sizeof fxc_tail - (size_t)n,
+                    "    input.a%u = (float4)0;\n", i);
+        }
+        n += snprintf(fxc_tail + n, sizeof fxc_tail - (size_t)n,
+            "#if VF_POSE_ENABLED\n"
+            "    input.a0=vf_pose_position(vf_first+vf_vid,input.a0);\n"
+            "#endif\n"
+            "    return vf_main(input);\n"
+            "}\n");
+        if (n > 0 && (size_t)n < sizeof fxc_tail) {
+            tail_ptr = fxc_tail;
+            tail_len = (size_t)n;
+        }
+    }
     char define[320];
     snprintf(define, sizeof define, "#define VF_DESC_OFF_U %lluu\n#define VF_POSE_OFF_U %lluu\n#define VF_POSE_ENABLED %d\n#define VF_POSE_STRIDE_U %uu\n#define VF_POSE_COMPUTE_ENABLED %d\n", (unsigned long long)VF_DESC_OFF,(unsigned long long)VF_POSE_OFF,vf_pose_enabled(),vf_pose_stride(),pose_compute_mode());
     const size_t len = strlen(hlsl), head = (size_t)(at - hlsl), rest = len - head - (sizeof entry - 1);
-    const size_t need = len + strlen(define) + sizeof pull + sizeof renamed + sizeof tail;
+    const size_t need = len + strlen(define) + sizeof pull + sizeof renamed + tail_len + 1;
     if (need > cap) return 0;
     char* out = (char*)malloc(need);
     if (!out) return 0;
@@ -5140,7 +5209,7 @@ static int vf_wrap_vs(char* hlsl, size_t cap)
     memcpy(out + o, pull, sizeof pull - 1); o += sizeof pull - 1;
     memcpy(out + o, renamed, sizeof renamed - 1); o += sizeof renamed - 1;
     memcpy(out + o, at + sizeof entry - 1, rest); o += rest;
-    memcpy(out + o, tail, sizeof tail); o += sizeof tail - 1;
+    memcpy(out + o, tail_ptr, tail_len + 1); o += tail_len;
     memcpy(hlsl, out, o + 1);
     free(out);
     if (getenv("VF_DUMP")) { static volatile LONG n; if (InterlockedIncrement(&n) <= 3) {
@@ -14139,6 +14208,19 @@ static void render_frame_impl(void)
         static int n = 0; if (n++ < 8)
             fprintf(stderr, "[D3D12] WARNING: frame hit MAX_DRAWS (%d) -- later draws were dropped%c", MAX_DRAWS, 10);
     }
+    if (s_cutscene_skip_hold_hook) {
+        static unsigned skip_hidden;
+        const int hold = s_cutscene_skip_hold_hook();
+        if (hold) {
+            s_skip_black = 1;
+            if (skip_hidden > 0) s_rb.present = 0;
+            ++skip_hidden;
+        } else if (skip_hidden) {
+            s_skip_black = 0;
+            s_skip_fade_until = GetTickCount64() + 300;
+            skip_hidden = 0;
+        }
+    }
     s_dbg_last_draws = s_rb.count;
     /* The recording-side resets (draw count, upload offsets, snapshot arenas,
      * parity) happen when render_frame() freezes the batch, not here: with
@@ -17664,6 +17746,7 @@ void rsx_d3d12_backend_shutdown(void)
         if(s_ov_vbs.vb[i])s_ov_vbs.vb[i]->lpVtbl->Release(s_ov_vbs.vb[i]);
         if(s_srt_vbs.vb[i])s_srt_vbs.vb[i]->lpVtbl->Release(s_srt_vbs.vb[i]);
         if(s_spr_vbs.vb[i])s_spr_vbs.vb[i]->lpVtbl->Release(s_spr_vbs.vb[i]);
+        if(s_skip_fade_vbs.vb[i])s_skip_fade_vbs.vb[i]->lpVtbl->Release(s_skip_fade_vbs.vb[i]);
         if(s_trophy_vbs.vb[i])s_trophy_vbs.vb[i]->lpVtbl->Release(s_trophy_vbs.vb[i]);
         rsx_trophy_texture_release(&s_trophy_textures[i]);
         if(s_loading_vbs.vb[i])s_loading_vbs.vb[i]->lpVtbl->Release(s_loading_vbs.vb[i]);

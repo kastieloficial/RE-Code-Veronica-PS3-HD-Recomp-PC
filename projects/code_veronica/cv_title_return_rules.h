@@ -13,7 +13,7 @@ namespace cv_title_return {
 constexpr uint32_t TASK_TITLE = 0x4, TASK_MENU = 0x8, TASK_ROOM = 0x80, TASK_INVENTORY = 0x200, TASK_SAVE = 0x8000;
 constexpr uint32_t TASKS_NOT_PLAIN = 0x1803F;           // title, menus, setup, the save screen: never under the box (cv_items.cpp's mask)
 constexpr uint32_t F70_TYPEWRITER = 0x08000000, F70_INVENTORY = 0x8, F70_EVENT = 0x1C040008;
-constexpr uint32_t F74_TRANSITION = 0x7, F74_SAVE_REQUEST = 0x00200000;
+constexpr uint32_t F74_TRANSITION = 0x3, F74_CUTSCENE = 0x4, F74_SAVE_REQUEST = 0x00200000;
 constexpr uint32_t TASKS_AFTER_RETURN = 0x300048;       // system+0x64 once the game is back at the main menu
 constexpr uint32_t TASKS_AFTER_RETURN_TITLE = 0x300044; // ... or at the title sequence (the game picks one, by +0x50 & 0x200000)
 
@@ -54,7 +54,7 @@ enum class Verdict {
     OTHER_SCREEN,       // another task is running (a screen the game does not name here)
     INVENTORY_REFUSED   // the inventory screen with ALLOW_INVENTORY_SCREEN off
 };
-constexpr bool allowed(Verdict v) { return v == Verdict::GAME || v == Verdict::INVENTORY_SCREEN; }
+constexpr bool allowed(Verdict v) { return v == Verdict::GAME || v == Verdict::INVENTORY_SCREEN || v == Verdict::EVENT; }
 
 constexpr uint32_t active_tasks(const State& s) { return s.tasks & ~s.blocked; }
 // The inventory screen as the game's own run logged it: the inventory task without the room task, and the pause flag in +0x70.
@@ -70,10 +70,11 @@ constexpr Verdict evaluate(const State& s) {
     if (!s.live_character || s.health <= 0) return Verdict::GAME_OVER;
     if (s.flags74 & F74_TRANSITION) return Verdict::TRANSITION;
     const bool inventory = inventory_screen(s);
-    // The inventory screen sets F70 0x8 itself; every other event flag still refuses it.
-    if (s.flags70 & (inventory ? (F70_EVENT & ~F70_INVENTORY) : F70_EVENT)) return Verdict::EVENT;
     if (active & TASKS_NOT_PLAIN) return Verdict::OTHER_SCREEN;
     if (inventory) return ALLOW_INVENTORY_SCREEN ? Verdict::INVENTORY_SCREEN : Verdict::INVENTORY_REFUSED;
+    if ((s.flags70 & F70_EVENT) || (s.flags74 & F74_CUTSCENE)) {
+        return (can_arm(s.tasks, s.blocked) && (active & TASK_ROOM)) ? Verdict::EVENT : Verdict::OTHER_SCREEN;
+    }
     if (active & TASK_ROOM) return Verdict::GAME;
     return Verdict::OTHER_SCREEN;
 }

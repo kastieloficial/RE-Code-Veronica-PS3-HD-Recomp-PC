@@ -10,6 +10,7 @@
 #include "cv_inventory_ui_interpolation.h"
 #include "cv_fps_input.h"
 #include "cv_options.h"
+#include "cv_cutscene_skip.h"
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -159,12 +160,26 @@ void fast_forward_alfred_lift(ppu_context* ctx) {
         native_event_log_note(note);
     }
 }
+void fast_forward_cutscene_skip(ppu_context* ctx) {
+    if(!cv_cutscene_skip_active())return;
+    const ppu_context incoming=*ctx;
+    const auto started=std::chrono::steady_clock::now();
+    for(unsigned ticks=0;ticks<600&&cv_cutscene_skip_active();++ticks) {
+        *ctx=incoming;
+        CV_BIO_UPDATE(ctx);
+        drain_scene(ctx);
+        cv_cutscene_skip_tick();
+        if(std::chrono::steady_clock::now()-started>std::chrono::milliseconds(600))break;
+    }
+    *ctx=incoming;
+}
 void bio_update_skip_only(ppu_context* ctx) {
     const ppu_context incoming=*ctx;
     CV_BIO_UPDATE(ctx);
     drain_scene(ctx);
     *ctx=incoming;
     fast_forward_alfred_lift(ctx);
+    fast_forward_cutscene_skip(ctx);
 }
 void bio_update_30hz(ppu_context* ctx) {
     const bool smooth=cv_options::enabled("CV_SMOOTH_ANIMATION");
@@ -183,6 +198,7 @@ void bio_update_30hz(ppu_context* ctx) {
         drain_scene(ctx);
         *ctx=incoming;
         fast_forward_alfred_lift(ctx);
+        fast_forward_cutscene_skip(ctx);
         if(!replay())return;
     }else {
         uint32_t bits=static_cast<uint32_t>(sample);std::memcpy(&elapsed_ticks,&bits,4);
@@ -200,6 +216,7 @@ void bio_update_30hz(ppu_context* ctx) {
             drain_scene(ctx);
             *ctx=incoming;
             fast_forward_alfred_lift(ctx);
+            fast_forward_cutscene_skip(ctx);
             if(input_fix)input.end_tick();
             native_scene_after();
             if(smooth)cv_item_interpolation::capture();
@@ -254,6 +271,7 @@ extern "C" void cv_event_log_note(const char* text) {
     native_event_log_note(text);
 }
 extern "C" void cv_fps_register_game_update() {
+    cv_cutscene_skip_register_hooks();
     const char* raw=std::getenv("CV_FPS_BENCHMARK_RAW");
     if(!enabled()) {
         ppu_register_function(bio_update_address,bio_update_skip_only);

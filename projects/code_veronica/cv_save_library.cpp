@@ -219,6 +219,7 @@ constexpr int rows_visible=au::ROWS_VISIBLE;
 int spawn=0,input_kind=PAD_INPUT_KEYBOARD;
 int painted_hint_kind=PAD_INPUT_KEYBOARD;POINT last_mouse{};bool stick_active[PAD_PHYS_MAX]={};
 int page_selected[au::PAGE_COUNT]={},page_scroll[au::PAGE_COUNT]={};
+std::wstring last_loaded_path;int last_loaded_legacy=-1;
 bool confirming=false,confirm_yes=false,confirm_delete=false,double_click=false,search_focus=false;
 bool view_dirty=true;
 au::Tone status_tone=au::Tone::NEUTRAL;
@@ -280,6 +281,7 @@ void activate(bool overwrite=false){
  if(saving){if(index>=0&&!overwrite){confirming=true;confirm_delete=false;confirm_yes=false;repaint();return;}
   if(index>=0){if(index>=int(list.size())||list[index].legacy>=0)return;p.replace=list[index].path;}}
  else if(index<0||index>=int(list.size())||!read(list[index],p.data)){set_status(tr(ui::CORRUPT),au::Tone::BAD);repaint();return;}
+ else{if(list[index].legacy>=0)last_loaded_legacy=list[index].legacy;else last_loaded_path=list[index].path;}
  {std::lock_guard<std::mutex> lock(queue_lock);if(have_request)return;queued=std::move(p);have_request=true;busy=true;}
  set_status(tr(ui::WORKING));if(!saving)cv_port_modal::close(cv_port_modal::ARCHIVES);else cv_port_modal::set_working(cv_port_modal::ARCHIVES,true);   // a save is written with the game running, the window still shown
  repaint();
@@ -584,7 +586,31 @@ void cv_archives_show(int page_,int lang,int opening_input){if(busy)return;langu
  set_search_text(L"",page==au::PAGE_LOAD?tr(ui::SEARCH_SAVES):tr(ui::SEARCH));
  std::fill(std::begin(page_selected),std::end(page_selected),0);std::fill(std::begin(page_scroll),std::end(page_scroll),0);
  view.mouse.leave();search_focus=false;
- filter_maps();if(page==au::PAGE_MAPS)for(size_t i=0;i<filtered_maps.size();i++)if(maps[filtered_maps[i]].key()==current_room){selected=int(i);scroll=std::max(0,selected-rows_visible+1);break;}
+ filter_maps();
+ auto center_scroll=[](int idx,int total){
+  const int max_s=std::max(0,total-rows_visible);
+  return std::clamp(idx-rows_visible/2,0,max_s);
+ };
+ for(size_t i=0;i<filtered_maps.size();i++)if(maps[filtered_maps[i]].key()==current_room){
+  page_selected[au::PAGE_MAPS]=int(i);
+  page_scroll[au::PAGE_MAPS]=center_scroll(int(i),int(filtered_maps.size()));
+  break;
+ }
+ if(!last_loaded_path.empty()){
+  for(size_t i=0;i<entries.size();i++)if(entries[i].path==last_loaded_path){
+   page_selected[au::PAGE_LOAD]=int(i);
+   page_scroll[au::PAGE_LOAD]=center_scroll(int(i),int(entries.size()));
+   break;
+  }
+ }
+ if(last_loaded_legacy>=0){
+  for(size_t i=0;i<original_entries.size();i++)if(original_entries[i].legacy==last_loaded_legacy){
+   page_selected[au::PAGE_ORIGINAL]=int(i);
+   page_scroll[au::PAGE_ORIGINAL]=center_scroll(int(i),int(original_entries.size()));
+   break;
+  }
+ }
+ selected=page_selected[page];scroll=page_scroll[page];
  search_layout();notification=window;cv_port_modal::register_close(cv_port_modal::ARCHIVES,cv_save_library_close);
  if(!cv_port_modal::open(cv_port_modal::ARCHIVES,window))return;   // owner = the game, game paused and pad blocked; refused when the game is not in front
  SetFocus(window);SetTimer(window,1,16,nullptr);note_input(opening_input==PAD_KIND_NONE?pad_last_input():opening_input);GetCursorPos(&last_mouse);

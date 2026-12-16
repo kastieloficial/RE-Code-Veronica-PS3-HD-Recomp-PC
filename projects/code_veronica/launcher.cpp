@@ -380,7 +380,7 @@ struct Settings {
     int contrast = 100;   /* 50..180 percent */
     int saturation = 100; /* 0..200 percent */
     int sharpness = 0;    /* FSR 1 RCAS, 0..100 percent in steps of 10; 0 off */
-    bool enhancements[11] = {}; // opt-in; applied at the next game start
+    bool enhancements[12] = {}; // opt-in; applied at the next game start
     bool patch[8] = {};    /* k_patches on/off */
     int door_skip_mode = 0;/* 0 off, 1 classic, 2 fast, 3 supreme (mutually exclusive) */
     int layout = 2;        /* button icons: 0 PlayStation, 1 Xbox, 2 automatic, 3 keyboard, 4 Nintendo Switch */
@@ -424,7 +424,7 @@ struct Settings {
     std::wstring region_game[3],region_rap[3];int region_selected=0;
     std::wstring patch_dir;                 /* patch files (patch_files.h) */
     std::vector<std::string> patch_files_on; /* ids of the file patches turned on */
-    int hotkey[cv_port_hotkeys::COUNT]={0x71,0x75,0x76,0x77,0x78,0x79};   /* the port's keyboard shortcuts (F2, F6..F10), [atalhos_teclado] */
+    int hotkey[cv_port_hotkeys::COUNT]={0x71,0x74,0x75,0x76,0x77,0x78,0x79};   /* the port's keyboard shortcuts (F2, F5..F10), [atalhos_teclado] */
     int key[PA_COUNT][PAD_KEY_SLOTS];   /* 0: empty; the first is what the game's icons show */
     int btn[PA_COUNT][PAD_BTN_SLOTS];   /* -1: empty */
 };
@@ -610,13 +610,13 @@ const PatchOpt k_patches[] = {
     { "cv_one_hit_kill", S_CHEAT_OHK_T, S_CHEAT_OHK_D, S_PATCH_LOGO_C },
 };
 const int NPATCHES = sizeof k_patches / sizeof k_patches[0];
-enum Enhancement { E_SMOOTH, E_INPUT, E_NOTICES, E_DOF, E_AMMO, E_HIDE, E_SKIP_TRANSITIONS, E_FAST_INVENTORY, E_HOLD_DOOR, E_INVENTORY_EDGES, E_TERMINAL_KEYBOARD, E_COUNT };
+enum Enhancement { E_SMOOTH, E_INPUT, E_NOTICES, E_DOF, E_AMMO, E_HIDE, E_SKIP_TRANSITIONS, E_FAST_INVENTORY, E_HOLD_DOOR, E_INVENTORY_EDGES, E_TERMINAL_KEYBOARD, E_SKIP_CUTSCENES, E_COUNT };
 static_assert(E_COUNT==sizeof(Settings::enhancements)/sizeof(bool),"one stored switch per enhancement");
 /* E_SKIP_TRANSITIONS: cv_test_tools.cpp elevator_skip (the area 7 elevator goes straight to the chosen floor) and
  * submarine_skip (the area 1 / area 4 voyage is not played; the character is inside, at the panel) and lift_skip
  * (the area 8 lift, up and down) and cave_lift_skip (the area 7 cave lift: its call and its ride). */
-const char* const enhancement_env[E_COUNT]={"CV_SMOOTH_ANIMATION","CV_INPUT_COMFORT","CV_SKIP_START_NOTICES","CV_DISABLE_DOF","CV_AMMO_READOUT","CV_HIDE_LAUNCHER","CV_SKIP_EVENTS","CV_FAST_INVENTORY","CV_HOLD_DOOR","CV_INVENTORY_EDGES","CV_TERMINAL_KEYBOARD"};
-const wchar_t* const enhancement_keys[E_COUNT]={L"smooth_animation",L"input_comfort",L"skip_start_notices",L"disable_dof",L"ammo_readout",L"hide_launcher",L"skip_transitions",L"fast_inventory",L"hold_door",L"inventory_edges",L"terminal_keyboard"};
+const char* const enhancement_env[E_COUNT]={"CV_SMOOTH_ANIMATION","CV_INPUT_COMFORT","CV_SKIP_START_NOTICES","CV_DISABLE_DOF","CV_AMMO_READOUT","CV_HIDE_LAUNCHER","CV_SKIP_EVENTS","CV_FAST_INVENTORY","CV_HOLD_DOOR","CV_INVENTORY_EDGES","CV_TERMINAL_KEYBOARD","CV_SKIP_ALL_CUTSCENES"};
+const wchar_t* const enhancement_keys[E_COUNT]={L"smooth_animation",L"input_comfort",L"skip_start_notices",L"disable_dof",L"ammo_readout",L"hide_launcher",L"skip_transitions",L"fast_inventory",L"hold_door",L"inventory_edges",L"terminal_keyboard",L"skip_all_cutscenes"};
 
 /* Infinite health and ammunition: shown on the Inventario page, beside the
  * item menu, rather than with the game patches. */
@@ -1668,7 +1668,7 @@ void section(Graphics& gr, const std::wstring& t, float x, float y, float w, con
 
 
 /* Release shown under the sidebar, beside the credit. Bump it per release. */
-const wchar_t* const k_launcher_version = L"v2.5.0";
+const wchar_t* const k_launcher_version = L"v2.6.0";
 extern "C" const wchar_t* cv_launcher_version(void) { return k_launcher_version; }   /* cv_discord.cpp */
 
 /* ---------------------------------------------------------------- updates
@@ -2721,7 +2721,7 @@ void scan_patch_dir()
 }
 
 bool enhancement_is_live(int opt) {
-    return opt == E_HIDE || opt == E_SKIP_TRANSITIONS || opt == E_FAST_INVENTORY
+    return opt == E_HIDE || opt == E_SKIP_TRANSITIONS || opt == E_SKIP_CUTSCENES || opt == E_FAST_INVENTORY
         || opt == E_HOLD_DOOR || opt == E_INVENTORY_EDGES || opt == E_TERMINAL_KEYBOARD;
 }
 void draw_enhancement(Graphics& gr,float x,float& y,float w,int option,const Font& body,const Font& fsm) {
@@ -2736,15 +2736,17 @@ void draw_enhancement(Graphics& gr,float x,float& y,float w,int option,const Fon
  * toggles in the same Transitions & Doors card. */
 void door_skip_card(Graphics& gr, float x, float y, float w, const Font& body, const Font& fsm)
 {
-    const float h = 232.0f;
+    const float h = 300.0f;
     const int mode = std::clamp(g.s.door_skip_mode, 0, 3);
     const bool skip_on = g.s.enhancements[E_SKIP_TRANSITIONS] != 0;
+    const bool cutscenes_on = g.s.enhancements[E_SKIP_CUTSCENES] != 0;
     const bool hold_on = g.s.enhancements[E_HOLD_DOOR] != 0;
     const bool usable = !g.running || enhancement_is_live(E_SKIP_TRANSITIONS);
     const int skip_id = ID_ENHANCEMENT + E_SKIP_TRANSITIONS;
+    const int cutscenes_id = ID_ENHANCEMENT + E_SKIP_CUTSCENES;
     const int hold_id = ID_ENHANCEMENT + E_HOLD_DOOR;
     RectF card(x, y, w, h);
-    panel(gr, card, mode > 0 || skip_on || hold_on);
+    panel(gr, card, mode > 0 || skip_on || cutscenes_on || hold_on);
 
     const Color foot_c(255, 120, 110, 104);
     text(gr, T(S_PATCH_DOOR_T), x + 14, y + 6, body, C_TEXT, StringAlignmentNear, w - 260, 22);
@@ -2806,7 +2808,9 @@ void door_skip_card(Graphics& gr, float x, float y, float w, const Font& body, c
     gr.DrawLine(&sep, x + 14.0f, y + 94.0f, x + w - 14.0f, y + 94.0f);
     inner_toggle(y + 96.0f, skip_id, skip_on, E_SKIP_TRANSITIONS, false);
     gr.DrawLine(&sep, x + 14.0f, y + 162.0f, x + w - 14.0f, y + 162.0f);
-    inner_toggle(y + 164.0f, hold_id, hold_on, E_HOLD_DOOR, true);
+    inner_toggle(y + 164.0f, cutscenes_id, cutscenes_on, E_SKIP_CUTSCENES, true);
+    gr.DrawLine(&sep, x + 14.0f, y + 230.0f, x + w - 14.0f, y + 230.0f);
+    inner_toggle(y + 232.0f, hold_id, hold_on, E_HOLD_DOOR, true);
 }
 
 void draw_patches(Graphics& gr, const Font& head, const Font& body, const Font& fsm)
@@ -2834,7 +2838,7 @@ void draw_patches(Graphics& gr, const Font& head, const Font& body, const Font& 
     /* 1. Transitions & Doors */
     patch_cat(0);
     door_skip_card(gr, x, y, w, body, fsm);
-    y += 242;
+    y += 310;
 
     /* 2. Inventory */
     patch_cat(1);
@@ -4353,7 +4357,16 @@ void draw_desempenho(Graphics& gr, const Font& head, const Font& body, const Fon
     y += 66;
     text(gr,cv_shader_text::get(g_lang,cv_shader_text::Title),x,y,body,C_TEXT,StringAlignmentNear,260,30);
     dropdown(gr,RectF(x+270,y,w-270,30),cv_shader_text::get(g_lang,g.s.shader_compiler?cv_shader_text::FXC:cv_shader_text::DXC),ID_SHADER_COMPILER,body);
-    text(gr,cv_shader_text::get(g_lang,cv_shader_text::Help),x,y+36,fsm,C_DIM,StringAlignmentNear,w,34);y+=78;
+    {
+        const std::wstring h = cv_shader_text::get(g_lang, cv_shader_text::Help);
+        const std::wstring ht = g_lang == LANG_AR ? L"\u202B" + h + L"\u202C" : h;
+        StringFormat sf; sf.SetAlignment(StringAlignmentNear); sf.SetLineAlignment(StringAlignmentNear);
+        sf.SetTrimming(StringTrimmingEllipsisWord);
+        if (g_lang == LANG_AR) sf.SetFormatFlags(StringFormatFlagsDirectionRightToLeft);
+        SolidBrush db(C_DIM);
+        gr.DrawString(ht.c_str(), -1, &fsm, RectF(x, y + 36, w, 38), &sf, &db);
+    }
+    y += 80;
     for (int i = 0; i < NSHADER_OPTS; i++) {
         option_card(gr, x, y, w, 66, g.s.shader_opt[i], ID_SHADER_OPT + i,
                     T(k_shader_opts[i].title), T(k_shader_opts[i].desc), body, fsm);
@@ -4495,7 +4508,7 @@ void draw_atalhos(Graphics& gr, const Font& head, const Font& body, const Font& 
     struct Row { int hotkey; const wchar_t* ps; const wchar_t* xb; const wchar_t* sw; const wchar_t* what; };   /* hotkey -1: Insert / F5, fixed */
     const Row rows[] = {
         { hk::TITLE, L"\nSelect+Start", L"\nBack+Start", L"\nMinus+Plus", T(S_SC_TITLE_RET) },
-        { -1, L"L3", L"LS", L"LS", T(S_SC_MENU) },
+        { hk::MENU, L"L3", L"LS", L"LS", T(S_SC_MENU) },
         { hk::ITEMS, L"△", L"Y", L"X", items },
         { hk::MAPS, L"○", L"B", L"A", maps },
         { hk::SRT, L"✕", L"A", L"B", T(S_SC_SRT) },
@@ -5297,7 +5310,7 @@ void key_hook(unsigned vk) {   /* game window thread; the keys are the player's 
     const int pk = g_pause_key_live.load(std::memory_order_relaxed);
     if (pk > 0 && int(vk) == pk) { cv_focus_pause_toggle(); return; }
     if (hk::is(hk::TEXTURES, vk)) PostMessageW(g.hwnd, WM_TOGGLE_TEXTURES, 0, 0);
-    else if(vk==VK_F5)menu_hook();
+    else if(hk::is(hk::MENU,vk))menu_hook();
     else if(hk::is(hk::ITEMS,vk))PostMessageW(g.hwnd,WM_ITEM_MENU,0,0);
     else if(hk::is(hk::TITLE,vk))PostMessageW(g.hwnd,WM_TITLE_RETURN,PAD_INPUT_KEYBOARD,0);
     else if(hk::is(hk::SRT,vk))PostMessageW(g.hwnd,WM_TOGGLE_SRT,0,0);
@@ -5770,7 +5783,7 @@ std::wstring hotkey_refusal(int vk, int slot)
     auto fmt = [&](int field, const std::wstring& extra = L"") {
         wchar_t b[400]; swprintf(b, 400, hotkey_text::get(g_lang, field), key_name(vk).c_str(), extra.c_str()); return std::wstring(b);
     };
-    static const int fixed[] = { VK_ESCAPE, VK_RETURN, VK_SPACE, VK_TAB, VK_BACK, VK_DELETE, VK_INSERT, VK_F5,
+    static const int fixed[] = { VK_ESCAPE, VK_RETURN, VK_SPACE, VK_TAB, VK_BACK, VK_DELETE,
         VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_PRIOR, VK_NEXT, VK_HOME, VK_END,
         VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_MENU, VK_LMENU, VK_RMENU,
         VK_LWIN, VK_RWIN, VK_APPS, VK_CAPITAL, VK_NUMLOCK, VK_SNAPSHOT,
@@ -5952,7 +5965,7 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         }
         if (g.cap == CAP_BTN && wp == VK_ESCAPE) { g.cap = CAP_NONE; InvalidateRect(h, NULL, FALSE); return 0; }
         if (wp == VK_ESCAPE && g.open_dd >= 0) { g.open_dd = -1; InvalidateRect(h, NULL, FALSE); return 0; }
-        if (g.running && (wp == VK_INSERT || wp == VK_F5 || wp == VK_ESCAPE)) { hide_menu(); return 0; }
+        if (g.running && (cv_port_hotkeys::is(cv_port_hotkeys::MENU, (unsigned)wp) || wp == VK_ESCAPE)) { hide_menu(); return 0; }
         if(!g.running&&wp==VK_RETURN&&g.open_dd<0&&(g.page==P_JOGO||g.page==P_INICIO)){click(ID_PLAY);return 0;}
         if (m == WM_SYSKEYDOWN) break;
         return 0;

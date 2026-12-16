@@ -800,6 +800,14 @@ static void meter_guest(const CellPadData* d)
 }
 #endif
 
+static unsigned (*s_cutscene_skip_report)(unsigned, int) = NULL;
+static int (*s_cutscene_skip_active)(void) = NULL;
+void cell_pad_set_cutscene_skip_hooks(unsigned (*report_fn)(unsigned, int), int (*is_skipping_fn)(void))
+{
+    s_cutscene_skip_report = report_fn;
+    s_cutscene_skip_active = is_skipping_fn;
+}
+
 s32 cellPadGetData(u32 port_no, CellPadData* data_guest)
 {
     { static int _once = 0;
@@ -1134,6 +1142,18 @@ emit:
 #endif
     {
         unsigned int ea = (unsigned int)(uintptr_t)data_guest;
+        if (port_no == 0 && s_cutscene_skip_report) {
+            data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] =
+                (u16)s_cutscene_skip_report(data->button[CELL_PAD_BTN_OFFSET_DIGITAL1], data->len > 0);
+            if (s_cutscene_skip_active && s_cutscene_skip_active()) {
+                data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] = 0;
+                data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] = 0;
+                data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_X] = 0x80;
+                data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_Y] = 0x80;
+                data->button[CELL_PAD_BTN_OFFSET_ANALOG_LEFT_X] = 0x80;
+                data->button[CELL_PAD_BTN_OFFSET_ANALOG_LEFT_Y] = 0x80;
+            }
+        }
         vm_write32((unsigned long long)ea + 0, (unsigned int)data->len);   /* len (s32) */
         for (int _i = 0; _i < CELL_PAD_MAX_CODES; _i++)                    /* button[] u16 */
             vm_write16((unsigned long long)ea + 4 + (unsigned int)_i * 2, data->button[_i]);
