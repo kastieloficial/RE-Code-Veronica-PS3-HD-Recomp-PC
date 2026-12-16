@@ -1252,6 +1252,9 @@ struct UI {
     int tex_rep = -1, tex_dumped = 0;   /* PNGs in the texture folder (-1: not counted yet) */
     std::wstring tex_root_name;    /* the folder replacements are read from */
     int dd_scroll = 0;             /* first visible row of the open dropdown list */
+    int dd_scroll_max = 0;         /* max first visible row of the open dropdown list */
+    bool dd_drag = false; float dd_grab = 0;   /* dragging the open dropdown's scroll bar */
+    RectF dd_track, dd_thumb;                  /* where the dropdown's scroll bar was drawn */
 };
 UI g;
 /* A port shortcut's key in a hint line (shortcut_block, combo_line): drawn as its keycap, whatever the key. */
@@ -1262,7 +1265,7 @@ std::wstring hk_key(int id) { return std::wstring{ HK_MARK, wchar_t(0xE100 + g.s
 enum {
     ID_NAV = 100,               /* + page */
     ID_DD_MODE = 200, ID_DD_RES = 201, ID_DD_AA = 202, ID_DD_LANG = 203, ID_DD_FPS = 204, ID_DD_MONITOR = 205, ID_DD_SHARP = 206, ID_DD_POSE_DEVICE = 207, ID_GRAPHICS_FRAME_GEN = 208, ID_GRAPHICS_VSYNC = 209, ID_GRAPHICS_FILM = 210, ID_DD_GAME_TEXT = 211, ID_GRAPHICS_SHADOWS=212, ID_DD_COMBAT_HUD=213, ID_DD_MANUAL_RELOAD=214, ID_DD_ORIGINAL_LANGUAGE=215, ID_GRAPHICS_SMOOTH=216, ID_GRAPHICS_DOF=217, ID_GRAPHICS_LETTERBOX=218, ID_GRAPHICS_FRAME_PACE=219, ID_DD_ITEM = 300,  /* + item index */
-    ID_DD_UP = 390, ID_DD_DOWN = 391,
+    ID_DD_UP = 390, ID_DD_DOWN = 391, ID_DD_THUMB = 392, ID_DD_TRACK = 393,
     ID_PLAY = 400, ID_RESUME, ID_QUIT,
     ID_GAME_BROWSE = 500, ID_GAME_OPEN, ID_RAP_BROWSE, ID_RAP_OPEN, ID_SAVE_BROWSE, ID_SAVE_OPEN, ID_SAVE_DEFAULT,
     ID_LAYOUT_PS = 600, ID_LAYOUT_XB, ID_LAYOUT_AUTO, ID_LAYOUT_KB, ID_LAYOUT_SW, ID_RUMBLE,
@@ -2806,7 +2809,7 @@ void door_skip_card(Graphics& gr, float x, float y, float w, const Font& body, c
 
     Pen sep(Color(255, 56, 46, 38), 1);
     gr.DrawLine(&sep, x + 14.0f, y + 94.0f, x + w - 14.0f, y + 94.0f);
-    inner_toggle(y + 96.0f, skip_id, skip_on, E_SKIP_TRANSITIONS, false);
+    inner_toggle(y + 96.0f, skip_id, skip_on, E_SKIP_TRANSITIONS, true);
     gr.DrawLine(&sep, x + 14.0f, y + 162.0f, x + w - 14.0f, y + 162.0f);
     inner_toggle(y + 164.0f, cutscenes_id, cutscenes_on, E_SKIP_CUTSCENES, true);
     gr.DrawLine(&sep, x + 14.0f, y + 230.0f, x + w - 14.0f, y + 230.0f);
@@ -5090,7 +5093,17 @@ void paint(HDC hdc)
             hit(sx, bot - 16, 16, 16, ID_DD_DOWN);
             const float track = (bot - top) - 32, th = std::max(20.0f, track * vis / n);
             const float ty = top + 16 + (track - th) * g.dd_scroll / (float)(n - vis);
-            SolidBrush thumb(Color(255, 90, 80, 78)); gr.FillRectangle(&thumb, sx + 4, ty, 8.0f, th);
+            g.dd_track = RectF(sx, top + 16, 16.0f, track);
+            g.dd_thumb = RectF(sx, ty, 16.0f, th);
+            g.dd_scroll_max = n - vis;
+            const bool dd_hot = g.dd_drag || g.hover == ID_DD_THUMB;
+            SolidBrush thumb(dd_hot ? Color(255, 138, 124, 120) : Color(255, 90, 80, 78));
+            gr.FillRectangle(&thumb, sx + 4, ty, 8.0f, th);
+            hit(sx, top + 16, 16, track, ID_DD_TRACK);
+            hit(sx, ty, 16, th, ID_DD_THUMB);
+        } else {
+            g.dd_scroll_max = 0;
+            g.dd_drag = false;
         }
         Pen lp(Color(110, 225, 214, 200), 1); gr.DrawRectangle(&lp, box.X, box.Y, box.Width - 1, box.Height - 1);
     }
@@ -5839,6 +5852,15 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         if(g_upd.notes_drag){upd_notes_drag_to(float(logical_y(GET_Y_LPARAM(lp))));return 0;}
         if(g.srt_layout_drag>=0){move_srt_preview(logical_x(GET_X_LPARAM(lp)),logical_y(GET_Y_LPARAM(lp)));return 0;}
         if(g.srt_drag>=0) {update_srt_slider(g.srt_drag,logical_x(GET_X_LPARAM(lp)),logical_y(GET_Y_LPARAM(lp)));HCURSOR hc=cv_custom_cursor::get(g.s.custom_cursor,true);SetCursor(hc?hc:LoadCursor(NULL,IDC_HAND));return 0;}
+        if (g.dd_drag) {
+            const float room = g.dd_track.Height - g.dd_thumb.Height;
+            if (room > 0 && g.dd_scroll_max > 0) {
+                const float ratio = std::clamp((logical_y(GET_Y_LPARAM(lp)) - g.dd_grab - g.dd_track.Y) / room, 0.0f, 1.0f);
+                const int next = std::clamp((int)std::lround(ratio * g.dd_scroll_max), 0, g.dd_scroll_max);
+                if (next != g.dd_scroll) { g.dd_scroll = next; InvalidateRect(h, NULL, FALSE); }
+            }
+            return 0;
+        }
         if (g.page_drag) { page_drag_to(logical_y(GET_Y_LPARAM(lp))); return 0; }
         int id = hit_at(logical_x(GET_X_LPARAM(lp)), logical_y(GET_Y_LPARAM(lp)));
         if (id != g.hover) { g.hover = id; InvalidateRect(h, NULL, FALSE); }
@@ -5906,6 +5928,21 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
             g.srt_drag=id;g.srt_drag_dirty=false;SetCapture(h);
             update_srt_slider(id,logical_x(GET_X_LPARAM(lp)),logical_y(GET_Y_LPARAM(lp)));InvalidateRect(h,NULL,FALSE);return 0;
         }
+        if (id == ID_DD_THUMB && g.open_dd >= 0 && g.dd_scroll_max > 0) {
+            g.dd_drag = true; g.dd_grab = logical_y(GET_Y_LPARAM(lp)) - g.dd_thumb.Y; SetCapture(h);
+            InvalidateRect(h, NULL, FALSE); return 0;
+        }
+        if (id == ID_DD_TRACK && g.open_dd >= 0 && g.dd_scroll_max > 0) {
+            const float my = (float)logical_y(GET_Y_LPARAM(lp));
+            const float room = g.dd_track.Height - g.dd_thumb.Height;
+            if (room > 0) {
+                const float ratio = std::clamp((my - g.dd_thumb.Height * 0.5f - g.dd_track.Y) / room, 0.0f, 1.0f);
+                g.dd_scroll = std::clamp((int)std::lround(ratio * g.dd_scroll_max), 0, g.dd_scroll_max);
+                g.dd_drag = true; g.dd_grab = g.dd_thumb.Height * 0.5f; SetCapture(h);
+                InvalidateRect(h, NULL, FALSE);
+            }
+            return 0;
+        }
         if (id == ID_PAGE_THUMB) {
             g.page_drag = true; g.page_grab = logical_y(GET_Y_LPARAM(lp)) - g.page_thumb.Y; SetCapture(h);
             InvalidateRect(h, NULL, FALSE); return 0;
@@ -5921,9 +5958,10 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         if(g_logv.dragging){g_logv.dragging=false;ReleaseCapture();InvalidateRect(h,NULL,FALSE);return 0;}
         if(g_upd.notes_drag){g_upd.notes_drag=false;ReleaseCapture();InvalidateRect(h,nullptr,FALSE);return 0;}
         if(g.srt_layout_drag>=0){finish_srt_drag();return 0;}
+        if (g.dd_drag) { g.dd_drag = false; ReleaseCapture(); InvalidateRect(h, NULL, FALSE); return 0; }
         if (g.page_drag) { g.page_drag = false; ReleaseCapture(); InvalidateRect(h, NULL, FALSE); return 0; }
         if(g.srt_drag>=0) {update_srt_slider(g.srt_drag,logical_x(GET_X_LPARAM(lp)),logical_y(GET_Y_LPARAM(lp)));finish_srt_drag();return 0;}break;
-    case WM_CAPTURECHANGED: case WM_CANCELMODE: g_upd.notes_drag=false;g.page_drag = false; finish_srt_drag();return 0;
+    case WM_CAPTURECHANGED: case WM_CANCELMODE: g_upd.notes_drag=false;g.dd_drag=false;g.page_drag = false; finish_srt_drag();return 0;
     case WM_KEYDOWN: case WM_SYSKEYDOWN:
         if (upd_modal() && m == WM_KEYDOWN) {   /* Esc: Agora nao / Fechar; Enter: Instalar */
             if(g_upd.step==UPD_OFFER){
