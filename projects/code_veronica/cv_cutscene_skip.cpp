@@ -1244,15 +1244,21 @@ static bool labSkip204Or205(){
         0x69,0x29,1,0,0x31,0x4E,0x2A,1,0,0,0xF8,0xF9,0,1,0x12,1,
         0x24,0,0,1,0x64,0x80,0xFF,0,0,0
     };
+    static const unsigned char ending204Obj[]={
+        0x2A,1,0,0,0xF8,0xF9,0,1,0x24,0,0,1,5,5,0x1C,0,0,0,
+        0xF8,0xF9,0,2,5,5,0x1C,0,0,1,5,1,0,0xB3,0,0,0x12,1,0xFF
+    };
     bool matched=false;uint32_t pc=0;
     for(unsigned task=room204?1u:0u;task<=1&&!matched;++task){
         const uint32_t thread=CV_SKIP_VM_TASKS+task*0x134;
-        if(!(labWord(thread+4)&0x01000000u)||labWord(thread+8)!=labWord(CV_SCENE_ACTOR))continue;
+        if(!(labWord(thread+4)&0x01000000u))continue;
+        const bool isPlayer=labWord(thread+8)==labWord(CV_SCENE_ACTOR);
+        if(!isPlayer&&!room204)continue;
         pc=labWord(thread+12);
-        const auto* signature=room204?ending204:(task==0?other205:ending);
-        const unsigned length=room204?sizeof ending204:(task==0?sizeof other205:sizeof ending);
-        if(!labReadable(pc,96+length))continue;
-        for(unsigned i=0;i<96;++i){
+        const auto* signature=room204?(isPlayer?ending204:ending204Obj):(task==0?other205:ending);
+        const unsigned length=room204?(isPlayer?sizeof ending204:sizeof ending204Obj):(task==0?sizeof other205:sizeof ending);
+        if(!labReadable(pc,256+length))continue;
+        for(unsigned i=0;i<256;++i){
             if(!memcmp(vm_base+pc+i,signature,length)){matched=true;break;}
         }
     }
