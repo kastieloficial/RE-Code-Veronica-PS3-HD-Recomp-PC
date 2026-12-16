@@ -2273,7 +2273,9 @@ void rsx_d3d12_set_fps_cap(int hz) { InterlockedExchange(&s_rtss_cap_hz, hz); }
  * FPS and frametime graph stay flat. */
 static void rtss_present_limit_wait(void)
 {
-    if (s_fg_chain) return; /* FSR 3.1 swapchain paces itself */
+    /* Respect explicit base-FPS caps (60/90/120/...) even with FSR 3.1 Frame
+     * Generation active so base FPS stays flat (e.g. 60 -> 60/120, 90 -> 90/180);
+     * Unlimited (hz >= 999) still returns immediately below. */
     LONG hz = s_rtss_cap_hz;
     if (hz < 0) {
         const char* c = getenv("CV_FPS_CAP");
@@ -2331,7 +2333,7 @@ int rsx_d3d12_vblank_lock(unsigned* count)
         thz = (ve && atoi(ve) > 0) ? atoi(ve) : 60;
         InterlockedExchange(&s_vbl_target_hz, thz);
     }
-    if (thz > 65) return 0; /* 90..240 / Unlimited uses the high-res timer, not 60 Hz lock */
+    if (thz != 60) return 0; /* non-60 caps (40/50/70..240/Unlimited) use the exact Present() limiter */
     const int want = present_interval() ? 1 : 0;   /* VSync on, no frame generation */
     if (want && !started) {
         started = 1;

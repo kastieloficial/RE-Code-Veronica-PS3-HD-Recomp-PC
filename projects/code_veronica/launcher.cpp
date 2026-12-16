@@ -375,7 +375,7 @@ struct Settings {
     int vsync = 1;         /* on by default in all FPS modes, never with frame generation; switches live */
     int frame_pace = 0;    /* precise frame pacing (even present slots), off with frame generation; switches live */
     int pose_device = 0; /* CPU default; GPU compute requires restart, 60 FPS only */
-    int fps = 9;           /* index into k_fps_caps: 0=30, 1=60, ..., 9=unlimited (default) */
+    int fps = 11;          /* index into k_fps_caps: 0=30, 1=60, ..., 11=unlimited (default) */
     int brightness = 0;   /* -80..80, zero leaves the image unchanged */
     int contrast = 100;   /* 50..180 percent */
     int saturation = 100; /* 0..200 percent */
@@ -459,7 +459,7 @@ bool frame_generation_allowed(){const char* d=getenv("CV_FPS_DIAGNOSTIC"),*p=get
 /* Present-slot rate for the precise frame pacing option: 0 = off (option off, FPS comparison, or frame generation running). */
 static int frame_pace_target(const Settings&){return 0;}   /* precise frame pacing removed: VSync alone paces the presents */
 int pose_device_override(){const char* d=std::getenv("CV_FPS_DIAGNOSTIC"),*p=std::getenv("CV_POSE_COMPUTE");return d&&std::strcmp(d,"1")==0&&p?(std::strcmp(p,"1")==0?1:0):-1;}
-static constexpr int k_fps_caps[] = { 30, 60, 90, 100, 120, 144, 165, 180, 240, 1000 };
+static constexpr int k_fps_caps[] = { 30, 60, 70, 80, 90, 100, 120, 144, 165, 180, 240, 1000 };
 static constexpr int FPS_COUNT = int(sizeof(k_fps_caps) / sizeof(k_fps_caps[0]));
 static constexpr int FPS_UNLIMITED_IDX = FPS_COUNT - 1;
 static int fps_index_from_hz(int hz) {
@@ -829,7 +829,7 @@ Settings load_settings()
             s.fps = fps_index_from_hz(_wtoi(hz_str.c_str()));
         } else {
             int legacy = std::clamp(_wtoi(ini_get(L"tela", L"fps", L"2").c_str()), 0, 2);
-            s.fps = (legacy == 2) ? FPS_UNLIMITED_IDX : legacy;
+            s.fps = (legacy == 2) ? FPS_UNLIMITED_IDX : (legacy == 1 ? fps_index_from_hz(60) : 0);
         }
     }
     s.quick.on=_wtoi(ini_get(L"jogo",L"atalhos_equipamento",L"0").c_str())!=0;
@@ -5247,7 +5247,7 @@ void apply_live(bool restore_menu = true)
         cv_set_fps_cap(float(cap_hz));
         /* Keep VBLANK_HZ at 1000 for >60 FPS so main.cpp's 1ms timer never
          * under-clocks the exact RTSS-style Present() limiter (e.g. 116 vs 120). */
-        cv_set_vblank_hz(cap_hz <= 60 ? 60.0 : 1000.0);
+        cv_set_vblank_hz(cap_hz == 60 ? 60.0 : 1000.0);
         rsx_d3d12_set_vblank_target(cap_hz);
         rsx_d3d12_set_fps_cap(cap_hz);
     }
@@ -6431,7 +6431,7 @@ void start_game()
         set_env("CV_FPS_CAP", std::to_string(target_hz));
         if(!fps_diagnostic)set_env("CV_FPS_BENCHMARK_RAW", "");
         if(!fps_diagnostic)set_env("CV_RENDER_INTERPOLATION", native_camera?"0":"1");
-        set_env("VBLANK_HZ", target_hz <= 60 ? "60" : "1000");
+        set_env("VBLANK_HZ", target_hz == 60 ? "60" : "1000");
         if(!fps_diagnostic){set_env("CV_POSE_CPU_BLEND","1");set_env("CV_POSE_CPU","");set_env("CV_POSE_COMPUTE",s.pose_device?"1":"");}
     }
     if(!opt30_comparison()&&(fps_idx>=1||fps_diagnostic)){
