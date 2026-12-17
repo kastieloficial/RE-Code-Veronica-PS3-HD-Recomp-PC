@@ -10,13 +10,18 @@
 void cv_play_time_update(ppu_context*);
 static uint32_t stateAddress=0x10000,ticks=0,task=0x80,flags=0x80000000;
 static float elapsed=0.5f;
-static bool have_timing=true;
-static unsigned calls=0;
+static bool have_timing=true,smooth=true;
+static unsigned calls=0,writes=0;
 uint32_t vm_read32(uint64_t address) {
     if(address==CV_SCENE_SYSTEM)return stateAddress;
+    if(address==stateAddress+0x64)return task;
+    if(address==stateAddress+0x6C)return flags;
     assert(address==stateAddress+0x8B0);return ticks;
 }
-void vm_write32(uint64_t address,uint32_t value) {assert(address==stateAddress+0x8B0);ticks=value;}
+// The counter is read by LiveSplit while the game runs: it may never be
+// written below the value it holds (a one-tick step back made the in-game
+// time load remover throw away the door time it had removed).
+void vm_write32(uint64_t address,uint32_t value) {assert(address==stateAddress+0x8B0);assert(value>=ticks);++writes;ticks=value;}
 extern "C" bool cv_fps_elapsed_ticks(float* out) {*out=elapsed;return have_timing;}
 void CV_SCENE_FN_TIMER(ppu_context* ctx) {
     // Original EU guard and limit; two calls still provide original clobbers.
@@ -30,12 +35,15 @@ static void option(bool on) {
 #else
     setenv("CV_SMOOTH_ANIMATION",on?"1":"0",1);
 #endif
+    smooth=on;
 }
 static void reset(uint32_t value=0) {stateAddress+=0x1000;ticks=value;task=0x80;flags=0x80000000;have_timing=true;}
 static void frame(double seconds) {
     elapsed=static_cast<float>(seconds*30);ppu_context ctx{};ctx.gpr[20]=42;
-    const auto before=calls;cv_play_time_update(&ctx);
-    assert(calls==before+2&&ctx.gpr[20]==42&&ctx.cr==123&&ctx.lr==0x00028A8C);
+    const auto before=calls,written=writes;cv_play_time_update(&ctx);
+    assert(ctx.gpr[20]==42&&ctx.lr==0x00028A8C);
+    if(!smooth||!have_timing)assert(calls==before+2&&ctx.cr==123);   // original pair
+    else assert(calls==before&&writes<=written+1&&ctx.gpr[4]==stateAddress);   // one final write
 }
 int main() {
     option(true);
@@ -63,5 +71,12 @@ int main() {
     frame(std::numeric_limits<double>::quiet_NaN());assert(ticks==4);
     frame(-1);assert(ticks==6);
     option(false);reset();for(int i=0;i<60;i++)frame(1.0/60);assert(ticks==120);
-    std::puts("PASS: elapsed time at 15-240 FPS, uneven frames, pause, load, limit, fallback and opt-out");
+    // Above 30 FPS the counter only ever moves forward, one write a frame.
+    option(true);
+    for(int fps: {60,120,144}) {
+        reset();uint32_t last=0;
+        for(int i=0;i<fps*5;i++) {frame(1.0/fps);assert(ticks>=last&&ticks-last<=1);last=ticks;}
+        assert(ticks>=299&&ticks<=301);
+    }
+    std::puts("PASS: elapsed time at 15-240 FPS, uneven frames, pause, load, limit, fallback, opt-out, never steps back");
 }

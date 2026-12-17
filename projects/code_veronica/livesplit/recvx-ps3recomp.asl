@@ -371,6 +371,8 @@ init
     dynamic last = new ExpandoObject(); // Last computed time and delta
     last.delta = 0;
     last.time = -1;
+    last.igt = -1; // Last in game timer used
+    last.readStamp = 0L; // When that timer was read
     last.real = 0;
     last.stamp = System.Diagnostics.Stopwatch.GetTimestamp();
 
@@ -1315,6 +1317,7 @@ init
         byte[] inventory = null; // Character inventory table, 12 entries x 4 bytes
         byte[] killed = null; // Killed enemy flags, 512 bits
         byte[] events = null; // Events flags, 512 bits
+        long readStamp = 0; // When the timer was read
 
         if (timePtr == IntPtr.Zero)
             return vars.DefaultState();
@@ -1322,6 +1325,7 @@ init
         try
         {
             memory.ReadValue<uint>(timePtr, out time);
+            readStamp = System.Diagnostics.Stopwatch.GetTimestamp();
             memory.ReadValue<ushort>(roomPtr, out room);
             memory.ReadValue<byte>(screenPtr, out screen);
             memory.ReadValue<uint>(healthPtr, out health);
@@ -1360,22 +1364,53 @@ init
 
         lock (sync)
         {
-            if (state.igt == 0)
-                last.delta = 0;
-
-            if (last.time >= 0 && state.loading)
+            // The state is read from two threads (the poller and LiveSplit's update).
+            // A read taken before the last one used, but processed after it, looked
+            // like the timer going back and threw the removed load time away. Such a
+            // read keeps the newer time instead.
+            if (last.readStamp != 0L && readStamp < last.readStamp)
             {
-                int add = state.igt - last.time - last.delta;
-                if (add > 0)
-                    last.delta += add;
+                state.delta = last.delta;
+                state.time = last.time;
             }
+            else
+            {
+                if (state.igt == 0)
+                    last.delta = 0;
 
-            if (state.igt - last.delta < last.time)
-                last.delta = 0;
+                if (last.time >= 0 && state.loading)
+                {
+                    int add = state.igt - last.time - last.delta;
+                    if (add > 0)
+                        last.delta += add;
+                }
 
-            state.delta = last.delta;
-            state.time = state.igt - state.delta;
-            last.time = state.time;
+                int newTime = state.igt - last.delta;
+                bool held = false;
+                if (newTime < last.time)
+                {
+                    // A step back of one or two ticks is held; a new game or a
+                    // loaded save still resets the removed load time.
+                    if (last.igt >= 0 && state.igt <= last.igt && last.igt - state.igt <= 2)
+                    {
+                        newTime = last.time;
+                        held = true;
+                    }
+                    else
+                    {
+                        last.delta = 0;
+                        newTime = state.igt;
+                    }
+                }
+
+                state.delta = last.delta;
+                state.time = newTime;
+                last.time = state.time;
+                // A held step keeps the newer timer as the reference.
+                if (!held)
+                    last.igt = state.igt;
+                last.readStamp = readStamp;
+            }
         }
 
         lock (sync)
