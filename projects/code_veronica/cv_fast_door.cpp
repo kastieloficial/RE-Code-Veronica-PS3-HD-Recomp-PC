@@ -26,6 +26,10 @@
 #include "ppu_recomp.h"
 #include "cv_version.h"
 #include "zlib.h"
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>   /* GetTickCount64: door log lines line up with [RENDER-HITCH] */
 
 #include <atomic>
 #include <chrono>
@@ -1006,8 +1010,8 @@ struct DoorProfiler {
         const long long ims = g_door_inflate_us.load(std::memory_order_relaxed) / 1000;
         char buf[1024];
         int n = std::snprintf(buf, sizeof(buf),
-            "[cv_fast_door] room=0x%04X total=%lldms door_f=%d mon_f=%d (file=%df snd=%df reads=%d/%lldms inf=%d/%lldms) fast_fade=%d | steps:",
-            (unsigned)room, (long long)total_ms, door_frames, monitor_frames,
+            "[cv_fast_door] tick=%llu room=0x%04X total=%lldms door_f=%d mon_f=%d (file=%df snd=%df reads=%d/%lldms inf=%d/%lldms) fast_fade=%d | steps:",
+            (unsigned long long)GetTickCount64(), (unsigned)room, (long long)total_ms, door_frames, monitor_frames,
             wait_file_frames, wait_snd_frames, rcalls, rms, icalls, ims,
             fast_fade_enabled() ? 1 : 0);
         for (int i = 0; i < 24 && n < (int)sizeof(buf) - 32; ++i) {

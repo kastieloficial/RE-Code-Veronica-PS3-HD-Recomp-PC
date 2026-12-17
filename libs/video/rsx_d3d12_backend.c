@@ -245,6 +245,7 @@ typedef struct {
     u32                   gpitch;      /* guest surface pitch (for write-back) */
     ID3D12Resource*       wb;          /* readback buffer for write-back */
     int                   wb_pending;  /* wb holds this frame's copy */
+    u64                   wb_seq;      /* s_wbf value signalled after that copy (0 = not submitted) */
 } OffRT;
 #define MAX_OFF_RTS  31  /* demosaic double-buffers its 6-surface pass chain; Code Veronica
                           * uses 17 per gameplay frame. RT SRVs must end below DRAW_SRV_BASE. */
@@ -292,6 +293,9 @@ typedef struct {
     u64 ui_id;
     float ui_scale;
     int nlev;           /* mip levels in the resource (1 unless RSX_TEX_MIPS) */
+    DXGI_FORMAT dxfmt;  /* res's format: the texture pool's match key */
+    u64 up_bytes;       /* size of the staging buffer up */
+    int res_ready;      /* res holds an upload and sits in PIXEL_SHADER_RESOURCE */
 } VPTexSlot;
 static u64 s_tex_frame = 1;   /* render frames, for VPTexSlot.stamp */
 /* Distinct textures uploadable per frame. Four was enough for a UI/atlas-style
@@ -1715,6 +1719,17 @@ static double s_perf_gpu = 0.0, s_perf_pre = 0.0, s_perf_srv = 0.0, s_perf_pso =
 static double s_perf_wait = 0.0, s_perf_rec = 0.0;   /* s_perf_gpu split: waiting for the GPU / recording the draws */
 static unsigned long long s_pt[8];   /* PERF: time inside the record loop by step (TSC ticks) */
 #define PT_MARK(i) do{ if(_pt_on){ unsigned long long _n=__rdtsc(); s_pt[i]+=_n-_pt_last; _pt_last=_n; } }while(0)
+static double s_perf_fpwait = 0.0;   /* PERF: record loop waiting on background pipeline builds */
+static double perf_now(void);
+/* PERF: TSC ticks to ms, the rate measured against the performance counter. */
+static double pt_ms(unsigned long long ticks)
+{
+    static unsigned long long c0 = 0; static double w0 = 0.0, hz = 0.0;
+    const unsigned long long c = __rdtsc(); const double w = perf_now();
+    if (!c0) { c0 = c; w0 = w; return 0.0; }
+    if (w - w0 > 0.5) hz = (double)(c - c0) / (w - w0);
+    return hz > 0.0 ? (double)ticks * 1000.0 / hz : 0.0;
+}
 #define PT_PCT(i) (100.0 * s_perf_rec / fr * (double)s_pt[i] / (double)(s_pt[0]+s_pt[1]+s_pt[2]+s_pt[3]+s_pt[4]+s_pt[5]+s_pt[6]+s_pt[7]+1ull))
 /* vp_record_cb: vertex-constant banks written vs reused, and the recording
  * batch they belong to (bumped when render_frame hands a batch over). */
@@ -3299,6 +3314,484 @@ static void release_deferred(u32 fi)
     s_defer_n[fi] = 0;
 }
 
+/* Texture pool (CV_TEX_POOL, on by default; CV_TEX_POOL=0 turns it off).
+ * Code Veronica loads every room's textures into the same VRAM, so entering a
+ * room found its texture slots holding other sizes and created 15-35 new
+ * D3D12 textures (a default-heap image + an upload buffer each, ~0.8 ms the
+ * pair) in the first frames: a 10-30 ms hitch at every door, revisits too.
+ * A slot's dropped pair now waits out the same frame fence defer_release
+ * uses -- so the GPU has finished every draw that read it -- and is then kept
+ * to be handed to the next texture of exactly the same size, format, mip
+ * count and cube-ness. Only the empty containers are reused: the caller
+ * uploads the new image over all of it before any draw samples it. */
+typedef struct {
+    ID3D12Resource* res; ID3D12Resource* up; u64 up_bytes;
+    u32 w, h; DXGI_FORMAT fmt; int nlev, cube;
+} TexPoolEnt;
+#define TEX_POOL_MAX 512
+/* Kept containers are capped by memory too (staging + image, counted as
+ * twice the staging size): 192 MB, so large 1280x720 targets cannot pile up. */
+#define TEX_POOL_BYTES (192ull << 20)
+static TexPoolEnt  s_tpool[TEX_POOL_MAX];
+static u32         s_tpool_n = 0;
+static u64         s_tpool_bytes = 0;
+static int         s_up_pool_n = 0;   /* PERF: textures served from the pool */
+static TexPoolEnt* s_tpool_pend[FRAME_COUNT];
+static u32         s_tpool_pend_n[FRAME_COUNT], s_tpool_pend_cap[FRAME_COUNT];
+static int tex_pool_on(void)
+{
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("CV_TEX_POOL"); v = (e && *e == '0') ? 0 : 1; }
+    return v;
+}
+/* Drop a slot's pair: into the pool once the GPU is done with it, or
+ * released the usual way. res must be in PIXEL_SHADER_RESOURCE. */
+static void tex_pool_put(ID3D12Resource* res, ID3D12Resource* up, u64 up_bytes,
+                         u32 w, u32 h, DXGI_FORMAT fmt, int nlev, int cube)
+{
+    const u32 fi = s_d3d.frame_index;
+    if (res && up && tex_pool_on()) {
+        if (s_tpool_pend_n[fi] == s_tpool_pend_cap[fi]) {
+            u32 cap = s_tpool_pend_cap[fi] ? s_tpool_pend_cap[fi] * 2 : 64;
+            TexPoolEnt* p = (TexPoolEnt*)realloc(s_tpool_pend[fi], cap * sizeof(*p));
+            if (p) { s_tpool_pend[fi] = p; s_tpool_pend_cap[fi] = cap; }
+        }
+        if (s_tpool_pend_n[fi] < s_tpool_pend_cap[fi]) {
+            TexPoolEnt* e = &s_tpool_pend[fi][s_tpool_pend_n[fi]++];
+            e->res = res; e->up = up; e->up_bytes = up_bytes;
+            e->w = w; e->h = h; e->fmt = fmt; e->nlev = nlev; e->cube = cube;
+            return;
+        }
+    }
+    defer_release(res);
+    defer_release(up);
+}
+/* Frame slot fi's fence has passed: what it dropped is idle on the GPU. */
+static void tex_pool_ripen(u32 fi)
+{
+    for (u32 i = 0; i < s_tpool_pend_n[fi]; i++) {
+        TexPoolEnt* e = &s_tpool_pend[fi][i];
+        const u64 eb = e->up_bytes * 2u;
+        if (eb > TEX_POOL_BYTES) {   /* too big to keep at all */
+            e->res->lpVtbl->Release(e->res); e->up->lpVtbl->Release(e->up);
+            s_srv_cache_stale = 1;
+            continue;
+        }
+        /* full (count or memory): let the oldest go. Idle on the GPU. */
+        while (s_tpool_n && (s_tpool_n == TEX_POOL_MAX || s_tpool_bytes + eb > TEX_POOL_BYTES)) {
+            s_tpool_bytes -= s_tpool[0].up_bytes * 2u;
+            s_tpool[0].res->lpVtbl->Release(s_tpool[0].res);
+            s_tpool[0].up->lpVtbl->Release(s_tpool[0].up);
+            s_srv_cache_stale = 1;
+            memmove(s_tpool, s_tpool + 1, (s_tpool_n - 1) * sizeof(*s_tpool));
+            s_tpool_n--;
+        }
+        s_tpool[s_tpool_n++] = *e;
+        s_tpool_bytes += eb;
+    }
+    s_tpool_pend_n[fi] = 0;
+}
+static int tex_pool_take(u32 w, u32 h, DXGI_FORMAT fmt, int nlev, int cube, u64 up_need,
+                         ID3D12Resource** res, ID3D12Resource** up, u64* up_bytes)
+{
+    if (!tex_pool_on()) return 0;
+    for (int i = (int)s_tpool_n - 1; i >= 0; i--) {   /* newest first */
+        TexPoolEnt* e = &s_tpool[i];
+        if (e->w == w && e->h == h && e->fmt == fmt && e->nlev == nlev &&
+            e->cube == cube && e->up_bytes >= up_need) {
+            *res = e->res; *up = e->up; *up_bytes = e->up_bytes;
+            s_tpool_bytes -= e->up_bytes * 2u;
+            memmove(s_tpool + i, s_tpool + i + 1, (s_tpool_n - (u32)i - 1) * sizeof(*s_tpool));
+            s_tpool_n--;
+            /* A view cached by resource pointer must not outlive the swap. */
+            s_srv_cache_stale = 1;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Texture size book (shader_cache/texture_sizes.txt). The pool above only
+ * helps a room seen before; a first visit still created 16-35 textures
+ * (~1 ms each) in its first frames. Every texture created because the pool had
+ * none of its shape is counted here, and the counts are kept on disk; the next
+ * run fills the pool with empty containers of the most needed shapes during
+ * its first frames (title screen), a few per frame, so a new room mostly finds
+ * them ready. Shapes repeat across the game, so any play teaches it. The pool's
+ * own caps still hold. CV_TEX_PREWARM=0 turns the prefill off. */
+/* Write-back fence (CV_WB_NOWAIT, see off_rt_writeback_flush). */
+static ID3D12Fence* s_wbf = NULL;
+static int s_wb_late = 0;   /* PERF: write-backs moved to a later frame */
+typedef struct { u32 w, h, fmt, nlev, cube, count; u64 up; } TsbEnt;
+#define TSB_MAX 512
+static TsbEnt s_tsb[TSB_MAX];
+static u32 s_tsb_n = 0;
+static int s_tsb_state = 0;          /* 0 not loaded, 1 loaded */
+static int s_tsb_dirty = 0;
+static double s_tsb_saved_at = 0.0;
+static TsbEnt s_tsb_plan[400];       /* containers still to create */
+static u32 s_tsb_plan_n = 0, s_tsb_plan_i = 0;
+static int s_tsb_made = 0;
+/* The size books live in the folder the shaders actually use (with its
+ * -vfetch suffix when that path is on): the base folder may not exist. */
+static const char* shader_cache_dir(void);
+static void book_path(char* p, size_t n, const char* name)
+{
+    const char* dir = shader_cache_dir();
+    if (!dir || !dir[0]) dir = "shader_cache";
+    /* create it (and its parent) if needed: a fresh install has neither yet */
+    char tmp[260]; snprintf(tmp, sizeof tmp, "%s", dir);
+    for (char* s = tmp; *s; s++) if (*s == '/' || *s == '\\') { char ch = *s; *s = 0; CreateDirectoryA(tmp, NULL); *s = ch; }
+    CreateDirectoryA(tmp, NULL);
+    snprintf(p, n, "%s/%s", dir, name);
+}
+static void tsb_path(char* p, size_t n) { book_path(p, n, "texture_sizes.txt"); }
+static int tsb_cmp(const void* a, const void* b)
+{
+    const TsbEnt* x = (const TsbEnt*)a; const TsbEnt* y = (const TsbEnt*)b;
+    return (y->count > x->count) - (y->count < x->count);
+}
+static void tsb_load(void)
+{
+    s_tsb_state = 1;
+    char path[300]; tsb_path(path, sizeof path);
+    FILE* f = fopen(path, "r");
+    if (!f) {
+        /* No list of the player's own yet (first start): the one that ships
+         * with the game, assets/shader-seed/texture_sizes.list beside bin/.
+         * Read once; what is learnt from here on goes to the player's file. */
+        char exe[MAX_PATH];
+        const DWORD n = GetModuleFileNameA(NULL, exe, MAX_PATH);
+        char* slash = (n && n < MAX_PATH) ? strrchr(exe, '\\') : NULL;
+        if (slash) {
+            *slash = 0;
+            char seed[MAX_PATH + 64];
+            snprintf(seed, sizeof seed, "%s/../assets/shader-seed/texture_sizes.list", exe);
+            f = fopen(seed, "r");
+            if (f) { s_tsb_dirty = 1; fprintf(stderr, "[TEX-PREWARM] first start: shipped size list%c", 10); }
+        }
+    }
+    if (f) {
+        TsbEnt e; unsigned long long up;
+        while (s_tsb_n < TSB_MAX &&
+               fscanf(f, "%u %u %u %u %u %llu %u", &e.w, &e.h, &e.fmt, &e.nlev, &e.cube, &up, &e.count) == 7) {
+            e.up = up;
+            if (e.w && e.h && e.w <= 4096 && e.h <= 4096 && e.nlev >= 1 && e.nlev <= 13 && up && up < (64ull << 20))
+                s_tsb[s_tsb_n++] = e;
+        }
+        fclose(f);
+    }
+    /* Prefill plan: the most needed shapes first, up to 96 each (one shape,
+     * 256x256 BC1, was created 400+ times in two short runs), within 400
+     * containers and 128 MB counted like the pool (2x staging). */
+    const char* e = getenv("CV_TEX_PREWARM");
+    if ((e && *e == '0') || !tex_pool_on() || !s_tsb_n) return;
+    TsbEnt sorted[TSB_MAX]; memcpy(sorted, s_tsb, s_tsb_n * sizeof *sorted);
+    qsort(sorted, s_tsb_n, sizeof *sorted, tsb_cmp);
+    u64 bytes = 0;
+    for (u32 i = 0; i < s_tsb_n && s_tsb_plan_n < 400; i++) {
+        u32 k = sorted[i].count < 96 ? sorted[i].count : 96;
+        for (u32 j = 0; j < k && s_tsb_plan_n < 400; j++) {
+            if (bytes + sorted[i].up * 2u > (128ull << 20)) break;
+            bytes += sorted[i].up * 2u;
+            s_tsb_plan[s_tsb_plan_n++] = sorted[i];
+        }
+    }
+    fprintf(stderr, "[TEX-PREWARM] %u shapes known, %u empty textures to prepare (%.1f MB)%c",
+            s_tsb_n, s_tsb_plan_n, bytes / (1024.0 * 1024.0), 10);
+}
+static void tsb_save(void)
+{
+    char path[300]; tsb_path(path, sizeof path);
+    char tmp[310]; snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE* f = fopen(tmp, "w");
+    if (!f) return;
+    for (u32 i = 0; i < s_tsb_n; i++)
+        fprintf(f, "%u %u %u %u %u %llu %u\n", s_tsb[i].w, s_tsb[i].h, s_tsb[i].fmt, s_tsb[i].nlev,
+                s_tsb[i].cube, (unsigned long long)s_tsb[i].up, s_tsb[i].count);
+    if (fclose(f) == 0) MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING);
+    s_tsb_dirty = 0;
+}
+/* A texture had to be created: count its shape. */
+static void tsb_note(u32 w, u32 h, DXGI_FORMAT fmt, int nlev, int cube, u64 up)
+{
+    if (!s_tsb_state) return;
+    for (u32 i = 0; i < s_tsb_n; i++) {
+        TsbEnt* t = &s_tsb[i];
+        if (t->w == w && t->h == h && t->fmt == (u32)fmt && t->nlev == (u32)nlev && t->cube == (u32)cube) {
+            if (up > t->up) t->up = up;
+            if (t->count < 1000000u) t->count++;
+            s_tsb_dirty = 1;
+            return;
+        }
+    }
+    if (s_tsb_n < TSB_MAX) {
+        TsbEnt* t = &s_tsb[s_tsb_n++];
+        t->w = w; t->h = h; t->fmt = (u32)fmt; t->nlev = (u32)nlev; t->cube = (u32)cube; t->up = up; t->count = 1;
+        s_tsb_dirty = 1;
+    }
+}
+/* Once per render frame: load the book, prepare a few containers (at most
+ * ~1.5 ms), and write the book back at most every 10 s when it changed. */
+static void tsb_frame(void)
+{
+    if (!s_tsb_state) tsb_load();
+    const double t0 = perf_now();
+    while (s_tsb_plan_i < s_tsb_plan_n && perf_now() - t0 < 0.0015) {
+        const TsbEnt* p = &s_tsb_plan[s_tsb_plan_i++];
+        if (s_tpool_n >= TEX_POOL_MAX || s_tpool_bytes + p->up * 2u > TEX_POOL_BYTES) { s_tsb_plan_i = s_tsb_plan_n; break; }
+        D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC td = {0};
+        td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        td.Width = p->w; td.Height = p->h;
+        td.DepthOrArraySize = p->cube ? 6 : 1;
+        td.MipLevels = (UINT16)p->nlev;
+        td.Format = (DXGI_FORMAT)p->fmt; td.SampleDesc.Count = 1;
+        td.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+        ID3D12Resource *res = NULL, *up = NULL;
+        /* The pool holds idle containers in PIXEL_SHADER_RESOURCE. */
+        if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &td,
+                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, NULL, &IID_ID3D12Resource, (void**)&res)))
+            continue;
+        D3D12_HEAP_PROPERTIES hu = {0}; hu.Type = D3D12_HEAP_TYPE_UPLOAD;
+        D3D12_RESOURCE_DESC bd = {0};
+        bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        bd.Width = p->up; bd.Height = 1; bd.DepthOrArraySize = 1;
+        bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hu, D3D12_HEAP_FLAG_NONE, &bd,
+                D3D12_RESOURCE_STATE_GENERIC_READ, NULL, &IID_ID3D12Resource, (void**)&up))) {
+            res->lpVtbl->Release(res);
+            continue;
+        }
+        res->lpVtbl->SetName(res, L"vp_tex.res");
+        up->lpVtbl->SetName(up, L"vp_tex.up");
+        TexPoolEnt* e = &s_tpool[s_tpool_n++];
+        e->res = res; e->up = up; e->up_bytes = p->up;
+        e->w = p->w; e->h = p->h; e->fmt = (DXGI_FORMAT)p->fmt; e->nlev = (int)p->nlev; e->cube = (int)p->cube;
+        s_tpool_bytes += p->up * 2u;
+        s_tsb_made++;
+    }
+    if (s_tsb_dirty && t0 - s_tsb_saved_at > 10.0) { s_tsb_saved_at = t0; tsb_save(); }
+}
+
+/* Offscreen-target pool (CV_RT_POOL, on by default; CV_RT_POOL=0 turns it off).
+ * A room change moves Code Veronica's render surfaces (reflections, shadows,
+ * the frame copy) to new addresses, so every door evicted 5-17 offscreen
+ * targets and created new ones at the render scale -- 2-20 ms each, 30-100 ms
+ * in the first frames of a room. A target dropped by eviction or resize is now
+ * kept and handed to the next surface of the same resource size and format.
+ * off_rt_get only drops a target after wait_for_gpu(), and before this
+ * frame's draws are recorded, so a kept target is idle on the GPU; the taker
+ * rewrites all of it (guest upload or clear) before any draw uses it. */
+typedef struct {
+    ID3D12Resource *res, *up;
+    u32 pw, ph, dxgi;
+    D3D12_RESOURCE_STATES st;
+    u64 bytes;              /* image + staging, for the cap */
+} RtPoolEnt;
+#define RT_POOL_MAX   48
+#define RT_POOL_BYTES (256ull << 20)
+static RtPoolEnt s_rtpool[RT_POOL_MAX];
+static u32 s_rtpool_n = 0;
+static u64 s_rtpool_bytes = 0;
+static int s_rtpool_served = 0, s_rt_created = 0, s_rt_cleared = 0;
+static int rt_pool_on(void)
+{
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("CV_RT_POOL"); v = (e && *e == '0') ? 0 : 1; }
+    return v;
+}
+static u32 rt_bpp(u32 dxgi)
+{
+    return dxgi == (u32)DXGI_FORMAT_R16G16B16A16_FLOAT ? 8u :
+           dxgi == (u32)DXGI_FORMAT_R32G32B32A32_FLOAT ? 16u : 4u;
+}
+/* Drop r's image + staging (the GPU is idle): into the pool, or released. */
+static void rt_pool_put(OffRT* r)
+{
+    if (r->res && rt_pool_on()) {
+        const u32 bpp = rt_bpp(r->dxgi);
+        const u64 b = (u64)r->pw * r->ph * bpp +
+                      (r->up ? (u64)((r->pw * bpp + 255) & ~255u) * r->ph : 0);
+        if (b <= RT_POOL_BYTES / 2) {
+            while (s_rtpool_n && (s_rtpool_n == RT_POOL_MAX || s_rtpool_bytes + b > RT_POOL_BYTES)) {
+                defer_release(s_rtpool[0].res);
+                defer_release(s_rtpool[0].up);
+                s_rtpool_bytes -= s_rtpool[0].bytes;
+                memmove(s_rtpool, s_rtpool + 1, (s_rtpool_n - 1) * sizeof(*s_rtpool));
+                s_rtpool_n--;
+            }
+            RtPoolEnt* e = &s_rtpool[s_rtpool_n++];
+            e->res = r->res; e->up = r->up; e->pw = r->pw; e->ph = r->ph;
+            e->dxgi = r->dxgi; e->st = r->st; e->bytes = b;
+            s_rtpool_bytes += b;
+            r->res = NULL; r->up = NULL;
+            return;
+        }
+    }
+    defer_release(r->res); r->res = NULL;
+    defer_release(r->up);  r->up = NULL;
+}
+static int rt_pool_take(u32 pw, u32 ph, u32 dxgi, ID3D12Resource** res,
+                        ID3D12Resource** up, D3D12_RESOURCE_STATES* st)
+{
+    if (!rt_pool_on()) return 0;
+    for (int i = (int)s_rtpool_n - 1; i >= 0; i--) {   /* newest first */
+        RtPoolEnt* e = &s_rtpool[i];
+        if (e->pw != pw || e->ph != ph || e->dxgi != dxgi) continue;
+        *res = e->res; *up = e->up; *st = e->st;
+        s_rtpool_bytes -= e->bytes;
+        memmove(s_rtpool + i, s_rtpool + i + 1, (s_rtpool_n - (u32)i - 1) * sizeof(*s_rtpool));
+        s_rtpool_n--;
+        s_srv_cache_stale = 1;   /* no view cached by pointer outlives the swap */
+        s_rtpool_served++;
+        return 1;
+    }
+    return 0;
+}
+
+/* Offscreen-target size book (shader_cache/target_sizes.txt): the same idea
+ * as the texture size book, for the targets off_rt_get had to create. The
+ * next run prepares up to 4 of each shape (image only: most new targets are
+ * cleared, not uploaded) in its first frames, 128 MB at most. A prepared
+ * target starts in COPY_DEST, as a newly created one does.
+ * The prefill is OFF unless CV_RT_PREWARM=1 (see rtb_load). */
+typedef struct { u32 pw, ph, dxgi, count; } RtbEnt;
+#define RTB_MAX 128
+static RtbEnt s_rtb[RTB_MAX];
+static u32 s_rtb_n = 0, s_rtb_plan_n = 0, s_rtb_plan_i = 0;
+static RtbEnt s_rtb_plan[64];
+static int s_rtb_state = 0, s_rtb_dirty = 0, s_rtb_made = 0;
+static double s_rtb_saved_at = 0.0;
+static void rtb_path(char* p, size_t n) { book_path(p, n, "target_sizes.txt"); }
+static int rtb_cmp(const void* a, const void* b)
+{
+    const RtbEnt* x = (const RtbEnt*)a; const RtbEnt* y = (const RtbEnt*)b;
+    return (y->count > x->count) - (y->count < x->count);
+}
+static void rtb_load(void)
+{
+    s_rtb_state = 1;
+    char path[300]; rtb_path(path, sizeof path);
+    FILE* f = fopen(path, "r");
+    if (f) {
+        RtbEnt e;
+        while (s_rtb_n < RTB_MAX && fscanf(f, "%u %u %u %u", &e.pw, &e.ph, &e.dxgi, &e.count) == 4)
+            if (e.pw && e.ph && e.pw <= 8192 && e.ph <= 8192 && e.dxgi) s_rtb[s_rtb_n++] = e;
+        fclose(f);
+    }
+    /* OFF by default: with it on, a floor in the first yard drew black on a
+     * second run (17/12, not found yet); CV_RT_PREWARM=1 turns it on to study. */
+    const char* ev = getenv("CV_RT_PREWARM");
+    if (!(ev && *ev == '1') || !rt_pool_on() || !s_rtb_n) return;
+    RtbEnt sorted[RTB_MAX]; memcpy(sorted, s_rtb, s_rtb_n * sizeof *sorted);
+    qsort(sorted, s_rtb_n, sizeof *sorted, rtb_cmp);
+    u64 bytes = 0;
+    for (u32 i = 0; i < s_rtb_n && s_rtb_plan_n < 40; i++) {
+        const u64 b = (u64)sorted[i].pw * sorted[i].ph * rt_bpp(sorted[i].dxgi);
+        u32 k = sorted[i].count < 4 ? sorted[i].count : 4;
+        for (u32 j = 0; j < k && s_rtb_plan_n < 40; j++) {
+            if (bytes + b > (128ull << 20)) break;
+            bytes += b;
+            s_rtb_plan[s_rtb_plan_n++] = sorted[i];
+        }
+    }
+    fprintf(stderr, "[RT-PREWARM] %u shapes known, %u targets to prepare (%.1f MB)%c",
+            s_rtb_n, s_rtb_plan_n, bytes / (1024.0 * 1024.0), 10);
+}
+static void rtb_note(u32 pw, u32 ph, u32 dxgi)
+{
+    if (!s_rtb_state) return;
+    for (u32 i = 0; i < s_rtb_n; i++)
+        if (s_rtb[i].pw == pw && s_rtb[i].ph == ph && s_rtb[i].dxgi == dxgi) {
+            if (s_rtb[i].count < 1000000u) s_rtb[i].count++;
+            s_rtb_dirty = 1; return;
+        }
+    if (s_rtb_n < RTB_MAX) {
+        RtbEnt* e = &s_rtb[s_rtb_n++];
+        e->pw = pw; e->ph = ph; e->dxgi = dxgi; e->count = 1; s_rtb_dirty = 1;
+    }
+}
+static void rtb_frame(void)
+{
+    if (!s_rtb_state) rtb_load();
+    const double t0 = perf_now();
+    while (s_rtb_plan_i < s_rtb_plan_n && perf_now() - t0 < 0.0015) {
+        const RtbEnt* p = &s_rtb_plan[s_rtb_plan_i++];
+        const u64 b = (u64)p->pw * p->ph * rt_bpp(p->dxgi);
+        if (s_rtpool_n >= RT_POOL_MAX || s_rtpool_bytes + b > RT_POOL_BYTES) { s_rtb_plan_i = s_rtb_plan_n; break; }
+        D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC td = {0};
+        td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        td.Width = p->pw; td.Height = p->ph; td.DepthOrArraySize = 1; td.MipLevels = 1;
+        td.Format = (DXGI_FORMAT)p->dxgi; td.SampleDesc.Count = 1;
+        td.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+        td.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        D3D12_CLEAR_VALUE cv = {0}; cv.Format = td.Format;
+        ID3D12Resource* res = NULL;
+        if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &td,
+                D3D12_RESOURCE_STATE_COPY_DEST, &cv, &IID_ID3D12Resource, (void**)&res)))
+            continue;
+        res->lpVtbl->SetName(res, L"off_rt.res");
+        RtPoolEnt* e = &s_rtpool[s_rtpool_n++];
+        e->res = res; e->up = NULL; e->pw = p->pw; e->ph = p->ph; e->dxgi = p->dxgi;
+        e->st = D3D12_RESOURCE_STATE_COPY_DEST; e->bytes = b;
+        s_rtpool_bytes += b;
+        s_rtb_made++;
+    }
+    if (s_rtb_dirty && t0 - s_rtb_saved_at > 10.0) {
+        s_rtb_saved_at = t0;
+        char path[300]; rtb_path(path, sizeof path);
+        char tmp[310]; snprintf(tmp, sizeof tmp, "%s.tmp", path);
+        FILE* f = fopen(tmp, "w");
+        if (f) {
+            for (u32 i = 0; i < s_rtb_n; i++)
+                fprintf(f, "%u %u %u %u\n", s_rtb[i].pw, s_rtb[i].ph, s_rtb[i].dxgi, s_rtb[i].count);
+            if (fclose(f) == 0) MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING);
+        }
+        s_rtb_dirty = 0;
+    }
+}
+
+/* PERF: the process's video memory use, as Windows counts it (the same figure
+ * Task Manager shows as dedicated GPU memory). MB; -1 when unavailable. */
+static double vram_used_mb(double* budget_mb)
+{
+    static IDXGIAdapter3* ad = NULL; static int tried = 0;
+    if (!tried) {
+        tried = 1;
+        IDXGIFactory4* f = NULL;
+        if (s_d3d.device && SUCCEEDED(CreateDXGIFactory1(&IID_IDXGIFactory4, (void**)&f)) && f) {
+            LUID luid; s_d3d.device->lpVtbl->GetAdapterLuid(s_d3d.device, &luid);   /* C binding: returned through a pointer */
+            f->lpVtbl->EnumAdapterByLuid(f, luid, &IID_IDXGIAdapter3, (void**)&ad);
+            f->lpVtbl->Release(f);
+        }
+    }
+    if (!ad) return -1.0;
+    DXGI_QUERY_VIDEO_MEMORY_INFO mi;
+    if (FAILED(ad->lpVtbl->QueryVideoMemoryInfo(ad, 0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mi))) return -1.0;
+    if (budget_mb) *budget_mb = (double)mi.Budget / (1024.0 * 1024.0);
+    return (double)mi.CurrentUsage / (1024.0 * 1024.0);
+}
+/* PERF: one line with the texture pool's size and the game's VRAM use. */
+static void tex_pool_report(void)
+{
+    u64 vram = 0;
+    for (u32 i = 0; i < s_tpool_n; i++) vram += s_tpool[i].up_bytes;   /* the image half */
+    double budget = 0.0; const double used = vram_used_mb(&budget);
+    fprintf(stderr, "[TEX-POOL] %s | kept %u textures, %.1f MB (VRAM ~%.1f MB + RAM ~%.1f MB) | served %d | game VRAM %.0f MB of %.0f MB budget%c",
+            tex_pool_on() ? "on" : "OFF (CV_TEX_POOL=0)", s_tpool_n,
+            s_tpool_bytes / (1024.0 * 1024.0), vram / (1024.0 * 1024.0), vram / (1024.0 * 1024.0),
+            s_up_pool_n, used, budget, 10);
+    fprintf(stderr, "[RT-POOL] %s | kept %u targets, %.1f MB | served %d | created %d | cleared instead of copied %d%c",
+            rt_pool_on() ? "on" : "OFF (CV_RT_POOL=0)", s_rtpool_n, s_rtpool_bytes / (1024.0 * 1024.0),
+            s_rtpool_served, s_rt_created, s_rt_cleared, 10);
+    fprintf(stderr, "[TEX-PREWARM] shapes known %u | prepared %d of %u | RT shapes known %u | prepared %d of %u%c",
+            s_tsb_n, s_tsb_made, s_tsb_plan_n, s_rtb_n, s_rtb_made, s_rtb_plan_n, 10);
+    fprintf(stderr, "[WB-NOWAIT] %s | brightness reads moved one frame later: %d%c",
+            (s_wbf ? "on" : "OFF (CV_WB_NOWAIT=0)"), s_wb_late, 10);
+}
+
 static int s_in_flight_pipe = 0;
 static int s_last_gpu_parity = -1;
 static u32 s_last_gpu_fi = 0xFFFFFFFFu;
@@ -3451,6 +3944,7 @@ static void move_to_next_frame(void)
     }
     /* This slot's previous frame is done: what it dropped can go now. */
     release_deferred(s_d3d.frame_index);
+    tex_pool_ripen(s_d3d.frame_index);
 
     s_d3d.fence_values[s_d3d.frame_index] = current_fence + 1;
 }
@@ -7784,6 +8278,17 @@ static void gfx_anom_draw_log(u32 kind, const char* name, const D3D12DrawRecord*
 }
 
 static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips, u32 source_pitch);
+/* PERF=1 only: where a texture upload's time goes (door-hitch diagnosis):
+ * creating the D3D12 resources, draining the GPU before reusing a slot's
+ * staging buffer, and converting the guest image. Seconds, accumulated. */
+static double s_up_create_s = 0.0, s_up_wait_s = 0.0, s_up_decode_s = 0.0;
+static int    s_up_fresh_n = 0, s_up_wait_n = 0;
+static double perf_hitch_s(void)
+{
+    static double v = -1.0;
+    if (v < 0.0) { const char* e = getenv("PERF_HITCH_MS"); v = (e && atoi(e) > 0) ? atoi(e) / 1000.0 : 0.050; }
+    return v;
+}
 static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips, u32 source_pitch)
 {
     if (cv_cutscene_diag() && !perf_on()) {
@@ -7795,13 +8300,16 @@ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips
     if (!perf_on()) return vp_upload_tex_slot_impl(off, w, h, fmt, cube, mips, source_pitch);
     double t0 = perf_now();
     s_tex_why = 0;
+    const double c0 = s_up_create_s, w0 = s_up_wait_s, d0 = s_up_decode_s;
     int r = vp_upload_tex_slot_impl(off, w, h, fmt, cube, mips, source_pitch);
     double el = perf_now() - t0;
     if (el > 0.002) {
         static int n = 0;
-        if (n++ < 300)
-            fprintf(stderr, "[TEX-SLOW] %.1fms off=0x%08X %ux%u fmt=0x%02X cube=%d mips=%u %s%c",
-                    el * 1000.0, off, w, h, fmt, cube, mips,
+        if (n++ < 2000)
+            fprintf(stderr, "[TEX-SLOW] tick=%llu %.1fms (create %.1f, gpu-wait %.1f, decode %.1f) off=0x%08X %ux%u fmt=0x%02X cube=%d mips=%u %s%c",
+                    (unsigned long long)GetTickCount64(), el * 1000.0,
+                    (s_up_create_s - c0) * 1000.0, (s_up_wait_s - w0) * 1000.0, (s_up_decode_s - d0) * 1000.0,
+                    off, w, h, fmt, cube, mips,
                     s_tex_why ? "CHANGED (guest bytes differ)" : "NOT CACHED (new or evicted)", 10);
     }
     return r;
@@ -8128,8 +8636,10 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
           if (nlev > TEX_MAX_LEV) nlev = TEX_MAX_LEV;
       } }
     if (t->res && (t->w != w || t->h != h || t->fmt != fmt || t->cube != cube || t->nlev != nlev)) {
-        defer_release(t->res); t->res = NULL;
-        defer_release(t->up);  t->up = NULL;
+        if (t->res_ready && t->up)
+            tex_pool_put(t->res, t->up, t->up_bytes, t->w, t->h, t->dxfmt, t->nlev, t->cube);
+        else { defer_release(t->res); defer_release(t->up); }
+        t->res = NULL; t->up = NULL; t->res_ready = 0;
     }
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT mip_fp[TEX_MAX_LEV];
     UINT64 mip_total = 0;
@@ -8143,8 +8653,26 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
         /* Level 0 must keep the layout the decode below writes. */
         if (mip_fp[0].Offset != 0 || mip_fp[0].Footprint.RowPitch != pitch) nlev = 1;
         if (t->res && t->nlev != nlev) {
-            defer_release(t->res); t->res = NULL;
-            defer_release(t->up);  t->up = NULL;
+            if (t->res_ready && t->up)
+                tex_pool_put(t->res, t->up, t->up_bytes, t->w, t->h, t->dxfmt, t->nlev, t->cube);
+            else { defer_release(t->res); defer_release(t->up); }
+            t->res = NULL; t->up = NULL; t->res_ready = 0;
+        }
+    }
+    const double _pc0 = perf_on() ? perf_now() : 0.0;
+    int pooled = 0;
+    if (!t->res) {
+        /* Same staging size the creation below would use. */
+        u64 up_need = upload_face_stride * (cube ? 6u : 1u);
+        if (nlev > 1 && mip_total > up_need) up_need = mip_total;
+        u64 got = 0;
+        if (tex_pool_take(w, h, dxfmt, nlev, cube, up_need, &t->res, &t->up, &got)) {
+            /* An idle container in PIXEL_SHADER_RESOURCE: fresh stays 0 so
+             * the PSR -> COPY_DEST barrier below runs; pooled skips the GPU
+             * drain, as its staging buffer is no longer read by anything. */
+            pooled = 1;
+            t->up_bytes = got; t->dxfmt = dxfmt; t->res_ready = 1;
+            if (perf_on()) s_up_pool_n++;
         }
     }
     if (!t->res) {
@@ -8176,7 +8704,10 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
             t->res->lpVtbl->Release(t->res); t->res = NULL; return -1;
         }
         t->up->lpVtbl->SetName(t->up, L"vp_tex.up");
+        t->up_bytes = bd.Width; t->dxfmt = dxfmt; t->res_ready = 0;
         fresh = 1;
+        tsb_note(w, h, dxfmt, nlev, cube, bd.Width);   /* the pool had none of this shape */
+        if (perf_on()) { s_up_create_s += perf_now() - _pc0; s_up_fresh_n++; }
     }
 
     /* A title may rewrite the image in place first (rsx_tex_hook.h). */
@@ -8194,7 +8725,11 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
         t->thash_ok = 1;
     }
 
-    if (!fresh && s_in_flight_pipe) wait_for_gpu();
+    if (!fresh && !pooled && s_in_flight_pipe) {
+        const double _pw0 = perf_on() ? perf_now() : 0.0;
+        wait_for_gpu();
+        if (perf_on()) { s_up_wait_s += perf_now() - _pw0; s_up_wait_n++; }
+    }
     void* mapped = NULL; D3D12_RANGE nr = {0,0};
     if (FAILED(t->up->lpVtbl->Map(t->up, 0, &nr, &mapped)) || !mapped) return -1;
     { static int _tp=0; if (getenv("RTT_DUMP") && _tp++ < 6) {
@@ -8244,8 +8779,10 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
     /* Pixel conversion -- deswizzle, channel order, block copy -- is RSX
      * semantics and lives in rsx_texture_layout.c, so a second backend gets
      * it by calling this rather than porting the loops again. */
-    rsx_texture_decode(mapped, pitch, vm_base + off, w, h, &tl,
-                       rsx_texture_argb_is_rgba());
+    { const double _pd0 = perf_on() ? perf_now() : 0.0;
+      rsx_texture_decode(mapped, pitch, vm_base + off, w, h, &tl,
+                         rsx_texture_argb_is_rgba());
+      if (perf_on()) s_up_decode_s += perf_now() - _pd0; }
 
     /* The diagnostics below only apply to the linear 8-bit case (Bink video
      * planes); they used to sit inside that branch of the conversion. */
@@ -8576,6 +9113,7 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
         b.Transition.StateAfter  = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
         s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &b);
+        t->res_ready = 1;   /* back in PSR: may go to the pool when dropped */
     }
     /* SRV at heap slot 1+slot */
     D3D12_SHADER_RESOURCE_VIEW_DESC sv = {0};
@@ -9111,6 +9649,54 @@ static int off_rt_find_sz(u32 off, u32 w, u32 h)
 
 /* Ensure an RT resource exists for this surface; (re)creates the RTV at
  * rt_rtv_heap[i] and the SRV at srv_heap[RT_SRV_BASE+i]. */
+/* PERF: where off_rt_get's time goes (read and reset by the RT pass caller). */
+static double s_rtg_wait, s_rtg_create, s_rtg_fill;
+static int s_rtg_mode;   /* bit 0 from the pool, bit 1 cleared instead of copied */
+
+/* A new target's contents from guest memory at the render scale: each guest
+ * row is converted once into a scratch row (nearest-neighbour, the same
+ * source texel per output texel as the per-texel loop), then copied to every
+ * output row that samples it. 0 when the scratch memory is unavailable. */
+static int rt_fill_scaled(u8* mp, u32 pitch, const u8* sp, u32 w, u32 pw, u32 ph,
+                          float sc, u32 bpp, DXGI_FORMAT fmt)
+{
+    u32* xs = (u32*)malloc((size_t)pw * sizeof(u32));
+    u8* row = (u8*)malloc((size_t)pw * bpp);
+    if (!xs || !row) { free(xs); free(row); return 0; }
+    for (u32 x = 0; x < pw; x++) xs[x] = (u32)((float)x / sc) * bpp;
+    u32 last = 0xFFFFFFFFu;
+    for (u32 y = 0; y < ph; y++) {
+        const u32 sy = (u32)((float)y / sc);
+        if (sy != last) {
+            const u8* srow = sp + (u64)sy * w * bpp;
+            for (u32 x = 0; x < pw; x++) {
+                const u8* sx = srow + xs[x];
+                u8* dx = row + (u64)x * bpp;
+                if (fmt == DXGI_FORMAT_R8G8B8A8_UNORM) {
+                    dx[0] = sx[1]; dx[1] = sx[2]; dx[2] = sx[3]; dx[3] = sx[0];
+                } else if (fmt == DXGI_FORMAT_R16G16B16A16_FLOAT) {
+                    for (u32 k = 0; k < bpp; k += 2) { dx[k] = sx[k+1]; dx[k+1] = sx[k]; }
+                } else {
+                    for (u32 k = 0; k < bpp; k += 4) {
+                        dx[k] = sx[k+3]; dx[k+1] = sx[k+2]; dx[k+2] = sx[k+1]; dx[k+3] = sx[k]; }
+                }
+            }
+            last = sy;
+        }
+        memcpy(mp + (u64)y * pitch, row, (size_t)pw * bpp);
+    }
+    free(xs); free(row);
+    return 1;
+}
+/* All of a guest surface's bytes zero? (then a clear gives the same image) */
+static int rt_guest_zero(const u8* p, u64 n)
+{
+    u64 i = 0;
+    for (; i + 8 <= n; i += 8) { u64 v; memcpy(&v, p + i, 8); if (v) return 0; }
+    for (; i < n; i++) if (p[i]) return 0;
+    return 1;
+}
+
 static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt)
 {
     if (!off || !s_d3d.rt_rtv_heap || !s_d3d.srv_heap) return -1;
@@ -9141,10 +9727,9 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt)
          * and every draw recorded against it silently lands nowhere while the
          * replacement reads back empty. Let the GPU finish first. Recreations are
          * rare (a surface changing size), so the stall costs nothing. */
-        wait_for_gpu();
+        { const double _w0 = perf_now(); wait_for_gpu(); s_rtg_wait += perf_now() - _w0; }
         dbg_why = 1;
-        defer_release(r->res); r->res = NULL;   /* dims/format changed */
-        defer_release(r->up);  r->up = NULL;
+        rt_pool_put(r);   /* dims/format changed: image + staging kept or released */
         defer_release(r->wb);  r->wb = NULL; r->wb_pending = 0;
     } else {
         for (int i = 0; i < MAX_OFF_RTS; i++)
@@ -9153,12 +9738,9 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt)
             for (int i = 0; i < MAX_OFF_RTS; i++)
                 if (!s_d3d.off_rt[i].used) { slot = i; break; }
             if (slot < 0) return -1;
-            wait_for_gpu();   /* same hazard as above: the frame may still use it */
+            { const double _w0 = perf_now(); wait_for_gpu(); s_rtg_wait += perf_now() - _w0; }   /* same hazard as above: the frame may still use it */
             dbg_why = 2; dbg_evicted = s_d3d.off_rt[slot].off;
-            defer_release(s_d3d.off_rt[slot].res);
-            s_d3d.off_rt[slot].res = NULL;
-            defer_release(s_d3d.off_rt[slot].up);
-            s_d3d.off_rt[slot].up = NULL;
+            rt_pool_put(&s_d3d.off_rt[slot]);
             defer_release(s_d3d.off_rt[slot].wb);
             s_d3d.off_rt[slot].wb = NULL; s_d3d.off_rt[slot].wb_pending = 0;
         }
@@ -9175,12 +9757,31 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt)
     td.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
     D3D12_CLEAR_VALUE cv = {0};
     cv.Format = td.Format;
-    if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(
-            s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &td,
-            D3D12_RESOURCE_STATE_COPY_DEST, &cv,
-            &IID_ID3D12Resource, (void**)&r->res)))
-        return -1;
-    r->res->lpVtbl->SetName(r->res, L"off_rt.res");
+    const double _c0 = perf_now();
+    D3D12_RESOURCE_STATES st0 = D3D12_RESOURCE_STATE_COPY_DEST;
+    r->up = NULL;
+    if (rt_pool_take(pw, ph, (u32)want_fmt, &r->res, &r->up, &st0)) {
+        s_rtg_mode |= 1;
+        if (st0 != D3D12_RESOURCE_STATE_COPY_DEST) {   /* the code below expects COPY_DEST */
+            D3D12_RESOURCE_BARRIER b = {0};
+            b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            b.Transition.pResource   = r->res;
+            b.Transition.StateBefore = st0;
+            b.Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_DEST;
+            b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &b);
+        }
+    } else {
+        if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(
+                s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &td,
+                D3D12_RESOURCE_STATE_COPY_DEST, &cv,
+                &IID_ID3D12Resource, (void**)&r->res)))
+            return -1;
+        r->res->lpVtbl->SetName(r->res, L"off_rt.res");
+        s_rt_created++;
+        rtb_note(pw, ph, (u32)want_fmt);   /* the pool had none of this shape */
+    }
+    s_rtg_create += perf_now() - _c0;
     r->off = off; r->w = w; r->h = h; r->dxgi = (u32)want_fmt;
     r->sc = sc; r->pw = pw; r->ph = ph;
     r->st = D3D12_RESOURCE_STATE_COPY_DEST;
@@ -9225,14 +9826,39 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt)
                   (want_fmt == DXGI_FORMAT_R32_FLOAT) ? 4u : 4u;
         u32 pitch = (pw * bpp + 255) & ~255u;
         u32 src = cellGcmResolveOffset(off);
-        if (vm_base && src != 0xFFFFFFFFu) {
+        const double _f0 = perf_now();
+        /* Black start, an all-zero guest surface, or no guest copy at all: a
+         * clear gives the same image without a staging buffer, a CPU pass over
+         * every texel and a GPU copy (a 1024x1024 target at 2x is 16 MB of
+         * each). A pooled target is cleared in the no-guest case too, so it
+         * never shows the pixels of the surface it held before. */
+        if (!vm_base || src == 0xFFFFFFFFu || zero_init ||
+            rt_guest_zero(vm_base + src, (u64)w * h * bpp)) {
+            D3D12_CPU_DESCRIPTOR_HANDLE crh;
+            s_d3d.rt_rtv_heap->lpVtbl->GetCPUDescriptorHandleForHeapStart(s_d3d.rt_rtv_heap, &crh);
+            crh.ptr += (u64)slot * s_d3d.device->lpVtbl->GetDescriptorHandleIncrementSize(
+                s_d3d.device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+            s_d3d.device->lpVtbl->CreateRenderTargetView(s_d3d.device, r->res, NULL, crh);
+            D3D12_RESOURCE_BARRIER b = {0};
+            b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            b.Transition.pResource   = r->res;
+            b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+            b.Transition.StateAfter  = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &b);
+            const FLOAT zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+            s_d3d.cmd_list->lpVtbl->ClearRenderTargetView(s_d3d.cmd_list, crh, zero, 0, NULL);
+            r->st = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            s_rtg_mode |= 2; s_rt_cleared++;
+        } else {
             D3D12_HEAP_PROPERTIES hu = {0}; hu.Type = D3D12_HEAP_TYPE_UPLOAD;
             D3D12_RESOURCE_DESC bd = {0};
             bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
             bd.Width = (u64)pitch * ph; bd.Height = 1; bd.DepthOrArraySize = 1;
             bd.MipLevels = 1; bd.SampleDesc.Count = 1;
             bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-            if (SUCCEEDED(s_d3d.device->lpVtbl->CreateCommittedResource(
+            /* a pooled target brings its staging buffer: same size and format */
+            if (r->up || SUCCEEDED(s_d3d.device->lpVtbl->CreateCommittedResource(
                     s_d3d.device, &hu, D3D12_HEAP_FLAG_NONE, &bd,
                     D3D12_RESOURCE_STATE_GENERIC_READ, NULL,
                     &IID_ID3D12Resource, (void**)&r->up))) {
@@ -9240,6 +9866,7 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt)
                 if (SUCCEEDED(r->up->lpVtbl->Map(r->up, 0, &nr, &mp)) && mp) {
                     const u8* sp = vm_base + src;
                     if (zero_init) memset(mp, 0, (size_t)pitch * ph);
+                    else if (sc != 1.0f && rt_fill_scaled((u8*)mp, pitch, sp, w, pw, ph, sc, bpp, want_fmt)) {}
                     else if (sc != 1.0f) {   /* RES_SCALE: nearest-neighbour upscale */
                         for (u32 y = 0; y < ph; y++) {
                             const u8* srow = sp + (u64)(u32)((float)y / sc) * w * bpp;
@@ -9303,12 +9930,13 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt)
             D3D12_RESOURCE_BARRIER b = {0};
             b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
             b.Transition.pResource   = r->res;
-            b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+            b.Transition.StateBefore = r->st;   /* COPY_DEST, or RENDER_TARGET after a clear */
             b.Transition.StateAfter  = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
             b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
             s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &b);
             r->st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         }
+        s_rtg_fill += perf_now() - _f0;
     }
 
     D3D12_CPU_DESCRIPTOR_HANDLE rh;
@@ -9558,7 +10186,12 @@ static void off_rt_writeback_record(void)
     { static int off = -1; if (off < 0) off = getenv("RT_NOWRITEBACK") ? 1 : 0; if (off) return; }
     for (int i = 0; i < MAX_OFF_RTS; i++) {
         OffRT* r = &s_d3d.off_rt[i];
-        r->wb_pending = 0;
+        /* Last copy still on the GPU (CV_WB_NOWAIT): keep it and read it next
+         * frame rather than replace it -- replacing it every frame could keep
+         * the guest from ever seeing a value while the GPU runs a frame behind. */
+        if (r->wb_pending && r->wb_seq && s_wbf &&
+            s_wbf->lpVtbl->GetCompletedValue(s_wbf) < r->wb_seq) continue;
+        r->wb_pending = 0; r->wb_seq = 0;
         if (!r->res || !r->used || r->dxgi != (u32)DXGI_FORMAT_R8G8B8A8_UNORM) continue;
         if ((u64)r->w * r->h > 16384u || r->sc != 1.0f) continue;
         u32 pitch = (r->w * 4 + 255) & ~255u;
@@ -9588,14 +10221,51 @@ static void off_rt_writeback_record(void)
     }
 }
 
+/* Write-back without stalling (CV_WB_NOWAIT, on by default; =0 waits as
+ * before). The copies get their own fence, signalled right after the frame's
+ * submit. When the frame that made them is still on the GPU, the guest keeps
+ * last frame's values for one more frame instead of the CPU waiting for the
+ * GPU: right after a door that wait was ~20 ms, and it also dropped the
+ * CPU/GPU overlap. Code Veronica reads its tiny exposure target here, so the
+ * brightness may follow one frame later -- never torn: a buffer is read only
+ * once the GPU finished its last copy, and the next copy is recorded after. */
+static u64 s_wbf_val = 0;
+static int wb_nowait(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        const char* e = getenv("CV_WB_NOWAIT"); v = (e && *e == '0') ? 0 : 1;
+        if (v && FAILED(s_d3d.device->lpVtbl->CreateFence(s_d3d.device, 0, D3D12_FENCE_FLAG_NONE,
+                                                          &IID_ID3D12Fence, (void**)&s_wbf))) { s_wbf = NULL; v = 0; }
+    }
+    return v;
+}
+/* After the frame's ExecuteCommandLists: tag this frame's copies. */
+static void off_rt_writeback_submitted(void)
+{
+    if (!wb_nowait()) return;
+    int any = 0;
+    for (int i = 0; i < MAX_OFF_RTS; i++) if (s_d3d.off_rt[i].wb_pending && !s_d3d.off_rt[i].wb_seq) any = 1;
+    if (!any) return;
+    s_d3d.cmd_queue->lpVtbl->Signal(s_d3d.cmd_queue, s_wbf, ++s_wbf_val);
+    for (int i = 0; i < MAX_OFF_RTS; i++)
+        if (s_d3d.off_rt[i].wb_pending && !s_d3d.off_rt[i].wb_seq) s_d3d.off_rt[i].wb_seq = s_wbf_val;
+}
+
 static void off_rt_writeback_flush(void)
 {
     extern uint8_t* vm_base;
     extern u32 cellGcmResolveOffset(u32);
+    const int nowait = wb_nowait();
+    const u64 done = nowait ? s_wbf->lpVtbl->GetCompletedValue(s_wbf) : 0;
     for (int i = 0; i < MAX_OFF_RTS; i++) {
         OffRT* r = &s_d3d.off_rt[i];
         if (!r->wb_pending || !r->wb || !vm_base) continue;
-        if (s_in_flight_pipe) wait_for_gpu();
+        if (nowait) {
+            /* not submitted, or still on the GPU: stays pending; a newer copy
+             * recorded this frame replaces it (off_rt_writeback_record) */
+            if (!r->wb_seq || done < r->wb_seq) { s_wb_late++; continue; }
+        } else if (s_in_flight_pipe) wait_for_gpu();
         r->wb_pending = 0;
         u32 ea = cellGcmResolveOffset(r->off);
         if (ea == 0xFFFFFFFFu) continue;
@@ -12695,6 +13365,14 @@ static void render_frame_impl(void)
     const double _h_tex = s_perf_tex, _h_srv = s_perf_srv, _h_pso = s_perf_pso,
                  _h_pre = s_perf_pre, _h_gpu = s_perf_gpu;
     const int _h_ntex = s_perf_ntex; double _h_misc = 0.0;
+    const double _h_upc = s_up_create_s, _h_upw = s_up_wait_s, _h_upd = s_up_decode_s;
+    const int _h_upn = s_up_fresh_n, _h_upwn = s_up_wait_n, _h_uppool = s_up_pool_n;
+    unsigned long long _h_pt[8]; memcpy(_h_pt, s_pt, sizeof _h_pt);
+    const double _h_fpw = s_perf_fpwait; const LONG _h_skips = s_fp_drawn_skips;
+    /* PERF: checkpoints across the whole frame, for [RENDER-HITCH-STAGES]. */
+    static double s_ck[14];
+    #define RF_CK(i) do { if (perf_on()) s_ck[i] = perf_now(); } while (0)
+    for (int _k = 0; _k < 14; _k++) s_ck[_k] = _rf0;
 
     /* Drain the GPU before touching shared upload resources (vp_vb vertices,
      * vp_cb constants, per-frame texture staging): the previous frame's draws
@@ -12705,6 +13383,7 @@ static void render_frame_impl(void)
     /* Its own parity only: may overlap the previous batch's GPU work. */
     const int pose_early = pose_overlap_on() && !s_replay_pass && !s_rb.pose_done;
     if (pose_early) { pose_interpolate_batch(); frame_profile_mark(FP_POSE); }
+    RF_CK(1);   /* pose (early) */
     { double _tw = perf_on() ? perf_now() : 0.0;
       const double cv_gpu_start = cv_diag ? perf_now() : 0.0;
 #ifndef CV_DISTRIBUTION
@@ -12728,6 +13407,7 @@ static void render_frame_impl(void)
       if (cv_diag) cv_wait = (perf_now() - cv_gpu_start) * 1000.0;
       if (perf_on()) { const double _d = perf_now() - _tw; s_perf_gpu += _d; s_perf_wait += _d; } }
     frame_profile_mark(FP_ENTRY);
+    RF_CK(2);   /* gpu wait */
     if (s_replay_pass) pose_restore_batch();   /* the GPU finished the interpolated draw */
     else if (!pose_early && !s_rb.pose_done) pose_interpolate_batch();
     s_fsr_ready=0;s_fsr_depth_at=0xFFFFFFFFu;
@@ -12748,6 +13428,7 @@ static void render_frame_impl(void)
         }
     }
     frame_profile_mark(FP_POSE);
+    RF_CK(3);   /* pose (late) + FSR begin */
     { double _m0 = perf_on() ? perf_now() : 0.0;
     s_vtex_frame++;       /* ages the vertex-texture cache */
     s_tex_frame++;        /* ...and the texture-slot cache */
@@ -12755,9 +13436,13 @@ static void render_frame_impl(void)
     fp_async_drain();     /* pipelines the shader workers finished */
     plib_maybe_save();
     pl_tick();            /* the shader preload: start it, hand over what it built */
+    tsb_frame();          /* texture size book: prefill the texture pool, save the counts */
+    rtb_frame();          /* ...and the same for offscreen targets */
       if (perf_on()) _h_misc = perf_now() - _m0; }
 
+    RF_CK(10);  /* misc (pso drain/save, preload) */
     off_rt_writeback_flush();   /* GPU is idle: last frame's copies are ready */
+    RF_CK(11);  /* RT write-back */
     s_cv_query_active = 0;
     memset(s_cv_query_valid, 0, sizeof s_cv_query_valid);
     cap_steps_free();
@@ -12827,7 +13512,9 @@ static void render_frame_impl(void)
     s_pose_compute_capture_ready=0;
     if(pose_compute_mode()&&s_pose_compute.ready)pc_record(&s_pose_compute,s_d3d.cmd_list,&s_pose_compute_plan,s_vf_buf,
         (u64)s_rb.parity*vf_parity_bytes()+VF_POSE_OFF,s_rb.pose_nv);
+    RF_CK(12);  /* cmd list reset, pose compute */
     texrep_frame();       /* texture mods: upload what finished decoding */
+    RF_CK(13);  /* texture-pack uploads */
 
     /* Upload the bound font atlas into an R8_UNORM texture and create its SRV.
      * The atlas is a linear 8-bit coverage map, so a straight row copy (no
@@ -13052,15 +13739,28 @@ static void render_frame_impl(void)
     /* Render-to-texture pre-pass: make sure an offscreen RT resource exists for
      * every non-display surface targeted this frame (so draws binding it as a
      * texture can resolve to it below, whatever the op order). */
+    RF_CK(8);   /* everything above, from the GPU-idle work to the debug filters */
     for (int _i = 0; _i < MAX_OFF_RTS; _i++) s_d3d.off_rt[_i].used = 0;
     for (u32 _d = 0; _d < s_rb.count && _d < MAX_DRAWS; _d++) {
         D3D12DrawRecord* dr = &s_rb.draws[_d];
-        if (dr->is_vp && dr->rt_off)
+        if (dr->is_vp && dr->rt_off) {
+            const double _rt0 = perf_on() ? perf_now() : 0.0;
+            s_rtg_wait = s_rtg_create = s_rtg_fill = 0.0; s_rtg_mode = 0;
             off_rt_get(dr->rt_off, dr->rt_w, dr->rt_h, dr->rt_fmt);
+            if (perf_on() && perf_now() - _rt0 > 0.002) {
+                static int _n = 0;
+                if (_n++ < 400) fprintf(stderr, "[RT-SLOW] tick=%llu %.1fms off=0x%08X %ux%u fmt=0x%X res-scale %.2f | gpu-wait %.1f %s %.1f %s %.1f%c",
+                                        (unsigned long long)GetTickCount64(), (perf_now() - _rt0) * 1000.0,
+                                        dr->rt_off, dr->rt_w, dr->rt_h, dr->rt_fmt, s_rs,
+                                        s_rtg_wait * 1000.0, (s_rtg_mode & 1) ? "from-pool" : "create", s_rtg_create * 1000.0,
+                                        (s_rtg_mode & 2) ? "clear" : "copy", s_rtg_fill * 1000.0, 10);
+            }
+        }
         for (int _m = 0; _m < 3; _m++)
             if (dr->is_vp && dr->rt_mrt[_m])
                 off_rt_get(dr->rt_mrt[_m], dr->rt_w, dr->rt_h, dr->rt_fmt);
     }
+    RF_CK(9);   /* render-target pass (off_rt_get) */
     zconv_plan();   /* after the RT pass: it adds a surface at the zeta offset */
 
     /* Per-frame VP textures + guest-FP pipelines: for each VP draw, upload the
@@ -13068,6 +13768,7 @@ static void render_frame_impl(void)
      * animates so contents re-upload every frame) and pre-build its FP PSO.
      * A texture whose offset matches an offscreen RT samples the RT directly
      * (tex_slot 1000+idx) -- no guest-memory upload. */
+    RF_CK(4);   /* setup before the prepass (pso drain/save, vertex textures...) */
     double _pre0 = perf_on() ? perf_now() : 0.0;
     for (int _i = 0; _i < VP_TEX_SLOTS; _i++) s_d3d.vp_tex[_i].used = 0;
     s_srv_last_win = -1;
@@ -13115,6 +13816,7 @@ static void render_frame_impl(void)
         fp_async_drain();
     }
     if (perf_on()) s_perf_pre += perf_now() - _pre0;
+    RF_CK(5);   /* prepass */
     /* Set render target + depth */
     s_d3d.cmd_list->lpVtbl->OMSetRenderTargets(s_d3d.cmd_list, 1, &rtv_handle, FALSE, &dsv_handle);
 
@@ -13241,6 +13943,7 @@ static void render_frame_impl(void)
     }
 
     frame_detail_tag(FD_SETUP);
+    RF_CK(6);   /* legacy pass */
     /* VP pass: real decompiled vertex program + atlas alpha-test PS. Feeds raw
      * float4 attrib0 from vp_vb and the vp_c[] constant bank. */
     if (s_d3d.vp_ready && s_rb.count > 0) {
@@ -13368,6 +14071,7 @@ static void render_frame_impl(void)
                         const double tw = perf_now();
                         fp_async_wait_for(draw_wait_left);
                         draw_wait_left -= perf_now() - tw;
+                        s_perf_fpwait += perf_now() - tw;
                         fp_async_drain();
                     }
                 }
@@ -13687,6 +14391,7 @@ static void render_frame_impl(void)
                     const double tw = perf_now();
                     fp_async_wait_for(draw_wait_left);
                     draw_wait_left -= perf_now() - tw;
+                    s_perf_fpwait += perf_now() - tw;
                     fp_async_drain();
                     dpso = vp_get_fp_pso(dr->vs_idx, dr->fp_addr, dr->blend_key, dr_num_rts(dr),
                                          dr->rt_off ? rsx_surface_dxgi(dr->rt_fmt)
@@ -13963,6 +14668,7 @@ static void render_frame_impl(void)
                 d+=batch_count-1;
             }
             if (perf_on()) { const double _d = perf_now() - _rec0; s_perf_gpu += _d; s_perf_rec += _d; }   /* record time */
+            RF_CK(7);   /* VP pass (record) */
             /* Leave the backbuffer bound for the dump/present epilogue. */
             if (cur_rt >= 0) {
                 s_d3d.cmd_list->lpVtbl->OMSetRenderTargets(s_d3d.cmd_list, 1, &rtv_handle, FALSE, &dsv_handle);
@@ -13976,16 +14682,55 @@ static void render_frame_impl(void)
     if (perf_on()) {
         double el = perf_now() - _rf0;
         s_perf_rf += el;
-        if (el > 0.050) {
+        if (el > perf_hitch_s()) {
             static int hn = 0;
-            if (hn++ < 200)
-                fprintf(stderr, "[RENDER-HITCH] %.1fms draws=%u | gpu-wait %.1f pso-drain/save %.1f"
+            if (hn++ < 3000)
+                fprintf(stderr, "[RENDER-HITCH] tick=%llu %.1fms draws=%u | new-tex %d (create %.1f) slot-reuse-waits %d (%.1f) decode %.1f"
+                        " | gpu-wait %.1f pso-drain/save %.1f"
                         " prepass %.1f (tex %.1f in %d uploads, srv %.1f, pso %.1f) | rest %.1f%c",
-                        el * 1000.0, s_rb.count, (s_perf_gpu - _h_gpu) * 1000.0, _h_misc * 1000.0,
+                        (unsigned long long)GetTickCount64(),
+                        el * 1000.0, s_rb.count,
+                        s_up_fresh_n - _h_upn, (s_up_create_s - _h_upc) * 1000.0,
+                        s_up_wait_n - _h_upwn, (s_up_wait_s - _h_upw) * 1000.0,
+                        (s_up_decode_s - _h_upd) * 1000.0,
+                        (s_perf_gpu - _h_gpu) * 1000.0, _h_misc * 1000.0,
                         (s_perf_pre - _h_pre) * 1000.0, (s_perf_tex - _h_tex) * 1000.0,
                         s_perf_ntex - _h_ntex, (s_perf_srv - _h_srv) * 1000.0,
                         (s_perf_pso - _h_pso) * 1000.0,
                         (el - (s_perf_gpu - _h_gpu) - _h_misc - (s_perf_pre - _h_pre)) * 1000.0, 10);
+            /* The same frame's record loop, step by step (PT_MARK), and what
+             * is left outside it: where "rest" above goes. */
+            if (hn <= 3000) {
+                double st[8], loop = 0.0;
+                for (int k = 0; k < 8; k++) { st[k] = pt_ms(s_pt[k] - _h_pt[k]); loop += st[k]; }
+                fprintf(stderr, "[RENDER-HITCH-REC] tick=%llu record-loop %.1f: pre %.1f prepass %.1f pso %.1f setpso %.1f vp %.1f tex %.1f const %.1f draw %.1f"
+                        " | shader-wait %.1f draws-skipped %ld | outside-loop %.1f | tex-from-pool %d%c",
+                        (unsigned long long)GetTickCount64(), loop,
+                        st[0], st[1], st[2], st[3], st[4], st[5], st[6], st[7],
+                        (s_perf_fpwait - _h_fpw) * 1000.0, (long)(s_fp_drawn_skips - _h_skips),
+                        el * 1000.0 - (s_perf_gpu - _h_gpu) * 1000.0 - _h_misc * 1000.0 - loop,
+                        s_up_pool_n - _h_uppool, 10);
+                /* The whole frame by checkpoint (RF_CK): a stage that did
+                 * not run this frame shows 0. */
+                static const char* const ck_name[8] = { "", "pose-early", "gpu-wait", "pose+fsr",
+                                                        "setup", "prepass", "legacy", "vp-pass" };
+                double seg[8] = {0}, lastc = _rf0;
+                for (int k = 1; k < 8; k++)
+                    if (s_ck[k] >= lastc) { seg[k] = (s_ck[k] - lastc) * 1000.0; lastc = s_ck[k]; }
+                fprintf(stderr, "[RENDER-HITCH-STAGES] tick=%llu %s %.1f | %s %.1f | %s %.1f | %s %.1f | %s %.1f | %s %.1f | %s %.1f | after %.1f%c",
+                        (unsigned long long)GetTickCount64(),
+                        ck_name[1], seg[1], ck_name[2], seg[2], ck_name[3], seg[3], ck_name[4], seg[4],
+                        ck_name[5], seg[5], ck_name[6], seg[6], ck_name[7], seg[7],
+                        (perf_now() - lastc) * 1000.0, 10);
+                /* "setup" (pose+fsr .. prepass) split: before the RT pass / the
+                 * RT pass / after it. */
+                if (s_ck[8] >= s_ck[3] && s_ck[9] >= s_ck[8] && s_ck[4] >= s_ck[9])
+                    fprintf(stderr, "[RENDER-HITCH-SETUP] tick=%llu misc %.1f | rt-writeback %.1f | reset %.1f | texpack %.1f | atlas+debug %.1f | rt-pass %.1f | zconv-plan %.1f%c",
+                            (unsigned long long)GetTickCount64(), (s_ck[10] - s_ck[3]) * 1000.0,
+                            (s_ck[11] - s_ck[10]) * 1000.0, (s_ck[12] - s_ck[11]) * 1000.0,
+                            (s_ck[13] - s_ck[12]) * 1000.0, (s_ck[8] - s_ck[13]) * 1000.0,
+                            (s_ck[9] - s_ck[8]) * 1000.0, (s_ck[4] - s_ck[9]) * 1000.0, 10);
+            }
         }
     }
     /* MEMPEEK=<hex addr>:<n>: n big-endian floats at a guest address each frame,
@@ -14089,6 +14834,7 @@ static void render_frame_impl(void)
               /* Also kept in perf-log.txt (appended): run-log.txt is rewritten when the
                * launcher comes back, which lost the lines (tools/analisar_desempenho.py). */
               { static FILE* pl = NULL; if (!pl) pl = fopen("perf-log.txt", "a"); if (pl) { fputs(perf_line, pl); fflush(pl); } } }
+            tex_pool_report();
             { extern double g_gcm_fifo_secs;
               fprintf(stderr, "[PERF-FIFO] drain %.2fs (%.0f%% of wall, includes catch-up presents)%c",
                       g_gcm_fifo_secs, 100.0 * g_gcm_fifo_secs / fr, 10);
@@ -14416,6 +15162,7 @@ skip_dump_consider: ;
     s_d3d.cmd_list->lpVtbl->Close(s_d3d.cmd_list);
     ID3D12CommandList* cmd_lists[] = {(ID3D12CommandList*)s_d3d.cmd_list};
     s_d3d.cmd_queue->lpVtbl->ExecuteCommandLists(s_d3d.cmd_queue, 1, cmd_lists);
+    off_rt_writeback_submitted();
     mc_submit(s_d3d.cmd_queue);
     shot_finish();
     frame_profile_mark(FP_SUBMIT);
@@ -14661,6 +15408,17 @@ skip_dump_consider: ;
     }
 
     s_d3d.frame_count++;
+    /* PERF=1: a gap between two presented frames longer than PERF_HITCH_MS
+     * (default 50). Unlike [RENDER-HITCH] it also catches a stall on the
+     * game's side, where the render thread had nothing to draw. */
+    if (perf_on() && s_rb.present) {
+        static double last_p = 0.0; static int gn = 0;
+        const double now_p = perf_now();
+        if (last_p > 0.0 && now_p - last_p > perf_hitch_s() && gn++ < 3000)
+            fprintf(stderr, "[PRESENT-GAP] tick=%llu %.1fms between frames%c",
+                    (unsigned long long)GetTickCount64(), (now_p - last_p) * 1000.0, 10);
+        last_p = now_p;
+    }
     /* CV_STATS=1: one light line every 5 s for A/B comparisons (FPS, worst
      * frame, frames over 20 ms, draws skipped for a missing pipeline, the
      * shader preload). Nothing else is measured per frame. */
