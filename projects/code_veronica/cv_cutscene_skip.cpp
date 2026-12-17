@@ -576,18 +576,15 @@ static bool labSkip90B(){
     static const unsigned char ending1[]={
         0xF9,0,0x3C,0x18,1,0x36,0,0,0,0,0x14,0x12,1,0x64,0x34,0xAF,0x0A,0x0B,1,0x69,0x29,1,0,0x69,0x17,1,0,0x64,0x80,0xFF
     };
-    static const unsigned char ending2[]={
-        0x64,0x34,0x69,0x29,1,0,0x69,0x17,1,0,0x64,0x80,0x20,0,1,1,0x13,1,0,0,0x12,1,5,5,0x1D,0,0,1,5,0x0E,0,0,0,1,5,6,0x1E
-    };
     static const unsigned char ending3[]={
         0xFD,0x12,1,0x13,1,0,0,0x64,0x80,5,5,0x1D,0,0,1,0xFF
     };
     uint32_t pc=0;bool matched=false;
     if((labWord(t0+4)&0x01000000u)&&labWord(t0+8)==player){
         pc=labWord(t0+12);
-        if(labReadable(pc,160+sizeof ending2))
+        if(labReadable(pc,160+sizeof ending1))
             for(unsigned i=0;i<160;++i)
-                if(!memcmp(vm_base+pc+i,ending1,sizeof ending1)||!memcmp(vm_base+pc+i,ending2,sizeof ending2)){matched=true;break;}
+                if(!memcmp(vm_base+pc+i,ending1,sizeof ending1)){matched=true;break;}
     }
     if(!matched&&(labWord(t1+4)&0x01000000u)&&labWord(t1+8)==player){
         pc=labWord(t1+12);
