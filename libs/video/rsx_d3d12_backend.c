@@ -3332,6 +3332,49 @@ typedef struct {
 /* Kept containers are capped by memory too (staging + image, counted as
  * twice the staging size): 192 MB, so large 1280x720 targets cannot pile up. */
 #define TEX_POOL_BYTES (192ull << 20)
+/* Memory gate (v2.7.4). The pools below keep idle textures and targets so a
+ * new room does not create them again; on a card with little video memory
+ * left that keeping must give way. Windows is asked (at most every 0.5 s)
+ * how much of its video memory budget the game still has free:
+ *   level 2, plenty (>= 768 MB free): everything as designed;
+ *   level 1, tight  (384-768 MB): no prefill, pools at half their caps;
+ *   level 0, low    (< 384 MB): nothing kept, the pools are emptied --
+ *   the game then behaves as v2.7.2 did (creates on demand).
+ * Going back up needs 128 MB more than going down, so it does not flap.
+ * Integrated GPUs report their shared budget here, which works the same.
+ * CV_VRAM_FREE_MB=<n> fakes the free figure, to test the levels. */
+static double vram_used_mb(double* budget_mb);
+static double s_pm_at = -1.0, s_pm_free = -1.0;
+static int    s_pm_level = 2, s_pm_drops = 0;
+static int pool_mem_level(void)
+{
+    const double now = perf_now();
+    if (s_pm_at >= 0.0 && now - s_pm_at < 0.5) return s_pm_level;
+    s_pm_at = now;
+    double free_mb;
+    const char* ov = getenv("CV_VRAM_FREE_MB");
+    if (ov && *ov) free_mb = atof(ov);
+    else {
+        double budget = 0.0; const double used = vram_used_mb(&budget);
+        if (used < 0.0 || budget <= 0.0) { s_pm_free = -1.0; return s_pm_level = 2; }   /* unknown: as before */
+        free_mb = budget - used;
+    }
+    s_pm_free = free_mb;
+    const int up = (s_pm_level < 2) ? 128 : 0;   /* hysteresis on the way up */
+    int lv = free_mb >= 768.0 + up ? 2 : free_mb >= 384.0 + (s_pm_level < 1 ? 128 : 0) ? 1 : 0;
+    if (lv > s_pm_level + 1) lv = s_pm_level + 1;  /* climb one level at a time */
+    if (lv < s_pm_level) {
+        s_pm_drops++;
+        fprintf(stderr, "[POOL-MEM] %.0f MB of video memory free: pools now %s%c",
+                free_mb, lv == 1 ? "at half size, no prefill" : "off (nothing kept)", 10);
+    }
+    return s_pm_level = lv;
+}
+static u64 tex_pool_cap(void)
+{
+    const int l = pool_mem_level();
+    return l == 2 ? TEX_POOL_BYTES : l == 1 ? TEX_POOL_BYTES / 2 : 0;
+}
 static TexPoolEnt  s_tpool[TEX_POOL_MAX];
 static u32         s_tpool_n = 0;
 static u64         s_tpool_bytes = 0;
@@ -3350,7 +3393,7 @@ static void tex_pool_put(ID3D12Resource* res, ID3D12Resource* up, u64 up_bytes,
                          u32 w, u32 h, DXGI_FORMAT fmt, int nlev, int cube)
 {
     const u32 fi = s_d3d.frame_index;
-    if (res && up && tex_pool_on()) {
+    if (res && up && tex_pool_on() && tex_pool_cap()) {
         if (s_tpool_pend_n[fi] == s_tpool_pend_cap[fi]) {
             u32 cap = s_tpool_pend_cap[fi] ? s_tpool_pend_cap[fi] * 2 : 64;
             TexPoolEnt* p = (TexPoolEnt*)realloc(s_tpool_pend[fi], cap * sizeof(*p));
@@ -3367,18 +3410,30 @@ static void tex_pool_put(ID3D12Resource* res, ID3D12Resource* up, u64 up_bytes,
     defer_release(up);
 }
 /* Frame slot fi's fence has passed: what it dropped is idle on the GPU. */
+static void rt_pool_trim(void);
 static void tex_pool_ripen(u32 fi)
 {
+    const u64 cap = tex_pool_cap();
+    /* Less video memory free than before: give the kept ones back first. */
+    while (s_tpool_n && s_tpool_bytes > cap) {
+        s_tpool_bytes -= s_tpool[0].up_bytes * 2u;
+        s_tpool[0].res->lpVtbl->Release(s_tpool[0].res);
+        s_tpool[0].up->lpVtbl->Release(s_tpool[0].up);
+        s_srv_cache_stale = 1;
+        memmove(s_tpool, s_tpool + 1, (s_tpool_n - 1) * sizeof(*s_tpool));
+        s_tpool_n--;
+    }
+    rt_pool_trim();
     for (u32 i = 0; i < s_tpool_pend_n[fi]; i++) {
         TexPoolEnt* e = &s_tpool_pend[fi][i];
         const u64 eb = e->up_bytes * 2u;
-        if (eb > TEX_POOL_BYTES) {   /* too big to keep at all */
+        if (eb > cap) {   /* too big to keep at all (or nothing kept now) */
             e->res->lpVtbl->Release(e->res); e->up->lpVtbl->Release(e->up);
             s_srv_cache_stale = 1;
             continue;
         }
         /* full (count or memory): let the oldest go. Idle on the GPU. */
-        while (s_tpool_n && (s_tpool_n == TEX_POOL_MAX || s_tpool_bytes + eb > TEX_POOL_BYTES)) {
+        while (s_tpool_n && (s_tpool_n == TEX_POOL_MAX || s_tpool_bytes + eb > cap)) {
             s_tpool_bytes -= s_tpool[0].up_bytes * 2u;
             s_tpool[0].res->lpVtbl->Release(s_tpool[0].res);
             s_tpool[0].up->lpVtbl->Release(s_tpool[0].up);
@@ -3537,9 +3592,11 @@ static void tsb_frame(void)
 {
     if (!s_tsb_state) tsb_load();
     const double t0 = perf_now();
+    /* No prefill unless video memory is plentiful (see pool_mem_level). */
+    if (s_tsb_plan_i < s_tsb_plan_n && pool_mem_level() < 2) s_tsb_plan_i = s_tsb_plan_n;
     while (s_tsb_plan_i < s_tsb_plan_n && perf_now() - t0 < 0.0015) {
         const TsbEnt* p = &s_tsb_plan[s_tsb_plan_i++];
-        if (s_tpool_n >= TEX_POOL_MAX || s_tpool_bytes + p->up * 2u > TEX_POOL_BYTES) { s_tsb_plan_i = s_tsb_plan_n; break; }
+        if (s_tpool_n >= TEX_POOL_MAX || s_tpool_bytes + p->up * 2u > tex_pool_cap()) { s_tsb_plan_i = s_tsb_plan_n; break; }
         D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
         D3D12_RESOURCE_DESC td = {0};
         td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
@@ -3606,15 +3663,34 @@ static u32 rt_bpp(u32 dxgi)
     return dxgi == (u32)DXGI_FORMAT_R16G16B16A16_FLOAT ? 8u :
            dxgi == (u32)DXGI_FORMAT_R32G32B32A32_FLOAT ? 16u : 4u;
 }
+static u64 rt_pool_cap(void)
+{
+    const int l = pool_mem_level();
+    return l == 2 ? RT_POOL_BYTES : l == 1 ? RT_POOL_BYTES / 2 : 0;
+}
+/* Once a frame (from tex_pool_ripen): over the current cap, the oldest kept
+ * targets go. They are idle on the GPU; defer_release keeps the usual path. */
+static void rt_pool_trim(void)
+{
+    const u64 cap = rt_pool_cap();
+    while (s_rtpool_n && s_rtpool_bytes > cap) {
+        defer_release(s_rtpool[0].res);
+        defer_release(s_rtpool[0].up);
+        s_rtpool_bytes -= s_rtpool[0].bytes;
+        memmove(s_rtpool, s_rtpool + 1, (s_rtpool_n - 1) * sizeof(*s_rtpool));
+        s_rtpool_n--;
+    }
+}
 /* Drop r's image + staging (the GPU is idle): into the pool, or released. */
 static void rt_pool_put(OffRT* r)
 {
-    if (r->res && rt_pool_on()) {
+    const u64 cap = rt_pool_cap();
+    if (r->res && rt_pool_on() && cap) {
         const u32 bpp = rt_bpp(r->dxgi);
         const u64 b = (u64)r->pw * r->ph * bpp +
                       (r->up ? (u64)((r->pw * bpp + 255) & ~255u) * r->ph : 0);
-        if (b <= RT_POOL_BYTES / 2) {
-            while (s_rtpool_n && (s_rtpool_n == RT_POOL_MAX || s_rtpool_bytes + b > RT_POOL_BYTES)) {
+        if (b <= cap / 2) {
+            while (s_rtpool_n && (s_rtpool_n == RT_POOL_MAX || s_rtpool_bytes + b > cap)) {
                 defer_release(s_rtpool[0].res);
                 defer_release(s_rtpool[0].up);
                 s_rtpool_bytes -= s_rtpool[0].bytes;
@@ -3716,10 +3792,11 @@ static void rtb_frame(void)
 {
     if (!s_rtb_state) rtb_load();
     const double t0 = perf_now();
+    if (s_rtb_plan_i < s_rtb_plan_n && pool_mem_level() < 2) s_rtb_plan_i = s_rtb_plan_n;
     while (s_rtb_plan_i < s_rtb_plan_n && perf_now() - t0 < 0.0015) {
         const RtbEnt* p = &s_rtb_plan[s_rtb_plan_i++];
         const u64 b = (u64)p->pw * p->ph * rt_bpp(p->dxgi);
-        if (s_rtpool_n >= RT_POOL_MAX || s_rtpool_bytes + b > RT_POOL_BYTES) { s_rtb_plan_i = s_rtb_plan_n; break; }
+        if (s_rtpool_n >= RT_POOL_MAX || s_rtpool_bytes + b > rt_pool_cap()) { s_rtb_plan_i = s_rtb_plan_n; break; }
         D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
         D3D12_RESOURCE_DESC td = {0};
         td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
@@ -3790,6 +3867,9 @@ static void tex_pool_report(void)
             s_tsb_n, s_tsb_made, s_tsb_plan_n, s_rtb_n, s_rtb_made, s_rtb_plan_n, 10);
     fprintf(stderr, "[WB-NOWAIT] %s | brightness reads moved one frame later: %d%c",
             (s_wbf ? "on" : "OFF (CV_WB_NOWAIT=0)"), s_wb_late, 10);
+    fprintf(stderr, "[POOL-MEM] level %d (%s) | free %.0f MB | drops %d | caps tex %.0f MB, rt %.0f MB%c",
+            s_pm_level, s_pm_level == 2 ? "plenty" : s_pm_level == 1 ? "tight" : "low, pools off",
+            s_pm_free, s_pm_drops, tex_pool_cap() / (1024.0 * 1024.0), rt_pool_cap() / (1024.0 * 1024.0), 10);
 }
 
 static int s_in_flight_pipe = 0;
