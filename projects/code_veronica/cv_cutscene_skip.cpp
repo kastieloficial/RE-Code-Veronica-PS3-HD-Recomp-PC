@@ -1454,10 +1454,10 @@ static bool labSkip10D(){
     const uint32_t timer=labWord(sys+0x1B170),flags=labWord(sys+0x78);
     const bool timed=room==0x010D0000u&&timer==2u&&(flags==0x00100000u||flags==0x00900000u);
     if(labDoorArmed||(room!=0x010D0000&&room!=0x010D0100)||!(f74&4u)||!((f70&4u)||(f70&0x01000000u))||
-       (f70&0x200u)||labWord(sys+0x1B130)||(timer&&!timed))return false;
+       labWord(sys+0x1B130)||(timer&&!timed))return false;
     if(!(labWord(thread+4)&0x01000000u)||labWord(thread+8)!=labWord(CV_SCENE_ACTOR))return false;
     bool matched=false,transfer=false;
-    if(timed){
+    if(timed&&!(f70&0x200u)){
         static const unsigned char timedEnding[]={
             0x39,1,1,0,0x39,0,3,0,0x13,1,0,0,0x0A,7,1,0,0x0B,2,1,0,0x12,1,
             0x69,0x17,1,0,0x69,0x29,1,0,0x64,0x80,1,0x0E,4,1,1,3,0,0,
@@ -1465,8 +1465,10 @@ static bool labSkip10D(){
         };
         for(unsigned i=0;i<512;++i)if(labReadable(pc+i,sizeof timedEnding)&&!memcmp(vm_base+pc+i,timedEnding,sizeof timedEnding)){matched=true;break;}
     }else if(room==0x010D0000){
-        static const unsigned char ending[]={0x39,1,1,0,0x39,0,3,0,0x13,1,0,0,0x0A,7,1,0,0x0B,2,1,0,0x12,1,0x69,0x17,1,0,0x69,0x29,1,0,0x64,0x80,1,0x0E,4,1,1,3,0,0,5,6,0x16,0,0,0,3,0,0xFF};
-        for(unsigned i=0;i<512;++i)if(labReadable(pc+i,sizeof ending)&&!memcmp(vm_base+pc+i,ending,sizeof ending)){matched=true;break;}
+        if(!(f70&0x200u)){
+            static const unsigned char ending[]={0x39,1,1,0,0x39,0,3,0,0x13,1,0,0,0x0A,7,1,0,0x0B,2,1,0,0x12,1,0x69,0x17,1,0,0x69,0x29,1,0,0x64,0x80,1,0x0E,4,1,1,3,0,0,5,6,0x16,0,0,0,3,0,0xFF};
+            for(unsigned i=0;i<512;++i)if(labReadable(pc+i,sizeof ending)&&!memcmp(vm_base+pc+i,ending,sizeof ending)){matched=true;break;}
+        }
         if(!matched){
             static const unsigned char nextRoom[]={0x33,0,0,0x41,1,0x0E,0,0x10,0xFF,0,0,0,0x65,1,0,0,0x19,0,1,0xE5};
             for(unsigned i=0;i<512;++i){
@@ -1479,7 +1481,7 @@ static bool labSkip10D(){
             }
         }
     }
-    if(!matched){
+    if(!matched&&!(f70&0x200u)){
         static const unsigned char ending1[]={0x0A,0x1E,1,0,0x0A,0x1F,1,0,0x0A,0x15,1,0,0x0B,3,1,0,0x12,1,0x69,0x17,1,0,0x69,0x29,1,0,0x64,0x80,0xFF};
         static const unsigned char ending2[]={0x39,1,1,0,0x39,0,3,0,0x0A,7,1,0,0x0B,2,1,0,0x12,1,0x69,0x17,1,0,0x69,0x29,1,0,0x64,0x80,0xFF};
         for(unsigned i=0;i<512;++i)if((labReadable(pc+i,sizeof ending1)&&!memcmp(vm_base+pc+i,ending1,sizeof ending1))||(labReadable(pc+i,sizeof ending2)&&!memcmp(vm_base+pc+i,ending2,sizeof ending2))){matched=true;break;}
