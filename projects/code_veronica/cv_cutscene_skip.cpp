@@ -180,7 +180,7 @@ int cv_cutscene_skip_active(){
         ((f70&0x200u)||(tasks&0x200u)||controlReturned);
     // rm_602 hands off to a message before returning to gameplay.
     const bool room602Handoff=labDoorRoom==0x06020000u&&room==labDoorRoom&&
-        f74==0x00000850u&&tasks==0x00700340u&&labWord(sys+0x78)==0x08600000u;
+        ((f70&0x200u)||((f74&0x850u)==0x850u&&tasks==0x00700340u));
     const bool room700Handoff=labDoorRoom==0x07000000u&&room==labDoorRoom&&
         controlReturned&&(f74&7u)==1u&&tasks==0x00700040u;
     const bool room70BOr710Transfer=((labDoorRoom&0xFFFF0000u)==0x070B0000u||(labDoorRoom&0xFFFF0000u)==0x07100000u)&&
@@ -771,15 +771,9 @@ static bool labSkipChapter7(){
     const bool room700=room==0x07000000u;
     const bool room706=room==0x07060200u;
     if(labDoorArmed||(!room700&&!room706&&room!=0x07080300u))return false;
-    const uint32_t cameraMask=room==0x07080300u?0x10000200u:0x10000000u;
-    const uint32_t camera=room700?0x3004u:(room706?0x0204u:0x0104u);
-    const uint32_t flags78=labWord(sys+0x78);
-    // rm_706 uses the same camera script with or without this bit after reset.
-    const bool matchesFlags=room706?(flags78&~0x01000000u)==0x00100000u:
-        flags78==(room700?0u:0x21400000u);
-    if((labWord(sys+0x74)&~cameraMask)!=camera||
+    if((labWord(sys+0x74)&7u)!=4u||
        (labWord(sys+0x70)&0x01000200u)!=0x01000000u||
-       !matchesFlags||labWord(sys+0x1B130)||labWord(sys+0x1B170))return false;
+       labWord(sys+0x1B130)||labWord(sys+0x1B170))return false;
 
     static const unsigned char ending700[]={
         0x69,0x29,1,0,0x69,0x17,1,0,0x64,0x80,0x12,1,0xFF,0,0,0,
@@ -815,8 +809,8 @@ static bool labSkip606(){
     constexpr uint32_t room=0x06060200u;
     if(labDoorArmed||labWord(CV_SRT_ROOM)!=room||
        (labWord(sys+0x74)&7u)!=4u||(labWord(sys+0x70)&0x01000200u)!=0x01000000u||
-       labWord(sys+0x78)!=0x00100000u||labWord(sys+0x1B130)||labWord(sys+0x1B170)||
-       labWord((CV_SKIP_VM_TASKS+4u))!=0x01000000u||labWord((CV_SKIP_VM_TASKS+8u))!=labWord(CV_SCENE_ACTOR))return false;
+       labWord(sys+0x1B130)||labWord(sys+0x1B170)||
+       !(labWord((CV_SKIP_VM_TASKS+4u))&0x01000000u)||labWord((CV_SKIP_VM_TASKS+8u))!=labWord(CV_SCENE_ACTOR))return false;
     static const unsigned char ending[]={
         0x05,0x06,0x1A,0,0,0,0x05,0x05,0x1D,0,0,1,
         0x13,1,0,0,0x12,1,0xFF,0,0,0
@@ -837,9 +831,8 @@ static bool labSkip602(){
     const uint32_t sys=labWord(CV_SCENE_SYSTEM),pc=labWord((CV_SKIP_VM_TASKS+12u));
     constexpr uint32_t room=0x06020000u;
     if(labDoorArmed||labWord(CV_SRT_ROOM)!=room||
-       (labWord(sys+0x74)&~0x10000000u)!=0x44u||
+       (labWord(sys+0x74)&7u)!=4u||
        (labWord(sys+0x70)&0x204u)!=4u||
-       (labWord(sys+0x78)&~0x04000000u)!=0x00600000u||
        labWord(sys+0x1B130)||labWord(sys+0x1B170)||
        !(labWord((CV_SKIP_VM_TASKS+4u))&0x01000000u))return false;
     static const unsigned char sequence[]={
@@ -861,8 +854,7 @@ static bool labSkip602(){
 static bool labSkip604(){
     const uint32_t sys=labWord(CV_SCENE_SYSTEM),pc=labWord((CV_SKIP_VM_TASKS+12u));
     if(labDoorArmed||labWord(CV_SRT_ROOM)!=0x06040000u||
-       (labWord(sys+0x74)&7u)!=4u||!(labWord(sys+0x70)&0x01000000u)||
-       (labWord(sys+0x78)&~0x00800000u)!=0x20000000u||
+       (labWord(sys+0x74)&7u)!=4u||(labWord(sys+0x70)&0x01000200u)!=0x01000000u||
        labWord(sys+0x1B130)||labWord(sys+0x1B170)||
        !(labWord((CV_SKIP_VM_TASKS+4u))&0x01000000u)||labWord((CV_SKIP_VM_TASKS+8u))!=labWord(CV_SCENE_ACTOR))return false;
 
@@ -884,14 +876,14 @@ static bool labSkip604(){
 }
 static bool labSkip605Variant3(){
     const uint32_t sys=labWord(CV_SCENE_SYSTEM),pc=labWord((CV_SKIP_VM_TASKS+12u));
-    const uint32_t flags=labWord(sys+0x78)&~0x00400000u,owner=labWord((CV_SKIP_VM_TASKS+8u));
+    const uint32_t owner=labWord((CV_SKIP_VM_TASKS+8u));
     if(labDoorArmed||labWord(CV_SRT_ROOM)!=0x06050300u||
-       !(labWord(sys+0x74)&4u)||!(labWord(sys+0x70)&4u)||
+       !(labWord(sys+0x74)&4u)||(labWord(sys+0x70)&0x204u)!=4u||
        labWord(sys+0x1B130)||labWord(sys+0x1B170)||
        !(labWord((CV_SKIP_VM_TASKS+4u))&0x01000000u))return false;
 
-    const bool first=flags==0x01800000u&&owner&&owner!=labWord(CV_SCENE_ACTOR);
-    const bool second=(flags==0x01800001u||flags==0x05800000u)&&owner==labWord(CV_SCENE_ACTOR);
+    const bool first=owner&&owner!=labWord(CV_SCENE_ACTOR);
+    const bool second=owner==labWord(CV_SCENE_ACTOR);
     if(!first&&!second)return false;
     static const unsigned char firstEnding[]={
         0x13,1,0,0,0x65,0,0,0,0x64,0x83,1,0,0x64,0x80,0x24,0,0,1,
@@ -918,11 +910,8 @@ static bool labSkip605Variant3(){
 }
 static bool labSkip607(){
     const uint32_t sys=labWord(CV_SCENE_SYSTEM),pc=labWord((CV_SKIP_VM_TASKS+12u));
-    const uint32_t flags=labWord(sys+0x78);
-    const bool later=flags==0x0E200000u;
     if(labDoorArmed||labWord(CV_SRT_ROOM)!=0x06070000u||
-       (labWord(sys+0x74)&7u)!=4u||!(labWord(sys+0x70)&4u)||
-       (!later&&flags!=0x00200000u&&flags!=0x02200000u)||
+       (labWord(sys+0x74)&7u)!=4u||(labWord(sys+0x70)&0x204u)!=4u||
        labWord(sys+0x1B130)||labWord(sys+0x1B170)||
        !(labWord((CV_SKIP_VM_TASKS+4u))&0x01000000u))return false;
     static const unsigned char ending[]={
@@ -933,12 +922,12 @@ static bool labSkip607(){
         0x65,0,0,0,0x64,0x34,0x64,0x80,0x24,0,0,1,
         0x20,0,1,1,0x20,1,1,1,0x20,2,1,1,0x13,1,0,0,0xFF,0,0,0
     };
-    const auto* signature=later?laterEnding:ending;
-    const unsigned length=later?sizeof laterEnding:sizeof ending;
-    if(!labReadable(pc,192+length))return false;
     bool matched=false;
-    for(unsigned i=0;i<192;++i){
-        if(!memcmp(vm_base+pc+i,signature,length)){matched=true;break;}
+    for(unsigned i=0;i<384;++i){
+        if((labReadable(pc+i,sizeof ending)&&!memcmp(vm_base+pc+i,ending,sizeof ending))||
+           (labReadable(pc+i,sizeof laterEnding)&&!memcmp(vm_base+pc+i,laterEnding,sizeof laterEnding))){
+            matched=true;break;
+        }
     }
     if(!matched)return false;
     labDoorRoom=0x06070000u;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
@@ -948,8 +937,8 @@ static bool labSkip607(){
 static bool labSkip605(){
     const uint32_t sys=labWord(CV_SCENE_SYSTEM),pc=labWord((CV_SKIP_VM_TASKS+12u));
     if(labDoorArmed||labWord(CV_SRT_ROOM)!=0x06050200u||
-       (labWord(sys+0x74)&7u)!=4u||!(labWord(sys+0x70)&4u)||
-       (labWord(sys+0x78)&0x01800000u)!=0x01800000u||labWord(sys+0x1B130)||labWord(sys+0x1B170)||
+       (labWord(sys+0x74)&7u)!=4u||(labWord(sys+0x70)&0x204u)!=4u||
+       labWord(sys+0x1B130)||labWord(sys+0x1B170)||
        !(labWord((CV_SKIP_VM_TASKS+4u))&0x01000000u)||labWord((CV_SKIP_VM_TASKS+8u))!=labWord(CV_SCENE_ACTOR))return false;
     static const unsigned char ending[]={
         5,6,0x1A,0,0,0,5,5,0x1D,0,0,1,0x2A,1,0,0,0x12,1,
@@ -988,8 +977,7 @@ static bool labSkip608(){
 static bool labSkip603(){
     const uint32_t sys=labWord(CV_SCENE_SYSTEM),pc=labWord((CV_SKIP_VM_TASKS+12u));
     if(labDoorArmed||labWord(CV_SRT_ROOM)!=0x06030100u||
-       (labWord(sys+0x74)&7u)!=4u||!(labWord(sys+0x70)&0x01000000u)||
-       (labWord(sys+0x78)&0x7FFFFFFFu)!=0x00200000u||
+       (labWord(sys+0x74)&7u)!=4u||(labWord(sys+0x70)&0x01000200u)!=0x01000000u||
        labWord(sys+0x1B130)||labWord(sys+0x1B170)||
        !(labWord((CV_SKIP_VM_TASKS+4u))&0x01000000u)||labWord((CV_SKIP_VM_TASKS+8u))!=labWord(CV_SCENE_ACTOR))return false;
 
@@ -1008,10 +996,8 @@ static bool labSkip603(){
 }
 static bool labSkip501(){
     const uint32_t sys=labWord(CV_SCENE_SYSTEM),pc=labWord((CV_SKIP_VM_TASKS+12u));
-    const uint32_t sceneFlags=labWord(sys+0x78)&~0x40200000u;
     if(labDoorArmed||labWord(CV_SRT_ROOM)!=0x05010000u||
-       (labWord(sys+0x74)&7u)!=4u||!(labWord(sys+0x70)&0x01000000u)||
-       (sceneFlags!=0x2000000Du&&sceneFlags!=0x2000000Eu)||
+       (labWord(sys+0x74)&7u)!=4u||(labWord(sys+0x70)&0x01000200u)!=0x01000000u||
        labWord(sys+0x1B130)||labWord(sys+0x1B170)||
        !(labWord((CV_SKIP_VM_TASKS+4u))&0x01000000u)||labWord((CV_SKIP_VM_TASKS+8u))!=CV_SKIP_ENEMY_BASE)return false;
     static const unsigned char ending[]={
@@ -1030,8 +1016,8 @@ static bool labSkip501(){
 static bool labSkip404(){
     const uint32_t sys=labWord(CV_SCENE_SYSTEM),pc=labWord((CV_SKIP_VM_TASKS+12u));
     if(labDoorArmed||labWord(CV_SRT_ROOM)!=0x04040200u||
-       (labWord(sys+0x74)&7u)!=4u||!(labWord(sys+0x70)&0x01000000u)||
-       labWord(sys+0x78)!=0x04240000u||labWord(sys+0x1B130)||labWord(sys+0x1B170)||
+       (labWord(sys+0x74)&7u)!=4u||(labWord(sys+0x70)&0x01000200u)!=0x01000000u||
+       labWord(sys+0x1B130)||labWord(sys+0x1B170)||
        !(labWord((CV_SKIP_VM_TASKS+4u))&0x01000000u))return false;
     static const unsigned char ending[]={
         0x12,1,0x13,1,0,0,5,6,0x1E,0,0,0,5,6,0x1F,0,0,0,0x24,0,0,1,0xFF,0,0,0
@@ -1048,15 +1034,8 @@ static bool labSkip404(){
 static bool labSkip401Additional(){
     const uint32_t room=labWord(CV_SRT_ROOM),sys=labWord(CV_SCENE_SYSTEM);
     if(labDoorArmed||(room!=0x04010101u&&room!=0x04010501u&&room!=0x04010401u)||
-       !(labWord(sys+0x74)&4u)||!(labWord(sys+0x70)&0x01000000u)||
+       !(labWord(sys+0x74)&4u)||(labWord(sys+0x70)&0x01000200u)!=0x01000000u||
        labWord(sys+0x1B130)||labWord(sys+0x1B170))return false;
-
-    const uint32_t flags=labWord(sys+0x78);
-    const bool transfer=room==0x04010101u&&(flags==0x2C300000u||flags==0x2C3A0000u);
-    const bool arrival=room==0x04010501u&&(flags==0x2C380000u||flags==0x2C3A0000u);
-    const bool first=room==0x04010101u&&(flags==0x0C320000u||flags==0x0C3A0000u);
-    const bool returnScene=room==0x04010401u&&(flags==0x0C3A0000u||flags==0x0C1A0000u);
-    if(!first&&!transfer&&!arrival&&!returnScene)return false;
 
     static const unsigned char firstEnding[]={
         0x69,0x29,1,0,0x69,0x17,1,0,0x64,0x80,0xFF,0,0,0,0x24,0,0,0,
@@ -1072,9 +1051,8 @@ static bool labSkip401Additional(){
         0x69,0x29,1,0,0x69,0x17,1,0,5,4,4,0,0,1,0x64,0x80,0x12,1,0xFF,0,0,0,
         5,8,0,0x82,0,0,5,8,0,0x80,0,1
     };
-    const auto* signature=returnScene?returnEnding:(transfer?transferEnding:(arrival?arrivalEnding:firstEnding));
-    const unsigned length=returnScene?sizeof returnEnding:(transfer?sizeof transferEnding:(arrival?sizeof arrivalEnding:sizeof firstEnding));
-    bool matched=false;
+    const bool returnScene=room==0x04010401u,arrival=room==0x04010501u;
+    bool matched=false,transfer=false;
     unsigned task=arrival?0u:1u;
     uint32_t pc=0;
     for(unsigned candidate=0;candidate<(returnScene?2u:1u)&&!matched;++candidate){
@@ -1083,7 +1061,10 @@ static bool labSkip401Additional(){
         if(!(labWord(thread+4)&0x01000000u)||labWord(thread+8)!=labWord(CV_SCENE_ACTOR))continue;
         pc=labWord(thread+12);
         for(unsigned i=0;i<160;++i){
-            if(labReadable(pc+i,length)&&!memcmp(vm_base+pc+i,signature,length)){matched=true;break;}
+            if(returnScene&&labReadable(pc+i,sizeof returnEnding)&&!memcmp(vm_base+pc+i,returnEnding,sizeof returnEnding)){matched=true;break;}
+            if(arrival&&labReadable(pc+i,sizeof arrivalEnding)&&!memcmp(vm_base+pc+i,arrivalEnding,sizeof arrivalEnding)){matched=true;break;}
+            if(room==0x04010101u&&labReadable(pc+i,sizeof transferEnding)&&!memcmp(vm_base+pc+i,transferEnding,sizeof transferEnding)){matched=true;transfer=true;break;}
+            if(room==0x04010101u&&labReadable(pc+i,sizeof firstEnding)&&!memcmp(vm_base+pc+i,firstEnding,sizeof firstEnding)){matched=true;break;}
         }
     }
     if(!matched)return false;
@@ -1095,8 +1076,8 @@ static bool labSkip401Additional(){
 static bool labSkip206(){
     const uint32_t sys=labWord(CV_SCENE_SYSTEM),pc=labWord((CV_SKIP_VM_TASKS+12u));
     if(labDoorArmed||labWord(CV_SRT_ROOM)!=0x02060000u||
-       (labWord(sys+0x74)&7u)!=4u||!(labWord(sys+0x70)&0x01000000u)||
-       labWord(sys+0x78)||labWord(sys+0x1B130)||labWord(sys+0x1B170)||
+       (labWord(sys+0x74)&7u)!=4u||(labWord(sys+0x70)&0x01000200u)!=0x01000000u||
+       labWord(sys+0x1B130)||labWord(sys+0x1B170)||
        !(labWord((CV_SKIP_VM_TASKS+4u))&0x01000000u))return false;
 
     static const unsigned char ending[]={
@@ -1119,8 +1100,8 @@ static bool labSkip206(){
 static bool labSkip10B(){
     const uint32_t sys=labWord(CV_SCENE_SYSTEM),state=labWord(sys+0x74);
     if(labDoorArmed||labWord(CV_SRT_ROOM)!=0x010B0000u||
-       (state&7u)!=4u||!(labWord(sys+0x70)&0x01000000u)||
-       labWord(sys+0x78)||labWord(sys+0x1B130)||labWord(sys+0x1B170)||
+       (state&7u)!=4u||(labWord(sys+0x70)&0x01000200u)!=0x01000000u||
+       labWord(sys+0x1B130)||labWord(sys+0x1B170)||
        !(labWord((CV_SKIP_VM_TASKS+4u))&0x01000000u))return false;
 
     // The same script rotates the object (bit 0x40) and runs the cutscene.
@@ -1145,8 +1126,8 @@ static bool labSkip10B(){
 static bool labSkip00F(){
     const uint32_t sys=labWord(CV_SCENE_SYSTEM);
     if(labDoorArmed||labWord(CV_SRT_ROOM)!=0x000F0000u||
-       !(labWord(sys+0x74)&4u)||!(labWord(sys+0x70)&0x01000000u)||
-       labWord(sys+0x78)||labWord(sys+0x1B130)||labWord(sys+0x1B170)||
+       !(labWord(sys+0x74)&4u)||(labWord(sys+0x70)&0x01000200u)!=0x01000000u||
+       labWord(sys+0x1B130)||labWord(sys+0x1B170)||
        !(labWord((CV_SKIP_VM_TASKS+4u))&0x01000000u))return false;
     const bool isPlayer=labWord((CV_SKIP_VM_TASKS+8u))==labWord(CV_SCENE_ACTOR);
 
@@ -1181,9 +1162,9 @@ static bool labSkip00F(){
 static bool labSkip00B(){
     const uint32_t room=labWord(CV_SRT_ROOM),sys=labWord(CV_SCENE_SYSTEM);
     if(labDoorArmed||(room!=0x000B0000u&&room!=0x000B0100u)||
-       (labWord(sys+0x74)&7u)!=4u||!(labWord(sys+0x70)&4u)||
+       (labWord(sys+0x74)&7u)!=4u||(labWord(sys+0x70)&0x204u)!=4u||
        labWord(sys+0x1B130)||labWord(sys+0x1B170)||
-       !(labWord((CV_SKIP_VM_TASKS+4u))&0x01000000u)||labWord((CV_SKIP_VM_TASKS+8u))!=labWord(CV_SCENE_ACTOR))return false;
+       !(labWord((CV_SKIP_VM_TASKS+4u))&0x01000000u))return false;
 
     static const unsigned char transfer[]={0x33,0,0,6,0,0x0C,0,5,0x64,0x80,0x12,1,0xFF,0,0,0};
     static const unsigned char release[]={0x69,7,0x0D,0x48,0,0,6,0xA4,0x69,0x2F,0x69,0x29,1,0,0x69,0x17,1,0,0x64,0x80,0x12,1,0xFF,0,0,0};
@@ -1192,18 +1173,13 @@ static bool labSkip00B(){
         5,5,0x1D,0,0,1,0x13,1,0,0,0x12,1,0xFF,0,0,0
     };
     const bool variant1=room==0x000B0100u;
-    const uint32_t flags=labWord(sys+0x78);
-    const bool laterEvent=variant1&&flags==0x50B80000u;
-    if(!laterEvent&&flags!=(variant1?0x13380000u:0x00280000u))return false;
-    const auto* signature=laterEvent?laterRelease:(variant1?release:transfer);
-    const unsigned length=laterEvent?sizeof laterRelease:(variant1?sizeof release:sizeof transfer);
+    const bool isPlayer=labWord((CV_SKIP_VM_TASKS+8u))==labWord(CV_SCENE_ACTOR);
     const uint32_t pc=labWord((CV_SKIP_VM_TASKS+12u));
     bool matched=false;
-    for(unsigned i=0;i<128;++i){
-        if(labReadable(pc+i,length)&&!memcmp(vm_base+pc+i,signature,length)){
-            matched=true;
-            break;
-        }
+    for(unsigned i=0;i<256;++i){
+        if(!variant1&&isPlayer&&labReadable(pc+i,sizeof transfer)&&!memcmp(vm_base+pc+i,transfer,sizeof transfer)){matched=true;break;}
+        if(variant1&&isPlayer&&labReadable(pc+i,sizeof release)&&!memcmp(vm_base+pc+i,release,sizeof release)){matched=true;break;}
+        if(variant1&&labReadable(pc+i,sizeof laterRelease)&&!memcmp(vm_base+pc+i,laterRelease,sizeof laterRelease)){matched=true;break;}
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
@@ -1213,8 +1189,8 @@ static bool labSkip00B(){
 static bool labSkip008v0(){
     const uint32_t sys=labWord(CV_SCENE_SYSTEM);
     if(labDoorArmed||labWord(CV_SRT_ROOM)!=0x00080000u||
-       (labWord(sys+0x74)&7u)!=4u||!(labWord(sys+0x70)&0x01000000u)||
-       labWord(sys+0x78)!=0x00400000u||labWord(sys+0x1B130)||labWord(sys+0x1B170))return false;
+       (labWord(sys+0x74)&7u)!=4u||(labWord(sys+0x70)&0x01000200u)!=0x01000000u||
+       labWord(sys+0x1B130)||labWord(sys+0x1B170))return false;
     const uint32_t thread=CV_SKIP_VM_TASKS+2*0x134,pc=labWord(thread+12);
     if(!(labWord(thread+4)&0x01000000u))return false;
     static const unsigned char ending[]={
@@ -1252,11 +1228,11 @@ static bool labSkip000Intro(){
 }
 static bool labSkip204Or205(){
     const uint32_t sys=labWord(CV_SCENE_SYSTEM);
-    const uint32_t room=labWord(CV_SRT_ROOM),flags=labWord(sys+0x78);
+    const uint32_t room=labWord(CV_SRT_ROOM);
     const bool room204=room==0x02040000u;
     if(labDoorArmed||(!room204&&room!=0x02050000u)||
-       !(labWord(sys+0x74)&4u)||!(labWord(sys+0x70)&4u)||
-       (flags&&(!room204||flags!=0x10000000u))||labWord(sys+0x1B130)||labWord(sys+0x1B170))return false;
+       !(labWord(sys+0x74)&4u)||(labWord(sys+0x70)&0x204u)!=4u||
+       labWord(sys+0x1B130)||labWord(sys+0x1B170))return false;
     static const unsigned char ending[]={
         0x69,0x29,1,0,0x69,0x17,1,0,0x64,0x80,0x24,0,0,1,
         0xF8,0xF9,0,1,0x12,1,0xFF,0,0,0,0x13,0,0x18,0
@@ -1456,8 +1432,8 @@ static bool labSkip402(){
 static bool labSkip403(){
     const uint32_t sys=labWord(CV_SCENE_SYSTEM),pc=labWord((CV_SKIP_VM_TASKS+12u));
     if(labDoorArmed||labWord(CV_SRT_ROOM)!=0x04030100u||
-       (labWord(sys+0x74)&7u)!=4u||!(labWord(sys+0x70)&0x01000000u)||
-       labWord(sys+0x78)!=0x00210000u||labWord(sys+0x1B130)||labWord(sys+0x1B170)||
+       (labWord(sys+0x74)&7u)!=4u||(labWord(sys+0x70)&0x01000200u)!=0x01000000u||
+       labWord(sys+0x1B130)||labWord(sys+0x1B170)||
        !(labWord((CV_SKIP_VM_TASKS+4u))&0x01000000u)||labWord((CV_SKIP_VM_TASKS+8u))!=labWord(CV_SCENE_ACTOR))return false;
 
     static const unsigned char ending[]={
@@ -1476,8 +1452,8 @@ static bool labSkip403(){
 static bool labSkip10D(){
     const uint32_t sys=labWord(CV_SCENE_SYSTEM),thread=CV_SKIP_VM_TASKS,pc=labWord(thread+12);
     const uint32_t room=labWord(CV_SRT_ROOM),f70=labWord(sys+0x70),f74=labWord(sys+0x74);
-    const uint32_t timer=labWord(sys+0x1B170),flags=labWord(sys+0x78);
-    const bool timed=room==0x010D0000u&&timer==2u&&(flags==0x00100000u||flags==0x00900000u);
+    const uint32_t timer=labWord(sys+0x1B170);
+    const bool timed=room==0x010D0000u&&timer==2u;
     if(labDoorArmed||(room!=0x010D0000&&room!=0x010D0100)||!(f74&4u)||!((f70&4u)||(f70&0x01000000u))||
        labWord(sys+0x1B130)||(timer&&!timed))return false;
     if(!(labWord(thread+4)&0x01000000u)||labWord(thread+8)!=labWord(CV_SCENE_ACTOR))return false;
@@ -1582,8 +1558,8 @@ static bool labSkip009Event2(){
 }
 static bool labSkip002v1(){
     const uint32_t sys=labWord(CV_SCENE_SYSTEM),thread=CV_SKIP_VM_TASKS,pc=labWord(thread+12);
-    const uint32_t room=labWord(CV_SRT_ROOM),f70=labWord(sys+0x70),f74=labWord(sys+0x74),f78=labWord(sys+0x78);
-    if(labDoorArmed||room!=0x00020101||!(f74&4u)||!(f70&0x01000000u)||f78!=0||labWord(sys+0x1B130)||labWord(sys+0x1B170))return false;
+    const uint32_t room=labWord(CV_SRT_ROOM),f70=labWord(sys+0x70),f74=labWord(sys+0x74);
+    if(labDoorArmed||room!=0x00020101||!(f74&4u)||(f70&0x01000200u)!=0x01000000u||labWord(sys+0x1B130)||labWord(sys+0x1B170))return false;
     if(!(labWord(thread+4)&0x01000000u))return false;
     static const unsigned char ending[]={0x13,1,0,0,0x20,0,1,1,0x20,1,1,1,0x20,2,1,1,0x20,3,1,1,0x20,4,1,1,5,6,0x1F,0,0,0,5,6,0x1E,0,0,0,0x24,0,0,1,0x12,1,0xFF};
     bool matched=false;
@@ -1595,13 +1571,12 @@ static bool labSkip002v1(){
 }
 static bool labSkipDoor(){
     const uint32_t sys=labWord(CV_SCENE_SYSTEM),thread=CV_SKIP_VM_TASKS,pc=labWord(thread+12);
-    const uint32_t room=labWord(CV_SRT_ROOM),f70=labWord(sys+0x70),f74=labWord(sys+0x74),f78=labWord(sys+0x78);
+    const uint32_t room=labWord(CV_SRT_ROOM),f70=labWord(sys+0x70),f74=labWord(sys+0x74);
     unsigned reject=0;
     if(labDoorArmed)reject|=1;
     if(room!=0x00080100)reject|=2;
     if((f74&7)!=4)reject|=4;
-    if(!(f70&0x01000000u))reject|=8;
-    if((f78&0x7FFFFFFFu)!=0x00B00000)reject|=16;
+    if((f70&0x01000200u)!=0x01000000u)reject|=8;
     if(labWord(sys+0x1B130))reject|=32;
     if(labWord(sys+0x1B170))reject|=64;
     if(!(labWord(thread+4)&0x01000000u)||labWord(thread+8)!=labWord(CV_SCENE_ACTOR))reject|=128;
