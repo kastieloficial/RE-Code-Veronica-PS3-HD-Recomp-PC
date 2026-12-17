@@ -174,6 +174,10 @@ int cv_cutscene_skip_active(){
         !(labWord((CV_SKIP_VM_TASKS+4u))&0x01000000u)&&((f74&0x100u)||(tasks&0x200u));
     const bool room607Done=labDoorRoom==0x06070000u&&room==labDoorRoom&&controlReturned&&
         !((labWord((CV_SKIP_VM_TASKS+4u))|labWord((CV_SKIP_VM_TASKS+4u)+0x134))&0x01000000u);
+    // In rm_608 v0, the animation hands off to a message/item prompt (f70&0x200 / tasks&0x200)
+    // while ambient enemy tasks 12..16 persist in gameplay.
+    const bool room608Done=labDoorRoom==0x06080000u&&room==labDoorRoom&&
+        ((f70&0x200u)||(tasks&0x200u)||controlReturned);
     // rm_602 hands off to a message before returning to gameplay.
     const bool room602Handoff=labDoorRoom==0x06020000u&&room==labDoorRoom&&
         f74==0x00000850u&&tasks==0x00700340u&&labWord(sys+0x78)==0x08600000u;
@@ -247,7 +251,7 @@ int cv_cutscene_skip_active(){
         !((labWord(CV_SKIP_VM_TASKS+0x134+4)|labWord(CV_SKIP_VM_TASKS+2*0x134+4))&0x01000000u);
     const bool room401OldDone=labDoorRoom==0x04010000u&&labDoorMode==0&&room==labDoorRoom&&controlReturned&&
         !(labWord(CV_SKIP_VM_TASKS+11*0x134+4)&0x01000000u);
-    const bool done=markedSceneDone||introReachedNextTask||room004Done||room005Done||room007Done||room008Done||room009Done||room009V1Done||room00BDone||room102Done||room204Done||room206Done||room10DTransfer||room301Done||room306Done||room402CraneDone||room401OldDone||room401Transfer||room401Control||room401Return||room601Done||room603Handoff||room607Done||room602Handoff||room700Handoff||room70BOr710Transfer||room70EDone||room800Done||room801Done||room715Done||room70ADone||room904Done||room911Done||room90BDone||room91DDone||room920Done||room915Done||room917Done||room91EDone||((labDoorMode==1)
+    const bool done=markedSceneDone||introReachedNextTask||room004Done||room005Done||room007Done||room008Done||room009Done||room009V1Done||room00BDone||room102Done||room204Done||room206Done||room10DTransfer||room301Done||room306Done||room402CraneDone||room401OldDone||room401Transfer||room401Control||room401Return||room601Done||room603Handoff||room607Done||room608Done||room602Handoff||room700Handoff||room70BOr710Transfer||room70EDone||room800Done||room801Done||room715Done||room70ADone||room904Done||room911Done||room90BDone||room91DDone||room920Done||room915Done||room917Done||room91EDone||((labDoorMode==1)
         ?(room==labDoorRoom&&((tasks&0x1000u)||!(labWord(sys+0x74)&4u)))
         :(labDoorMode==2)
             ?(room==labDoorRoom&&(!(labWord(CV_SKIP_VM_TASKS+3*0x134+4)&0x01000000u)||(labWord(sys+0x78)&0x00400000u)||!(labWord(sys+0x74)&4u)))
@@ -880,9 +884,9 @@ static bool labSkip604(){
 }
 static bool labSkip605Variant3(){
     const uint32_t sys=labWord(CV_SCENE_SYSTEM),pc=labWord((CV_SKIP_VM_TASKS+12u));
-    const uint32_t flags=labWord(sys+0x78),owner=labWord((CV_SKIP_VM_TASKS+8u));
+    const uint32_t flags=labWord(sys+0x78)&~0x00400000u,owner=labWord((CV_SKIP_VM_TASKS+8u));
     if(labDoorArmed||labWord(CV_SRT_ROOM)!=0x06050300u||
-       (labWord(sys+0x74)&7u)!=4u||!(labWord(sys+0x70)&4u)||
+       !(labWord(sys+0x74)&4u)||!(labWord(sys+0x70)&4u)||
        labWord(sys+0x1B130)||labWord(sys+0x1B170)||
        !(labWord((CV_SKIP_VM_TASKS+4u))&0x01000000u))return false;
 
@@ -945,18 +949,39 @@ static bool labSkip605(){
     const uint32_t sys=labWord(CV_SCENE_SYSTEM),pc=labWord((CV_SKIP_VM_TASKS+12u));
     if(labDoorArmed||labWord(CV_SRT_ROOM)!=0x06050200u||
        (labWord(sys+0x74)&7u)!=4u||!(labWord(sys+0x70)&4u)||
-       labWord(sys+0x78)!=0x01800000u||labWord(sys+0x1B130)||labWord(sys+0x1B170)||
+       (labWord(sys+0x78)&0x01800000u)!=0x01800000u||labWord(sys+0x1B130)||labWord(sys+0x1B170)||
        !(labWord((CV_SKIP_VM_TASKS+4u))&0x01000000u)||labWord((CV_SKIP_VM_TASKS+8u))!=labWord(CV_SCENE_ACTOR))return false;
     static const unsigned char ending[]={
         5,6,0x1A,0,0,0,5,5,0x1D,0,0,1,0x2A,1,0,0,0x12,1,
         0xF8,0xF9,0,1,0x44,3,3,3,2,0,5,6,0x1B,0,0,1,0xFF,0,0,0
     };
     bool matched=false;
-    for(unsigned i=0;i<96;++i){
+    for(unsigned i=0;i<192;++i){
         if(labReadable(pc+i,sizeof ending)&&!memcmp(vm_base+pc+i,ending,sizeof ending)){matched=true;break;}
     }
     if(!matched)return false;
     labDoorRoom=0x06050200u;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
+    InterlockedExchange(&labVisualState,1);
+    return true;
+}
+static bool labSkip608(){
+    const uint32_t sys=labWord(CV_SCENE_SYSTEM),pc=labWord((CV_SKIP_VM_TASKS+12u));
+    const uint32_t f70=labWord(sys+0x70),f74=labWord(sys+0x74);
+    const uint32_t tasks=labWord(sys+0x64)&~labWord(sys+0x68);
+    if(labDoorArmed||labWord(CV_SRT_ROOM)!=0x06080000u||
+       (f74&7u)!=4u||!(f70&4u)||(f70&0x200u)||(tasks&0x200u)||
+       labWord(sys+0x1B130)||labWord(sys+0x1B170)||
+       !(labWord((CV_SKIP_VM_TASKS+4u))&0x01000000u)||labWord((CV_SKIP_VM_TASKS+8u))!=labWord(CV_SCENE_ACTOR))return false;
+    static const unsigned char ending[]={
+        1,0x18,4,4,4,0,0,0,5,4,4,0,0,1,5,7,1,0x1D,0,0,0x24,3,0,0,3,0,
+        0x12,1,5,6,0x1F,0,0,0,5,6,0x1E,0,0,0,5,6,0x19,0,0,0,5,5,0x1D,0,0,1,0xFF
+    };
+    bool matched=false;
+    for(unsigned i=0;i<256;++i){
+        if(labReadable(pc+i,sizeof ending)&&!memcmp(vm_base+pc+i,ending,sizeof ending)){matched=true;break;}
+    }
+    if(!matched)return false;
+    labDoorRoom=0x06080000u;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
     InterlockedExchange(&labVisualState,1);
     return true;
 }
@@ -1661,6 +1686,9 @@ static void lab906Delay(ppu_context* ctx){
     const bool helpersDone10D=!((labWord(CV_SKIP_VM_TASKS+0x134+4)|labWord(CV_SKIP_VM_TASKS+11*0x134+4)|labWord(CV_SKIP_VM_TASKS+12*0x134+4))&0x01000000u);
     const bool shorten10D=labDoorArmed&&labDoorRoom==0x010D0000u&&labDoorMode==0&&labWord(CV_SRT_ROOM)==labDoorRoom&&
         (thread!=CV_SKIP_VM_TASKS||helpersDone10D);
+    // In rm_602 v0, shorten pure F9 waits on real tasks 0 and 13 (cuts ~462-2657 ticks -> ~60 ticks).
+    const bool shorten602=labDoorArmed&&labDoorRoom==0x06020000u&&labWord(CV_SRT_ROOM)==labDoorRoom&&
+        (thread==CV_SKIP_VM_TASKS||thread==CV_SKIP_VM_TASKS+13*0x134);
     // Trim at most 15 ticks from the final 60-tick hold after the actors'
     // scripts have completed. The transfer and remaining ticks stay native.
     if(labDoorArmed&&labDoorMode==5&&!lab10DSavedTicks&&thread==CV_SKIP_VM_TASKS&&
@@ -1676,12 +1704,12 @@ static void lab906Delay(ppu_context* ctx){
             }
         }
     }
-    if((shorten109||shorten10D||shorten70A||shorten911||shorten912||shorten91D||shorten91F||lab906Active())&&thread>=CV_SKIP_VM_TASKS&&thread<CV_SKIP_VM_TASKS+16*0x134){
+    if((shorten109||shorten10D||shorten602||shorten70A||shorten911||shorten912||shorten91D||shorten91F||lab906Active())&&thread>=CV_SKIP_VM_TASKS&&thread<CV_SKIP_VM_TASKS+16*0x134){
         const int depth=(int8_t)vm_base[thread+5];
         const uint32_t counter=thread+0x40+4*depth;
         if(depth>=0&&depth<12&&labReadable(counter,4)){
             const uint32_t one=__builtin_bswap32(1u);memcpy(vm_base+counter,&one,4);consumed=true;
-            if(shorten109||shorten10D||shorten70A||shorten911||shorten912||shorten91D||shorten91F)++lab109ShortenedWaits;
+            if(shorten109||shorten10D||shorten602||shorten70A||shorten911||shorten912||shorten91D||shorten91F)++lab109ShortenedWaits;
             else ++lab906Delays;
         }
     }
@@ -1747,6 +1775,15 @@ static void lab009Yield(ppu_context* ctx){
         if(depth>=0&&depth<12){
             const uint32_t remaining=labWord(thread+0x40+4*depth);
             finite=remaining>=1&&remaining<=150;
+        }
+    }
+    // In rm_602 v0, remove FE yield from real task 13's finite opacity loops (30 / 210 steps).
+    if(!finite&&labDoorArmed&&labDoorRoom==0x06020000u&&thread==CV_SKIP_VM_TASKS+13*0x134&&
+       pc>=3&&labReadable(pc-3,sizeof body)&&!memcmp(vm_base+pc-3,body,sizeof body)){
+        const int depth=(int8_t)vm_base[thread+5];
+        if(depth>=0&&depth<12){
+            const uint32_t remaining=labWord(thread+0x40+4*depth);
+            finite=remaining>=1&&remaining<=220;
         }
     }
     CV_SKIP_FN_YIELD(ctx);
@@ -2060,7 +2097,7 @@ static unsigned cv_cutscene_skip_report(unsigned buttons,int fresh){
             labSkip300()||labSkip301()||labSkip306()||labSkip30F()||labSkip311()||labSkip310()||labSkip304()||labSkip104()||
             labSkip109Or10A()||labSkip204Or205()||labSkip000Intro()||labSkip008v0()||labSkip00B()||
             labSkip00F()||labSkip10B()||labSkip206()||labSkip403()||labSkip401Additional()||labSkip404()||
-            labSkip501()||labSkip601()||labSkip603()||labSkip605()||labSkip607()||labSkip605Variant3()||
+            labSkip501()||labSkip601()||labSkip603()||labSkip605()||labSkip607()||labSkip608()||labSkip605Variant3()||
             labSkip604()||labSkip602()||labSkip606()||labSkipChapter7()||labSkip705()||labSkip70E()||
             labSkip712()||labSkip713()||labSkip702()||labSkip70A()||labSkip70BOr710()||labSkip800()||
             labSkip801()||labSkip715()||labSkip904()||labSkip90A()||labSkip90B()||labSkip90E()||

@@ -1573,10 +1573,13 @@ extern "C" const rsx_ui_quad* cv_srt_design(const cv_srt_state* state,uint32_t w
 }
 extern "C" float cv_srt_top_boss_bottom(void) { return top_boss_bottom.load(std::memory_order_relaxed); }
 extern "C" int cv_srt_pause_poll(void) {
-    bool allowed=false;
+    bool allowed=false;uint64_t gen=0;
     AcquireSRWLockShared(&config_lock);
+    gen=generation;
     allowed=config.enabled&&config.free&&!config.window&&(config.name||config.health||config.time||config.lrt||config.stats||config.enemies||config.inventory);
     ReleaseSRWLockShared(&config_lock);
+    static uint64_t seen_gen=0;
+    if(gen!=seen_gen) { seen_gen=gen; return 1; }
     if(!allowed||!layout_width||!layout_height)return 0;
     static bool was_active=false,was_down=false;
     static float prev_x=-1.f,prev_y=-1.f;
