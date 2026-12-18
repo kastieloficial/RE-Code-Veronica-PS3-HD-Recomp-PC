@@ -29,6 +29,14 @@ def appearance(text,region):
     if old in text:
         if text.count(old)!=1:raise SystemExit(f'Ambiguous countdown hook {digits}')
         text=text.replace(old,f'void cv_original_{digits}(ppu_context* ctx) {{')
+    # Room messages and cutscene subtitles (cv_message_replay.h): the glyph draw and
+    # the message routine (two lifted entries), so 60 FPS frames can redraw the text.
+    # JP only for now; US/EU keep the original functions.
+    for address in {'jp':('0015FF00','00160494','001604A0','0003B7B8')}.get(region,()):
+        old=f'void func_{address}(ppu_context* ctx) {{'
+        if old in text:
+            if text.count(old)!=1:raise SystemExit(f'Ambiguous message hook {address}')
+            text=text.replace(old,f'void cv_original_{address}(ppu_context* ctx) {{')
     pace=f'void cv_original_{hooks[2]}(ppu_context* ctx) {{'
     if pace in text:
         text=text.replace(pace,pace+'\n    cv_appearance::frame(ctx);')

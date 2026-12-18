@@ -39,6 +39,43 @@ inline constexpr uint32_t CV_SCENE_LETTERBOX_BASE=0x00A80000u;
 #define CV_SCENE_FN_SIN func_001CC260
 #define CV_SCENE_FN_MES_WIDTH func_00160300
 #define CV_SCENE_FN_DISP_FONT func_00161900
+// Message/subtitle text (cv_message_replay.h): one glyph draw (r3 -> {x,y},
+// r4 code, r5 style, f1 depth) and the message routine (EU 001611C8).
+#define CV_SCENE_FN_GLYPH func_0015FF00
+#define CV_SCENE_FN_GLYPH_ORIGINAL cv_original_0015FF00
+#define CV_SCENE_FN_MESSAGE func_00160494
+#define CV_SCENE_FN_MESSAGE_ORIGINAL cv_original_00160494
+#define CV_SCENE_FN_MESSAGE_ALT func_001604A0
+#define CV_SCENE_FN_MESSAGE_ALT_ORIGINAL cv_original_001604A0
+inline constexpr uint32_t CV_SCENE_GLYPH_SCALE=0x00BB31CC;
+// Door animation (cv_door_trace.h): per-tick door step (EU 0003BC10) and its
+// struct (EU 0x00CB75F0): +0x10 frame, +0x58 camera position, +0x70 angles,
+// +0xC4 door model.
+#define CV_SCENE_FN_DOOR_TICK func_0003B7B8
+#define CV_SCENE_FN_DOOR_TICK_ORIGINAL cv_original_0003B7B8
+inline constexpr uint32_t CV_SCENE_DOOR=0x00CA7370;
+// The door step's own drawing (JP 0003BAA8..0003BBE8), repeated on rebuilt
+// frames by cv_door_interpolation.h: draw flags, matrix push, door camera,
+// HD camera copy, light, model tree, lighting, pop.
+#define CV_SCENE_FN_DRAW_FLAGS_HI func_00014240
+#define CV_SCENE_FN_DRAW_FLAGS_LO func_0001425C
+#define CV_SCENE_FN_DRAW_FLAGS_END func_00014278
+#define CV_SCENE_FN_MTX_PUSH func_001CCB40
+#define CV_SCENE_FN_MTX_IDENTITY func_001CCC0C
+#define CV_SCENE_FN_MTX_ROT_X func_001CCF24
+#define CV_SCENE_FN_MTX_ROT_Y func_001CD000
+#define CV_SCENE_FN_MTX_ROT_Z func_001CD0E8
+#define CV_SCENE_FN_MTX_TRANSLATE func_001CCE18
+#define CV_SCENE_FN_MTX_SET_VIEW func_001D0284
+#define CV_SCENE_FN_DOOR_HD_CAMERA func_001BD220
+#define CV_SCENE_FN_DOOR_LIGHT func_001CE990
+#define CV_SCENE_FN_DOOR_RENDER_STATE func_001CED28
+#define CV_SCENE_FN_MODEL_TREE func_001D0A74
+#define CV_SCENE_FN_DOOR_LIGHTING func_001BD148
+#define CV_SCENE_FN_MTX_POP func_001CCBC4
+inline constexpr uint32_t CV_SCENE_DOOR_STATE_A=0x00AAEB74;   /* 0xAB0000-0x148C = 0xD */
+inline constexpr uint32_t CV_SCENE_DOOR_STATE_B=0x00ADCC18;   /* 0xAE0000-0x33E8 = 0x1000 */
+inline constexpr uint32_t CV_SCENE_DOOR_LIGHT_CONST=0x0003B7A8;   /* f1 = [0x40000-18520+8] */
 inline constexpr uint32_t CV_SCENE_PREPARE_CUT=0x001F2FB0;
 inline constexpr uint32_t CV_SCENE_HD_UPDATE=0x0022AA28;
 #define CV_SCENE_FN_001F4C40 func_001F2FB0

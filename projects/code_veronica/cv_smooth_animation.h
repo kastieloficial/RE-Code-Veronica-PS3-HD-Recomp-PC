@@ -28,10 +28,17 @@ bool native_scene_ready() {
     // upper camera bits (0x40, 0x100, 0x200, 0x1000, 0x2000...) so unskippable
     // camera pans/mechanisms without dialogue interpolate at 60 FPS everywhere.
     const bool skippable_cutscene=(vm_read32(system+0x78)&0x10000000u)!=0||(camera_mode&0x10000000u)!=0;
-    const bool scripted_camera=!skippable_cutscene&&((camera_mode&7)==4||camera_mode==0x46)&&(control&4);
+    // Story cutscenes (skippable, usually with subtitles) were kept native only
+    // because their text was lost on rebuilt frames. Where the subtitles are
+    // redrawn (cv_message_replay.h) they interpolate like in-room events; the
+    // fader, camera-cut and scene checks below still apply.
+    const bool messages_redrawn=cv_message_replay::enabled();
+    const bool scripted_camera=(!skippable_cutscene||messages_redrawn)&&((camera_mode&7)==4||camera_mode==0x46)&&(control&4);
     // 001AF3E0/00146F90 call message update/draw routine 001611C8 for bit 9.
     // Scene preparation would free its text lists. Keep the original frame
-    // until the message closes, without repeating its input/timer logic.
+    // until the message closes, without repeating its input/timer logic,
+    // unless the text is redrawn on the rebuilt frame (cv_message_replay.h).
+    const uint32_t blocked_control=messages_redrawn?0x5C040108u:0x5C040308u;
     // Sniper Rifle / Linear Launcher scope view (control 0x00800000): allowed
     // at 60 FPS now that render_scene_between_ticks() calls the game's own
     // native scope overlay draw routine (CV_SCENE_FN_SCOPE). Keep 6C 0x000800C0
@@ -53,7 +60,7 @@ bool native_scene_ready() {
         (stage_id==7&&room_id==3&&!(camera_mode&7));
     const uint32_t special_render=allow_6c_200?0x100u:0x300u;
     return (tasks&0x80)&&!(tasks&0x1803F)&&(!(camera_mode&7)||scripted_camera)&&
-        !(control&0x5C040308)&&!(vm_read32(system+0x6C)&special_render)&&!non_scope_6c;
+        !(control&blocked_control)&&!(vm_read32(system+0x6C)&special_render)&&!non_scope_6c;
 }
 // Room numbers and camera IDs can be reused after loading. Match the actual
 // scene resources as well, and never carry render endpoints across a transition.
@@ -520,7 +527,25 @@ void native_script_trace() {
     }
     std::fflush(file);
 }
+// One log line each time a message/cutscene state changes, to see in a test
+// log which story scenes still stay native (and why).
+void message_scene_log() {
+    if(!cv_message_replay::enabled())return;
+    const uint32_t system=vm_read32(CV_SCENE_SYSTEM);
+    if(!system)return;
+    const uint32_t control=vm_read32(system+0x70),camera=vm_read32(system+0x74),x78=vm_read32(system+0x78);
+    const uint32_t tasks=vm_read32(system+0x64)&~vm_read32(system+0x68);
+    const bool story=(x78&0x10000000u)||(camera&0x10000000u)||(control&0x200u)||(camera&7);
+    static uint32_t last[5]={1,1,1,1,1};
+    const uint32_t now[5]={story?1u:0u,control,camera,tasks,native_scene_ready()?1u:0u};
+    if(!story&&!last[0])return;
+    if(std::memcmp(now,last,sizeof now)==0)return;
+    std::memcpy(last,now,sizeof now);
+    std::fprintf(stderr,"[MSG60] story=%u ready=%u control=%08X camera=%08X tasks=%08X x78=%08X glyphs=%u fade=%.1f\n",
+        now[0],now[4],control,camera,tasks,x78,unsigned(cv_message_replay::glyphs.size()),read_float(system+0x2A5D8u));
+}
 void native_scene_before() {
+    message_scene_log();
     native_scene_log();
     native_event_log();
     native_script_trace();
@@ -794,6 +819,9 @@ void render_scene_between_ticks(ppu_context* ctx, unsigned count, double phase) 
             CV_SCENE_FN_LETTERBOX(ctx);drain_scene(ctx);
         }
     }
+    // Room messages and cutscene subtitles: the glyphs the message routine drew
+    // in the last logic tick, drawn again with the game's own glyph routine.
+    cv_message_replay::replay(ctx,[](ppu_context* c){drain_scene(c);});
     // Self-destruct countdown and Battle Game clock. The game draws their
     // digits in the logic tick (US 001B12B8, after counting down), so the
     // rebuilt image lost them like the bars; draw them the same way here.

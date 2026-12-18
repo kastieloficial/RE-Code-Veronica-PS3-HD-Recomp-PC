@@ -11,6 +11,8 @@
 #include "cv_fps_input.h"
 #include "cv_options.h"
 #include "cv_cutscene_skip.h"
+#include "cv_message_replay.h"
+#include "cv_door_trace.h"
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -194,8 +196,11 @@ void bio_update_30hz(ppu_context* ctx) {
     if(!(sample>>32)) {
         // Native pacing (replay or unrecognised object): one update a frame.
         const ppu_context incoming=*ctx;
-        clock.reset();input.reset();cv_item_interpolation::reset();cv_inventory_ui::reset();CV_BIO_UPDATE(ctx);
+        clock.reset();input.reset();cv_item_interpolation::reset();cv_inventory_ui::reset();
+        cv_message_replay::begin_tick();cv_door_interpolation::begin_tick();
+        CV_BIO_UPDATE(ctx);
         drain_scene(ctx);
+        cv_message_replay::end_tick();cv_door_interpolation::end_tick();
         *ctx=incoming;
         fast_forward_alfred_lift(ctx);
         fast_forward_cutscene_skip(ctx);
@@ -212,8 +217,10 @@ void bio_update_30hz(ppu_context* ctx) {
             if(input_fix)input.begin_tick(i==0);
             cv_inventory_ui::begin();
             native_scene_before();
+            cv_message_replay::begin_tick();cv_door_interpolation::begin_tick();
             CV_BIO_UPDATE(ctx);
             drain_scene(ctx);
+            cv_message_replay::end_tick();cv_door_interpolation::end_tick();
             *ctx=incoming;
             fast_forward_alfred_lift(ctx);
             fast_forward_cutscene_skip(ctx);
@@ -223,6 +230,9 @@ void bio_update_30hz(ppu_context* ctx) {
             cv_inventory_ui::capture();
         }
         render_scene_between_ticks(ctx,count,clock.phase());
+        // Door and stair animations (cv_door_interpolation.h).
+        if(cv_options::enabled("CV_SMOOTH_ANIMATION"))
+            cv_door_interpolation::render(ctx,clock.phase(),scene_replacing_active.load(std::memory_order_relaxed),[](ppu_context* c){drain_scene(c);});
         if(smooth)cv_item_interpolation::render(clock.phase());
         cv_inventory_ui::render(clock.phase());
     }
