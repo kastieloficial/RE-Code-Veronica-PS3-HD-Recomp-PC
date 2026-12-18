@@ -13,6 +13,8 @@
 #include "cv_cutscene_skip.h"
 #include "cv_message_replay.h"
 #include "cv_door_trace.h"
+#include "cv_menu_trace.h"
+#include "cv_fade_interpolation.h"
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -183,11 +185,39 @@ void bio_update_skip_only(ppu_context* ctx) {
     fast_forward_alfred_lift(ctx);
     fast_forward_cutscene_skip(ctx);
 }
+// [MENU60] study log (issue #80): one line whenever the game's menu state
+// changes, with how the frames since the previous line were made: logic ticks,
+// rebuilt room frames, rebuilt door frames, inventory sprites moved. A frame
+// that is none of these repeats the last tick's image (30 FPS look).
+void menu_frame_log(unsigned ticks,bool room,bool door,bool inventory) {
+    static const bool on=[]{const char* e=std::getenv("CV_MENU_LOG");return e&&std::strcmp(e,"1")==0;}();
+    if(!on)return;
+    static uint32_t last[6]={~0u,~0u,~0u,~0u,~0u,~0u};
+    static unsigned frames=0,tick_frames=0,room_frames=0,door_frames=0,inv_frames=0,still=0;
+    const uint32_t system=vm_read32(CV_SCENE_SYSTEM);
+    uint32_t now[6]={0,0,0,0,0,0};
+    if(system) {
+        now[0]=vm_read32(system+0x64)&~vm_read32(system+0x68);   // running tasks
+        now[1]=vm_read32(system+0x70);now[2]=vm_read32(system+0x74);
+        now[3]=vm_read32(system+0x2A6AC);                         // door mode
+    }
+    now[4]=vm_read32(CV_SCENE_INVENTORY+0x44);now[5]=vm_read32(CV_SCENE_INVENTORY+0x48);
+    frames++;if(ticks)tick_frames++;if(room)room_frames++;if(door)door_frames++;if(inventory)inv_frames++;
+    bool fade=false;
+    fade=cv_fade_interpolation::borrowed;
+    if(!ticks&&!room&&!door&&!inventory&&!fade)still++;
+    if(std::memcmp(now,last,sizeof now)==0)return;
+    std::fprintf(stderr,"[MENU60] tasks=%08X x70=%08X x74=%08X door=%08X inv44=%08X inv48=%08X | before: frames=%u ticks=%u room=%u door=%u inventory=%u repeated=%u\n",
+        now[0],now[1],now[2],now[3],now[4],now[5],frames,tick_frames,room_frames,door_frames,inv_frames,still);
+    std::memcpy(last,now,sizeof now);
+    frames=tick_frames=room_frames=door_frames=inv_frames=still=0;
+}
 void bio_update_30hz(ppu_context* ctx) {
     const bool smooth=cv_options::enabled("CV_SMOOTH_ANIMATION");
     const bool input_fix=cv_options::enabled("CV_INPUT_COMFORT");
     if(smooth)cv_item_interpolation::restore();
     cv_inventory_ui::restore();
+    cv_fade_interpolation::restore();
     native_scene_restore();
     static thread_local cv_fps::LogicClock clock;
     static thread_local cv_fps_input::Latch input;
@@ -197,6 +227,7 @@ void bio_update_30hz(ppu_context* ctx) {
         // Native pacing (replay or unrecognised object): one update a frame.
         const ppu_context incoming=*ctx;
         clock.reset();input.reset();cv_item_interpolation::reset();cv_inventory_ui::reset();
+        cv_fade_interpolation::reset();
         cv_message_replay::begin_tick();cv_door_interpolation::begin_tick();
         CV_BIO_UPDATE(ctx);
         drain_scene(ctx);
@@ -220,7 +251,7 @@ void bio_update_30hz(ppu_context* ctx) {
             cv_message_replay::begin_tick();cv_door_interpolation::begin_tick();
             CV_BIO_UPDATE(ctx);
             drain_scene(ctx);
-            cv_message_replay::end_tick();cv_door_interpolation::end_tick();
+            cv_message_replay::end_tick();cv_door_interpolation::end_tick();cv_menu_trace::after_tick();
             *ctx=incoming;
             fast_forward_alfred_lift(ctx);
             fast_forward_cutscene_skip(ctx);
@@ -228,13 +259,18 @@ void bio_update_30hz(ppu_context* ctx) {
             native_scene_after();
             if(smooth)cv_item_interpolation::capture();
             cv_inventory_ui::capture();
+            cv_fade_interpolation::capture();
         }
         render_scene_between_ticks(ctx,count,clock.phase());
+        const bool room_frame=scene_replacing_active.load(std::memory_order_relaxed);
+        bool door_frame=false;
         // Door and stair animations (cv_door_interpolation.h).
         if(cv_options::enabled("CV_SMOOTH_ANIMATION"))
-            cv_door_interpolation::render(ctx,clock.phase(),scene_replacing_active.load(std::memory_order_relaxed),[](ppu_context* c){drain_scene(c);});
+            door_frame=cv_door_interpolation::render(ctx,clock.phase(),room_frame,[](ppu_context* c){drain_scene(c);});
         if(smooth)cv_item_interpolation::render(clock.phase());
         cv_inventory_ui::render(clock.phase());
+        cv_fade_interpolation::render(clock.phase(),elapsed_ticks);
+        menu_frame_log(count,room_frame,door_frame,cv_inventory_ui::borrowed);
     }
     // Self-destruct countdown (system+0x1B170 on, +0x1B174 frames left at 60
     // a second): the game takes 2 off once per DRAWN frame, outside the 30 Hz

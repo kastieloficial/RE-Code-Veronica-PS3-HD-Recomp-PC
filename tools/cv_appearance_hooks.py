@@ -31,8 +31,10 @@ def appearance(text,region):
         text=text.replace(old,f'void cv_original_{digits}(ppu_context* ctx) {{')
     # Room messages and cutscene subtitles (cv_message_replay.h): the glyph draw and
     # the message routine (two lifted entries), so 60 FPS frames can redraw the text.
-    # JP only for now; US/EU keep the original functions.
-    for address in {'jp':('0015FF00','00160494','001604A0','0003B7B8')}.get(region,()):
+    # Last address: the door step (cv_door_trace.h / cv_door_interpolation.h).
+    for address in {'jp':('0015FF00','00160494','001604A0','0003B7B8'),
+                    'us':('0015FBB0','001601EC','001601F8','0003B810'),
+                    'eu':('00160A18','001611BC','001611C8','0003BC10')}[region]:
         old=f'void func_{address}(ppu_context* ctx) {{'
         if old in text:
             if text.count(old)!=1:raise SystemExit(f'Ambiguous message hook {address}')

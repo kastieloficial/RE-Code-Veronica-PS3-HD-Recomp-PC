@@ -9,6 +9,7 @@ uint32_t vm_read32(uint64_t a){assert(a+4<=mem.size());return uint32_t(mem[a])<<
 void vm_write32(uint64_t a,uint32_t w){assert(a+4<=mem.size());for(unsigned i=0;i<4;i++)mem[a+i]=uint8_t(w>>(24-8*i));}
 uint8_t vm_read8(uint64_t a){assert(a<mem.size());return mem[a];}
 #include "../cv_inventory_ui_interpolation.h"
+#include "../cv_fade_interpolation.h"
 using namespace cv_inventory_ui;
 void put(uint32_t a,float f){vm_write32(a,word(f));}
 void setup(){reset();begin();std::fill(mem.begin(),mem.end(),0);_putenv_s("CV_INVENTORY_UI_SMOOTH","1");vm_write32(CV_SCENE_SYSTEM,0x200000);vm_write32(CV_SCENE_RENDER,0x210000);vm_write32(0x200064,0x200);vm_write32(0x200070,8);}
@@ -23,6 +24,33 @@ uint32_t draw(unsigned slot,unsigned role,float x,uint32_t rgba=0xFFFFFFFF,unsig
 }
 float at(uint32_t d){return real(vm_read32(d));}
 int main(){
+ namespace fade=cv_fade_interpolation;
+ _putenv_s("CV_FADE_60","1");
+ setup();fade::reset();
+ vm_write32(0x200064,0x007001C0);vm_write32(0x200074,2);
+ start();fade::capture();
+ auto check_fade=[](unsigned alpha,unsigned first,unsigned mid){
+  start();put(0x22A5D8,float(alpha));auto addr=draw(0,100,0,alpha<<24);
+  auto saved=mem;fade::capture();
+  for(double phase:{0.,.5}){
+   fade::render(phase,.5f);
+   for(unsigned i=0;i<4;i++)assert(vm_read32(addr+0x100+i*4)==((phase?mid:first)<<24));
+   fade::restore();assert(mem==saved);
+  }
+ };
+ check_fade(64,32,64);check_fade(128,96,128);check_fade(192,160,192);check_fade(255,224,255);
+ vm_write32(0x200070,0);check_fade(128,128,65);
+ start();put(0x22A5D8,0);fade::capture();fade::render(.5,.5f);assert(!fade::borrowed);
+ vm_write32(0x200074,0);check_fade(64,0,32);
+ for(unsigned mode:{2u,0x80u,1u}){
+  setup();vm_write32(CV_SCENE_INVENTORY+0x44,mode<<16);
+  start();draw(0,100,0,0x40FFFFFF);capture();
+  start();auto addr=draw(0,100,108,0xC0FFFFFF);capture();auto saved=mem;
+  render(.5);assert(at(addr)==(mode==1?108:54));
+  assert(vm_read32(addr+0x100)==(mode==1?0xC0FFFFFF:0x80FFFFFF));restore();assert(mem==saved);
+  start();draw(0,100,0,0x4000FF00);capture();render(.5);assert(!borrowed);
+ }
+ puts("PASS fade and sliding panels");
  setup();start();draw(0,100,0,0);capture();start();auto d=draw(0,100,10);capture();auto original=mem;
  for(double t:{0.,.25,.5,.75,1.}){render(t);assert(at(d)==float(10*t));assert(vm_read32(d+0x100)==color(0,0xFFFFFFFF,float(t)));assert(vm_read32(d+8)==word(123.f)&&vm_read32(d+12)==0xDEADBEEF);restore();assert(mem==original);}
  render(.25);render(.75);assert(at(d)==7.5f);restore();assert(mem==original);
@@ -35,7 +63,9 @@ int main(){
  render(.5);assert(at(panel)==95&&at(bg)==0&&at(glyph)==700);restore();assert(mem==all);
  start();panel=draw(0,200,110);bg=draw(1,100,0);glyph=draw(2,300,700,0x10101010,456);capture();render(.5);assert(at(panel)==105&&at(glyph)==700);restore();
  // Per-source panel scaling/deformation is a real animation, not a layout mix.
- setup();start();draw(0,100,0);capture();start();d=draw(0,100,10);put(d+16,50);capture();render(.5);assert(at(d)==5&&real(vm_read32(d+16))==25.5f);restore();
+ // Width grows from 3 to 27 (the 24 px limit). Larger jumps must snap.
+ setup();start();draw(0,100,0);capture();start();d=draw(0,100,10);put(d+16,37);capture();render(.5);assert(at(d)==5&&real(vm_read32(d+16))==19.f);restore();
+ setup();start();draw(0,100,0);capture();start();d=draw(0,100,10);put(d+16,50);capture();render(.5);assert(at(d)==10&&at(d+16)==50&&!borrowed);
  // Same UV/position with a DIFFERENT source must never be paired.
  setup();start();draw(0,100,0);capture();start();d=draw(0,999,10);capture();render(.5);assert(at(d)==10&&!borrowed);
  // Item/tab changes cut once; the next compatible animation resumes.

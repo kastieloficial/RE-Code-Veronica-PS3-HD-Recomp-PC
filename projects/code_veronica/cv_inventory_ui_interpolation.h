@@ -85,6 +85,32 @@ inline void restore() {
     }
     borrowed=false;
 }
+// Study trace (CV_MENU_TRACE=1, inventory-trace.txt): per logic tick, why
+// sprites were left at 30 FPS, and for sprites that changed picture
+// (texture coordinates or texture state) the old and new picture, to see
+// whether animated pictures skip frames.
+inline bool tracing() {static const bool v=[]{const char* e=std::getenv("CV_MENU_TRACE");return e&&!std::strcmp(e,"1");}();return v;}
+inline std::FILE* trace_file() {static std::FILE* f=tracing()?std::fopen("inventory-trace.txt","w"):nullptr;return f;}
+inline unsigned trace_ticks=0,trace_flips=0;
+inline void trace_begin(){trace_flips=0;}
+inline void trace_flip(const Sprite& s,const Sprite& p) {
+    std::FILE* f=trace_file();if(!f||trace_flips++>=24)return;
+    float cx=0,cy=0;for(unsigned v=0;v<s.count;v++){cx+=real(s.xyzw[4*v]);cy+=real(s.xyzw[4*v+1]);}
+    cx/=s.count;cy/=s.count;
+    std::fprintf(f,"   flip role=%08X/%08X/%u at=(%.0f,%.0f) n=%u uv0 %d,%d -> %d,%d uv2 %d,%d -> %d,%d state",
+        s.id[0],s.id[1],s.id[6],cx,cy,s.count,
+        int32_t(p.tex[0]),int32_t(p.tex[1]),int32_t(s.tex[0]),int32_t(s.tex[1]),
+        s.count>1?int32_t(p.tex[4%(2*s.count)]):0,s.count>1?int32_t(p.tex[5%(2*s.count)]):0,
+        s.count>1?int32_t(s.tex[4%(2*s.count)]):0,s.count>1?int32_t(s.tex[5%(2*s.count)]):0);
+    for(unsigned i=0;i<6;i++)if(p.state[i]!=s.state[i])std::fprintf(f," [%u]%08X->%08X",i,p.state[i],s.state[i]);
+    std::fprintf(f,"\n");
+}
+inline void trace_end(size_t total,unsigned matched,const unsigned* why) {
+    std::FILE* f=trace_file();if(!f)return;
+    std::fprintf(f,"[INV t=%u] mode=%08X sub=%08X sprites=%zu smoothed=%u left: role=%u identity=%u shape=%u texture-state=%u picture=%u jump=%u\n",
+        trace_ticks++,vm_read32(CV_SCENE_INVENTORY+0x44),vm_read32(CV_SCENE_INVENTORY+0x48),total,matched,why[0],why[1],why[2],why[3],why[4],why[5]);
+    std::fflush(f);
+}
 inline void capture() {
     if(!active()){reset();return;}
     Frame next;next.system=vm_read32(CV_SCENE_SYSTEM);next.object=vm_read32(CV_SCENE_RENDER);
@@ -134,15 +160,21 @@ inline void capture() {
         for(size_t i=0;i<previous.sprites.size();i++)identities.emplace_back(previous.sprites[i].id,i);
         std::sort(identities.begin(),identities.end(),[](const auto& a,const auto& b){return a.first<b.first;});
     }
+    // FILE pages and inventory panels can slide while their opacity changes.
+    const unsigned mode=current.selection[0]>>16;
+    const bool sliding_panel=mode==0x80||mode==2;
+    const double max_step=sliding_panel?160.0:44.0;
+    unsigned why[6]{};trace_begin();
     for(auto& s:current.sprites) {
         DrawRole role{};std::copy(s.id.begin(),s.id.begin()+6,role.begin());
         const auto cur_rc=current.role_counts.find(role),prev_rc=previous.role_counts.find(role);
-        if(cur_rc==current.role_counts.end()||prev_rc==previous.role_counts.end()||cur_rc->second!=prev_rc->second)continue;
+        if(cur_rc==current.role_counts.end()||prev_rc==previous.role_counts.end()||cur_rc->second!=prev_rc->second){why[0]++;continue;}
         const auto found=std::lower_bound(identities.begin(),identities.end(),s.id,
             [](const auto& a,const DrawId& b){return a.first<b;});
-        if(found==identities.end()||found->first!=s.id)continue;
+        if(found==identities.end()||found->first!=s.id){why[1]++;continue;}
         const auto& p=previous.sprites[found->second];
-        if((p.key>>16)!=(s.key>>16)||p.count!=s.count||p.state!=s.state||p.tex!=s.tex)continue;
+        if((p.key>>16)!=(s.key>>16)||p.count!=s.count){why[2]++;continue;}
+        if(p.state!=s.state||p.tex!=s.tex){why[p.state!=s.state?3:4]++;trace_flip(s,p);continue;}
         bool valid=true,changed=p.rgba!=s.rgba;
         double max_delta=0.0;
         double pmin[2]={1e9,1e9},pmax[2]={-1e9,-1e9},smin[2]={1e9,1e9},smax[2]={-1e9,-1e9};
@@ -150,7 +182,7 @@ inline void capture() {
             for(unsigned k=0;k<2;k++) {
                 const double pv=real(p.xyzw[4*v+k]),sv=real(s.xyzw[4*v+k]);
                 const double delta=std::abs(sv-pv);
-                if(delta>44.0)valid=false;
+                if(delta>max_step)valid=false;
                 if(delta>max_delta)max_delta=delta;
                 if(delta>0.001)changed=true;
                 if(pv<pmin[k])pmin[k]=pv;
@@ -164,9 +196,20 @@ inline void capture() {
         }
         if(std::abs((smax[0]-smin[0])-(pmax[0]-pmin[0]))>24.0||
            std::abs((smax[1]-smin[1])-(pmax[1]-pmin[1]))>24.0)valid=false;
+        // Only relax the jump guard for a rigid translation of the same picture.
+        if(sliding_panel&&((mode==2&&max_delta>44.0)||(p.rgba!=s.rgba&&max_delta>16.0))){
+            for(unsigned v=0;v<s.count;v++){
+                for(unsigned k=0;k<2;k++){
+                    const double delta=real(s.xyzw[4*v+k])-real(p.xyzw[4*v+k]);
+                    if(std::abs(delta-(smin[k]-pmin[k]))>1.0)valid=false;
+                }
+                if((p.rgba[v]^s.rgba[v])&0x00FFFFFFu)valid=false;
+            }
+        }else
         if(p.rgba!=s.rgba&&max_delta>16.0)valid=false;
-        if(valid){++matched;if(changed){s.previous=int(found->second);++moving;}}
+        if(valid){++matched;if(changed){s.previous=int(found->second);++moving;}}else why[5]++;
     }
+    trace_end(current.sprites.size(),matched,why);
 #ifndef CV_DISTRIBUTION
     static unsigned moving_reports=0;
     if(captures++%150==0||(moving&&moving_reports++<8))
