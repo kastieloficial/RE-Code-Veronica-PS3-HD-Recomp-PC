@@ -25,7 +25,7 @@ uint32_t draw(unsigned slot,unsigned role,float x,uint32_t rgba=0xFFFFFFFF,unsig
 float at(uint32_t d){return real(vm_read32(d));}
 int main(){
  namespace fade=cv_fade_interpolation;
- _putenv_s("CV_FADE_60","1");
+ _putenv_s("CV_FADE_60","all");
  setup();fade::reset();
  vm_write32(0x200064,0x007001C0);vm_write32(0x200074,2);
  start();fade::capture();

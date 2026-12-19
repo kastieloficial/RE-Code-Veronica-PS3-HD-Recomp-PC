@@ -28,6 +28,17 @@ inline bool enabled() {
     }();
     return on;
 }
+// Default since v2.7.9: only menu fades (inventory, map, file) at 60 FPS;
+// room changes, doors and door skip keep the original 30 FPS fade (at 60 the
+// black door fade flashed bits of the scene, mostly with door skip).
+// CV_FADE_60=all blends every fade again for tests; CV_FADE_60=0 none.
+inline bool menus_only() {
+    static const bool on=[] {
+        const char* e=std::getenv("CV_FADE_60");
+        return !(e&&std::strcmp(e,"all")==0);
+    }();
+    return on;
+}
 struct Sprite {uint32_t command=0,positions=0,colors=0,count=0;unsigned byte=0;float scale=1;uint32_t words[8]{};};
 static constexpr unsigned max_sprites=4;
 inline Sprite sprites[max_sprites];inline unsigned sprite_count=0;
@@ -108,7 +119,7 @@ inline void capture() {
     // Blend only between two consecutive ticks of a changing fade.
     const float last=have?current_fade:fade;
     const bool was=pair;
-    pair=have&&sprite_count&&last!=fade;
+    pair=have&&sprite_count&&last!=fade&&(!menus_only()||menu_fade);
     previous_fade=last;current_fade=fade;have=true;
     if(pair)ticks_found++;
     if(was&&!pair) {
