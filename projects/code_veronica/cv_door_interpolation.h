@@ -39,8 +39,10 @@ namespace cv_door_interpolation {
 inline bool enabled() {
     static const bool on=[] {
         if(!CV_DOOR_INTERPOLATION_AVAILABLE)return false;
+        // Off by default since v2.7.8 (doors play at the original 30 FPS);
+        // CV_DOOR_60=1 turns the experimental 60 FPS doors back on for tests.
         const char* e=std::getenv("CV_DOOR_60");
-        return !(e&&std::strcmp(e,"0")==0);
+        return e&&std::strcmp(e,"1")==0;
     }();
     return on;
 }
