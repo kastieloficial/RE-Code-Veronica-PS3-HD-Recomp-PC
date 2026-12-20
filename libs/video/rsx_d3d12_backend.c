@@ -2295,17 +2295,21 @@ static void rtss_present_limit_wait(void)
     if (hz < 0) {
         const char* c = getenv("CV_FPS_CAP");
         const char* u = getenv("CV_FPS_UNLOCKED");
+        const char* raw = getenv("CV_FPS_BENCHMARK_RAW");
         const char* f60 = getenv("CV_FPS_TEST_60");
         if (c && *c && atoi(c) > 0) hz = atoi(c);
-        else if (u && u[0] == '1') hz = 1000;
+        else if ((u && u[0] == '1') || (raw && raw[0] == '1')) hz = 1000;
         else if (f60 && f60[0] == '1') hz = 60;
-        else hz = 0;
+        else hz = 30;
         InterlockedExchange(&s_rtss_cap_hz, hz);
     }
     extern int cellVdec_is_playing(void);
     if (cellVdec_is_playing() && (hz == 0 || hz > 60)) hz = 60;
-    if (hz <= 30 || hz >= 999) return;
+    if (hz == 0) hz = 30;
+    if (hz < 30 || hz >= 999) return;
+    if (hz == 30 && s_fg_chain) return;
     static double qpf = 0.0, next_tick = 0.0;
+    static double refresh30 = 0.0, refresh30_t = -100.0;
     static LONG last_hz = 0;
     LARGE_INTEGER li;
     if (qpf == 0.0) {
@@ -2314,7 +2318,19 @@ static void rtss_present_limit_wait(void)
     }
     QueryPerformanceCounter(&li);
     double now = (double)li.QuadPart;
-    const double period = qpf / (double)hz;
+    double period = qpf / (double)hz;
+    if (hz == 30 && present_interval() != 0) {
+        const double now_s = now / qpf;
+        if (now_s - refresh30_t > 2.0) {
+            refresh30 = pace_refresh_hz();
+            refresh30_t = now_s;
+        }
+        if (refresh30 > 1.0) {
+            const double n = floor(refresh30 / 30.0 + 0.5);
+            if (n >= 1.0 && fabs(refresh30 - n * 30.0) <= 0.02 * refresh30)
+                period = qpf * (n / refresh30);
+        }
+    }
     if (last_hz != hz || next_tick == 0.0 || (now - next_tick) > period * 1.5) {
         last_hz = hz;
         next_tick = now + period;
