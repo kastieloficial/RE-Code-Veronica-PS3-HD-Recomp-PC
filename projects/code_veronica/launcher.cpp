@@ -72,6 +72,7 @@
 #include "cv_srt_layout.h"
 #include "launcher_srt_layout_i18n.h"
 #include "cv_srt_i18n.h"
+#include "cv_ghost_i18n.h"
 #include "cv_launcher_controls.h"
 #include "log_viewer.h"
 #include "cv_test_tools.h"
@@ -420,6 +421,8 @@ struct Settings {
     bool srt_free=true,srt_separate=true;
     int srt_inventory_scale=100,srt_main_x=0,srt_main_y=0,srt_inv_x=1000,srt_inv_y=0;
     int srt_enemies=0, srt_corner=0, srt_scale=100, srt_language=0, srt_opacity=70, srt_inventory_below=0, srt_window=0, srt_boss_bar=1; // 0 follow, 1 EN, 2 PT-BR; 3..13 other launcher languages
+    bool ghost=false, ghost_practice=false, ghost_panel=true;
+    int  ghost_corner=3, ghost_rows=4, ghost_panel_x=980, ghost_panel_y=780, ghost_key_toggle=VK_F3, ghost_key_mode=VK_F4, ghost_key_rerec=VK_F11;
     std::wstring game, rap, fw, saves;
     std::wstring region_game[3],region_rap[3];int region_selected=0;
     std::wstring patch_dir;                 /* patch files (patch_files.h) */
@@ -931,6 +934,16 @@ Settings load_settings()
     s.srt_boss_bar=std::clamp(_wtoi(ini_get(L"srt",L"barra_chefe",L"1").c_str()),0,2);
     s.srt_border=_wtoi(ini_get(L"srt",L"borda",L"1").c_str())!=0;
     s.srt_language=std::clamp(_wtoi(ini_get(L"srt",L"idioma",L"0").c_str()),0,int(LANG_COUNT));
+    s.ghost=_wtoi(ini_get(L"ghost",L"ativo",L"0").c_str())!=0;
+    s.ghost_practice=_wtoi(ini_get(L"ghost",L"modo_treino",L"0").c_str())!=0;
+    s.ghost_panel=_wtoi(ini_get(L"ghost",L"painel",L"1").c_str())!=0;
+    s.ghost_corner=std::clamp(_wtoi(ini_get(L"ghost",L"painel_canto",L"3").c_str()),0,3);
+    s.ghost_rows=std::clamp(_wtoi(ini_get(L"ghost",L"painel_linhas",L"4").c_str()),0,8);
+    s.ghost_panel_x=std::clamp(_wtoi(ini_get(L"ghost",L"painel_x",L"980").c_str()),0,1000);
+    s.ghost_panel_y=std::clamp(_wtoi(ini_get(L"ghost",L"painel_y",L"780").c_str()),0,1000);
+    s.ghost_key_toggle=std::clamp(_wtoi(ini_get(L"ghost",L"tecla_ativar",L"114").c_str()),0,255);
+    s.ghost_key_mode=std::clamp(_wtoi(ini_get(L"ghost",L"tecla_modo",L"115").c_str()),0,255);
+    s.ghost_key_rerec=std::clamp(_wtoi(ini_get(L"ghost",L"tecla_regravar",L"122").c_str()),0,255);
     s.overlay = _wtoi(ini_get(L"overlay", L"mostrar", L"0").c_str()) != 0;
     for (int i = 0; i < NSHADER_OPTS; i++)
         s.shader_opt[i] = _wtoi(ini_get(L"shaders", k_shader_opts[i].key, L"1").c_str()) != 0;
@@ -1056,6 +1069,16 @@ void save_settings(const Settings& s)
     ini_set(L"srt",L"janela",std::to_wstring(s.srt_window));
     ini_set(L"srt",L"barra_chefe",std::to_wstring(s.srt_boss_bar));
     ini_set(L"srt",L"borda",s.srt_border?L"1":L"0");
+    ini_set(L"ghost",L"ativo",s.ghost?L"1":L"0");
+    ini_set(L"ghost",L"modo_treino",s.ghost_practice?L"1":L"0");
+    ini_set(L"ghost",L"painel",s.ghost_panel?L"1":L"0");
+    ini_set(L"ghost",L"painel_canto",std::to_wstring(s.ghost_corner));
+    ini_set(L"ghost",L"painel_linhas",std::to_wstring(s.ghost_rows));
+    ini_set(L"ghost",L"painel_x",std::to_wstring(s.ghost_panel_x));
+    ini_set(L"ghost",L"painel_y",std::to_wstring(s.ghost_panel_y));
+    ini_set(L"ghost",L"tecla_ativar",std::to_wstring(s.ghost_key_toggle));
+    ini_set(L"ghost",L"tecla_modo",std::to_wstring(s.ghost_key_mode));
+    ini_set(L"ghost",L"tecla_regravar",std::to_wstring(s.ghost_key_rerec));
     ini_set(L"overlay", L"mostrar", s.overlay ? L"1" : L"0");
     ini_set(L"overlay", L"itens", std::to_wstring(s.overlay_items));
     ini_set(L"overlay", L"posicao", std::to_wstring(s.overlay_corner));
@@ -1207,7 +1230,7 @@ enum Page { P_INICIO, P_JOGO, P_SAVES, P_CONTROLES, P_ATALHOS, P_PATCHES, P_MODS
 const int k_nav[P_COUNT] = { S_NAV_HOME, S_NAV_GAME, S_NAV_GAME /* Saves: named by design::SAVES */, S_NAV_CONTROLS, S_NAV_SHORTCUTS, S_NAV_PATCHES, S_NAV_MODS, S_NAV_SRT, S_NAV_ITEMS, S_NAV_PERF, S_NAV_PERF /* Overlay */, S_NAV_ADVANCED, S_NAV_ADVANCED /* Log */, S_NAV_GAME, S_NAV_GAME };
 /* Side bar order: the game library first. */
 const int k_nav_order[P_COUNT] = { P_JOGO, P_INICIO, P_HUD, P_SAVES, P_CONTROLES, P_ATALHOS, P_PATCHES, P_MODS, P_SRT, P_INVENTARIO, P_TROPHIES, P_DESEMPENHO, P_PERF_OV, P_AVANCADO, P_LOG };
-enum Capture { CAP_NONE, CAP_KEY, CAP_BTN, CAP_RELOAD_KEY, CAP_RELOAD_BTN, CAP_PAUSE_KEY, CAP_PAUSE_BTN, CAP_QUICK_KEY, CAP_QUICK_BTN, CAP_QUICK_DIR, CAP_QUICK_EDIT_KEY, CAP_QUICK_EDIT_BTN, CAP_QUICK_CONFIRM_KEY, CAP_QUICK_CONFIRM_BTN, CAP_HOTKEY };
+enum Capture { CAP_NONE, CAP_KEY, CAP_BTN, CAP_RELOAD_KEY, CAP_RELOAD_BTN, CAP_PAUSE_KEY, CAP_PAUSE_BTN, CAP_QUICK_KEY, CAP_QUICK_BTN, CAP_QUICK_DIR, CAP_QUICK_EDIT_KEY, CAP_QUICK_EDIT_BTN, CAP_QUICK_CONFIRM_KEY, CAP_QUICK_CONFIRM_BTN, CAP_HOTKEY, CAP_GHOST_TOGGLE, CAP_GHOST_MODE, CAP_GHOST_REREC };
 
 struct Hit { RectF r; int id; };
 struct UI {
@@ -1293,6 +1316,7 @@ enum {
     ID_TROPHY_ENABLE=2800,ID_TROPHY_NOTIFY,ID_TROPHY_RESET,ID_TROPHY_REFRESH,ID_DD_TROPHY_FILTER,ID_DD_TROPHY_CORNER,
     ID_QUICK_ON=3000,ID_QUICK_KEY,ID_QUICK_BUTTON,ID_QUICK_KEY_CLEAR,ID_QUICK_BUTTON_CLEAR,ID_QUICK_RESET,ID_QUICK_DIR=3010,ID_QUICK_DIR_CLEAR=3020,ID_QUICK_SLOT=3030,ID_QUICK_EDIT_KEY=3040,ID_QUICK_EDIT_BUTTON,ID_QUICK_EDIT_KEY_CLEAR,ID_QUICK_EDIT_BUTTON_CLEAR,ID_QUICK_CONFIRM_KEY,ID_QUICK_CONFIRM_BUTTON,ID_QUICK_CONFIRM_KEY_CLEAR,ID_QUICK_CONFIRM_BUTTON_CLEAR,
     ID_HUD_ENABLED=2900,ID_HUD_RELOAD,ID_HUD_RELOAD_KEY,ID_HUD_RELOAD_BUTTON,ID_HUD_RELOAD_KEY_CLEAR,ID_HUD_RELOAD_BUTTON_CLEAR,ID_HUD_RELOAD_RESET,
+    ID_GHOST=3400, ID_GHOST_PANEL, ID_DD_GHOST_MODE, ID_DD_GHOST_CORNER, ID_DD_GHOST_ROWS, ID_GHOST_KEY_TOGGLE, ID_GHOST_KEY_TOGGLE_CLR, ID_GHOST_KEY_MODE, ID_GHOST_KEY_MODE_CLR, ID_GHOST_KEY_REREC, ID_GHOST_KEY_REREC_CLR, ID_GHOST_OPEN, ID_GHOST_CLEAR, ID_GHOST_RESET_POS, ID_GHOST_PANEL_MOVE, ID_GHOST_KEY_TOGGLE_RST, ID_GHOST_KEY_MODE_RST, ID_GHOST_KEY_REREC_RST,
     ID_PAGE_THUMB = 2600, ID_PAGE_TRACK,
 };
 
@@ -1671,7 +1695,7 @@ void section(Graphics& gr, const std::wstring& t, float x, float y, float w, con
 
 
 /* Release shown under the sidebar, beside the credit. Bump it per release. */
-const wchar_t* const k_launcher_version = L"v2.8.2";
+const wchar_t* const k_launcher_version = L"v2.9.0";
 extern "C" const wchar_t* cv_launcher_version(void) { return k_launcher_version; }   /* cv_discord.cpp */
 
 /* ---------------------------------------------------------------- updates
@@ -2139,7 +2163,7 @@ void draw_sidebar(Graphics& gr,const Font&,const Font&,const Font& nav,const Fon
  {LinearGradientBrush side(PointF(0,0),PointF(float(SIDE),0),Color(242,8,6,7),Color(219,12,9,10));gr.FillRectangle(&side,0.f,0.f,float(SIDE),float(H));}
  {SolidBrush edge(C_LINE);gr.FillRectangle(&edge,float(SIDE-1),0.f,1.f,float(H));}
  brand(gr,20,22,SIDE-38.f);
- for(int slot=0;slot<P_COUNT;slot++){const int i=k_nav_order[slot];float y=126.f+slot*39.f;bool active=g.page==i,hot=g.hover==ID_NAV+i;if(active||hot){LinearGradientBrush b(PointF(0,y),PointF(float(SIDE),y),active?Color(71,214,8,46):Color(26,255,255,255),active?Color(0,214,8,46):Color(0,255,255,255));gr.FillRectangle(&b,0.f,y,float(SIDE),36.f);}if(active){SolidBrush b(C_RED);gr.FillRectangle(&b,0.f,y+6,3.f,24.f);}const Color nav_ink=active||hot?C_TEXT:Color(255,169,161,150);nav_icon(gr,i,22,y+7,nav_ink);text(gr,i==P_HUD?std::wstring(L"HUD"):i==P_INICIO?lx(design::GRAPHICS):i==P_JOGO?lx(design::GAMES):i==P_SAVES?lx(design::SAVES):i==P_PERF_OV?overlay_nav_label(g_lang):i==P_LOG?log_nav_label(g_lang):i==P_TROPHIES?cv_trophy_text::get(g_lang,cv_trophy_text::Title):T(k_nav[i]),62,y,nav,nav_ink,StringAlignmentNear,SIDE-72.f,36);hit(0,y,SIDE,36,ID_NAV+i);}
+ for(int slot=0;slot<P_COUNT;slot++){const int i=k_nav_order[slot];float y=126.f+slot*39.f;bool active=g.page==i,hot=g.hover==ID_NAV+i;if(active||hot){LinearGradientBrush b(PointF(0,y),PointF(float(SIDE),y),active?Color(71,214,8,46):Color(26,255,255,255),active?Color(0,214,8,46):Color(0,255,255,255));gr.FillRectangle(&b,0.f,y,float(SIDE),36.f);}if(active){SolidBrush b(C_RED);gr.FillRectangle(&b,0.f,y+6,3.f,24.f);}const Color nav_ink=active||hot?C_TEXT:Color(255,169,161,150);nav_icon(gr,i,22,y+7,nav_ink);text(gr,i==P_HUD?std::wstring(L"HUD"):i==P_SRT?std::wstring(L"Speedrun Tools"):i==P_INICIO?lx(design::GRAPHICS):i==P_JOGO?lx(design::GAMES):i==P_SAVES?lx(design::SAVES):i==P_PERF_OV?overlay_nav_label(g_lang):i==P_LOG?log_nav_label(g_lang):i==P_TROPHIES?cv_trophy_text::get(g_lang,cv_trophy_text::Title):T(k_nav[i]),62,y,nav,nav_ink,StringAlignmentNear,SIDE-72.f,36);hit(0,y,SIDE,36,ID_NAV+i);}
  if(upd_busy())return;   /* the update card takes the foot of the sidebar */
  draw_social_links(gr,footer_font);
  text(gr,T(S_CREDIT_KASTIEL),22,H-62.f,footer_font,C_DIM,StringAlignmentNear,SIDE-38.f,22);text(gr,k_launcher_version,22,H-38.f,footer_font,C_DIM);
@@ -2185,9 +2209,17 @@ void draw_inicio(Graphics& gr,const Font& head,const Font& body,const Font&,cons
   SolidBrush hair(C_LINE),acc(C_RED);gr.FillRectangle(&hair,floorf(xx+17),cy+46,floorf(cw-34),1.f);gr.FillRectangle(&acc,floorf(xx+17),cy+46,30.f,2.f);
  }
  auto setting=[&](int card,int row,const wchar_t* name,const std::wstring& value,int id,bool enabled=true){float xx=x+card*(cw+gap)+16,yy=cy+60+row*61; text(gr,name,xx,yy,hint_font,C_DIM,StringAlignmentNear,cw-32,21);dropdown(gr,RectF(xx,yy+22,cw-32,29),value,id,body,enabled);};
- auto toggle=[&](int card,int row,const std::wstring& label,bool on,int id,bool enabled=true){
-  const float xx=x+card*(cw+gap)+16,yy=cy+60+row*61;
-  text(gr,label,xx,yy,hint_font,enabled?C_TEXT:C_DIM,StringAlignmentNear,cw-92,51);
+ auto toggle=[&](int card,int row,const std::wstring& label,bool on,int id,bool enabled=true,const wchar_t* desc=nullptr){
+  const float xx=floorf(x+card*(cw+gap)+16),yy=floorf(cy+60+row*61);
+  if(desc&&*desc){
+   text(gr,label,xx,yy,hint_font,enabled?C_TEXT:C_DIM,StringAlignmentNear,floorf(cw-92),20);
+   StringFormat dsf; dsf.SetLineAlignment(StringAlignmentNear);
+   if(g_lang==LANG_AR) dsf.SetFormatFlags(StringFormatFlagsDirectionRightToLeft);
+   SolidBrush dink(C_DIM);
+   gr.DrawString(desc,-1,&hint_font,RectF(xx,yy+21,floorf(cw-92),38),&dsf,&dink);
+  }else{
+   text(gr,label,xx,yy,hint_font,enabled?C_TEXT:C_DIM,StringAlignmentNear,floorf(cw-92),51);
+  }
   RectF sw(xx+cw-80,yy+12,48,26);GraphicsPath* shape=round_rect(sw,13);
   SolidBrush track(enabled&&on?C_RED:Color(255,60,52,52));gr.FillPath(&track,shape);delete shape;
   SolidBrush knob(enabled?C_TEXT:C_DIM);gr.FillEllipse(&knob,on?sw.X+25:sw.X+3,sw.Y+3,20.f,20.f);
@@ -2196,15 +2228,20 @@ void draw_inicio(Graphics& gr,const Font& head,const Font& body,const Font&,cons
  setting(0,0,T(S_DISPLAY_MODE),mode_name(g.s.mode),ID_DD_MODE);
  setting(0,1,monitor_field_label(g_lang).c_str(),monitor_current_label(g.s.monitor),ID_DD_MONITOR);
  setting(0,2,T(S_RENDER_RES),res_name(g.s.res),ID_DD_RES);
- toggle(0,3,cv_enhanced_text::get(g_lang,cv_enhanced_text::FilmFilter),g.s.film_filter,ID_GRAPHICS_FILM);
- toggle(0,4,cv_enhanced_text::get(g_lang,cv_enhanced_text::DynamicShadows),g.s.dynamic_shadows,ID_GRAPHICS_SHADOWS);
+ toggle(0,3,cv_enhanced_text::get(g_lang,cv_enhanced_text::FilmFilter),g.s.film_filter,ID_GRAPHICS_FILM,true,
+        cv_ghost_i18n::get(g_lang,cv_ghost_i18n::GFX_FILM_DESC));
+ toggle(0,4,cv_enhanced_text::get(g_lang,cv_enhanced_text::DynamicShadows),g.s.dynamic_shadows,ID_GRAPHICS_SHADOWS,true,
+        cv_ghost_i18n::get(g_lang,cv_ghost_i18n::GFX_SHADOWS_DESC));
  setting(1,0,T(S_AA),aa_name(g.s.aa),ID_DD_AA);setting(1,1,T(S_SHARPNESS),sharp_name(g.s.sharpness/10),ID_DD_SHARP);
- toggle(1,2,enhancement_text(g_lang,E_DOF,false),!g.s.enhancements[E_DOF],ID_GRAPHICS_DOF,!g.running);
+ toggle(1,2,enhancement_text(g_lang,E_DOF,false),!g.s.enhancements[E_DOF],ID_GRAPHICS_DOF,!g.running,
+        cv_ghost_i18n::get(g_lang,cv_ghost_i18n::GFX_DOF_DESC));
  { static const wchar_t* const bars[LANG_COUNT]={L"Remover faixas pretas das cutscenes",L"Remove cutscene black bars",L"Quitar franjas negras de las escenas",L"ムービーの黒帯を消す",L"Retirer les bandes noires des cinématiques",L"Schwarze Balken in Zwischensequenzen entfernen",L"Rimuovi le bande nere dei filmati",L"Usuń czarne pasy w przerywnikach",L"Ara sahnelerdeki siyah bantları kaldır",L"إزالة الأشرطة السوداء من المشاهد",L"移除过场动画黑边",L"컷신 검은 띠 제거",L"Убрать чёрные полосы в роликах"};
-   toggle(1,3,bars[g_lang>=0&&g_lang<LANG_COUNT?g_lang:1],g.s.no_letterbox,ID_GRAPHICS_LETTERBOX,!g.running); }
+   toggle(1,3,bars[g_lang>=0&&g_lang<LANG_COUNT?g_lang:1],g.s.no_letterbox,ID_GRAPHICS_LETTERBOX,!g.running,
+          cv_ghost_i18n::get(g_lang,cv_ghost_i18n::GFX_BARS_DESC)); }
  const bool fps_live_ok = g.running && g.applied_fps >= 1;
  setting(2,0,T(S_FRAME_LIMIT),fps_name(g.s.fps),(g.running&&!fps_live_ok)||opt30_comparison()?-1:ID_DD_FPS,(!g.running||fps_live_ok)&&!opt30_comparison());
- if((g.s.fps>=1||pose_device_override()>=0)&&!opt30_comparison())toggle(2,1,std::wstring(T(S_FRAME_GEN))+L" (FSR 3.1)",frame_generation_allowed()&&g.s.frame_generation,ID_GRAPHICS_FRAME_GEN,!g.running&&frame_generation_allowed());
+ if((g.s.fps>=1||pose_device_override()>=0)&&!opt30_comparison())toggle(2,1,std::wstring(T(S_FRAME_GEN))+L" (FSR 3.1)",frame_generation_allowed()&&g.s.frame_generation,ID_GRAPHICS_FRAME_GEN,!g.running&&frame_generation_allowed(),
+        cv_ghost_i18n::get(g_lang,cv_ghost_i18n::GFX_FG_DESC));
  /* VSync switches live in all FPS modes, except when frame generation is active (its swapchain paces itself). */
  if(!opt30_comparison()){const bool show_fg=(g.s.fps>=1||pose_device_override()>=0);
   const bool fg_active=g.s.fps>=1&&g.s.frame_generation&&frame_generation_allowed();
@@ -3686,7 +3723,14 @@ float srt_main_logical_h(){
     return float(h);
 }
 RectF srt_layout_panel(int which){
-    const auto area=srt_layout_preview();const bool split=g.s.srt_separate;
+    const auto area=srt_layout_preview();
+    if(which==2){
+        const float pw=std::min(area.Width,272.f*area.Width/1920.f);
+        const float ph=std::min(area.Height,(92.f+(g.s.ghost_rows>0?(24.f+g.s.ghost_rows*21.f):0.f))*area.Height/1080.f);
+        return RectF(area.X+cv_srt_layout::position(area.Width,pw,g.s.ghost_panel_x),
+                     area.Y+cv_srt_layout::position(area.Height,ph,g.s.ghost_panel_y),pw,ph);
+    }
+    const bool split=g.s.srt_separate;
     const bool side=g.s.srt_parts[4]&&!split&&!g.s.srt_inventory_below;
     const float scale=(which?g.s.srt_inventory_scale:g.s.srt_scale)/100.f;
     const float main_h=srt_main_logical_h();
@@ -3696,11 +3740,19 @@ RectF srt_layout_panel(int which){
     const int nx=which?g.s.srt_inv_x:g.s.srt_main_x,ny=which?g.s.srt_inv_y:g.s.srt_main_y;
     return RectF(area.X+cv_srt_layout::position(area.Width,pw,nx),area.Y+cv_srt_layout::position(area.Height,ph,ny),pw,ph);
 }
+void set_env(const char* k, const std::string& v);
+static int g_ghost_pos_gen=0;
 void move_srt_preview(int mouse_x,int mouse_y){
     const int which=g.srt_layout_drag;const auto area=srt_layout_preview(),panel=srt_layout_panel(which);
-    int& x=which?g.s.srt_inv_x:g.s.srt_main_x;int& y=which?g.s.srt_inv_y:g.s.srt_main_y;
+    int& x=(which==2)?g.s.ghost_panel_x:(which?g.s.srt_inv_x:g.s.srt_main_x);
+    int& y=(which==2)?g.s.ghost_panel_y:(which?g.s.srt_inv_y:g.s.srt_main_y);
     x=cv_srt_layout::normalized(mouse_x-g.srt_grab_x-area.X,area.Width,panel.Width);
     y=cv_srt_layout::normalized(mouse_y+g.page_scroll[P_SRT]-g.srt_grab_y-area.Y,area.Height,panel.Height);
+    if(which==2){
+        set_env("CV_GHOST_POS_X",std::to_string(g.s.ghost_panel_x));
+        set_env("CV_GHOST_POS_Y",std::to_string(g.s.ghost_panel_y));
+        set_env("CV_GHOST_POS_GEN",std::to_string(++g_ghost_pos_gen));
+    }
     g.srt_layout_dirty=true;InvalidateRect(g.hwnd,NULL,FALSE);
 }
 std::vector<int> quick_item_choices(){return {0,-1,55,8,9,131,10,5,33,4,32,6,7,3,2,34,142,1,11};}
@@ -3998,8 +4050,116 @@ void draw_srt(Graphics& gr,const Font& head,const Font& body,const Font& fsm)
             }
             hit(pbox.X,pbox.Y,pbox.Width,pbox.Height,i?ID_SRT_INV_MOVE:ID_SRT_MAIN_MOVE);
         }
+        /* Ghost Timing Panel (LRT) inside the interactive preview when enabled */
+        if(g.s.ghost&&g.s.ghost_panel){
+            if(g.srt_layout_drag!=2){
+                static FILETIME s_last_gft={};
+                WIN32_FILE_ATTRIBUTE_DATA fad={};
+                const fs::path gpp=port_directory()/L"ghosts"/L"panel_pos.txt";
+                if(GetFileAttributesExW(gpp.c_str(),GetFileExInfoStandard,&fad)){
+                    if(CompareFileTime(&fad.ftLastWriteTime,&s_last_gft)!=0){
+                        s_last_gft=fad.ftLastWriteTime;
+                        if(FILE* pf=_wfopen(gpp.c_str(),L"r")){
+                            int nx=g.s.ghost_panel_x,ny=g.s.ghost_panel_y;
+                            if(std::fscanf(pf,"%d %d",&nx,&ny)==2){
+                                g.s.ghost_panel_x=std::clamp(nx,0,1000);
+                                g.s.ghost_panel_y=std::clamp(ny,0,1000);
+                            }
+                            std::fclose(pf);
+                        }
+                    }
+                }
+            }
+            const auto gbox=srt_layout_panel(2);
+            SolidBrush gfill(Color(235,34,20,24));
+            Pen gbd(Color(255,168,126,76),1.5f);
+            SolidBrush gtop(Color(255,188,54,48));
+            gr.FillRectangle(&gfill,gbox);
+            gr.FillRectangle(&gtop,gbox.X,gbox.Y,gbox.Width,2.f);
+            gr.DrawRectangle(&gbd,gbox);
+            Font gmini(L"Segoe UI",8.8f,FontStyleRegular,UnitPixel);
+            text(gr,L"Ghost LRT",gbox.X+4.f,gbox.Y+4.f,gmini,gold,StringAlignmentNear,gbox.Width-8.f,12.f);
+            if(gbox.Height>=28.f)
+                text(gr,L"RM-0010",gbox.X+4.f,gbox.Y+17.f,gmini,C_TEXT,StringAlignmentNear,gbox.Width-8.f,11.f);
+            hit(gbox.X,gbox.Y,gbox.Width,gbox.Height,ID_GHOST_PANEL_MOVE);
+        }
     }
     y+=box_h+14.f;
+
+    /* 4. Speedrun Ghost (3D silhouette + route trail + optional LiveSplit-style panel) */
+    namespace gi = cv_ghost_i18n;
+    auto gt = [&](gi::Id id) { return gi::get(g_lang, id); };
+    cat_bar(gt(gi::GH_SECTION),y);
+    const float gbox_h=344.f;
+    draw_box(x,y,w,gbox_h);
+    {
+        float gy=y+12.f;
+        const float half_g=(iw-16.f)*0.5f;
+        option_card(gr,ix,gy,half_g,46.f,g.s.ghost,ID_GHOST,
+                    gt(gi::GH_ENABLE),gt(gi::GH_ENABLE_DESC),body,fsm);
+        option_card(gr,ix+half_g+16.f,gy,half_g,46.f,g.s.ghost_panel,ID_GHOST_PANEL,
+                    gt(gi::GH_PANEL),gt(gi::GH_PANEL_DESC),body,fsm);
+        gy+=58.f;
+
+        text(gr,gt(gi::GH_MODE_LBL),ix,gy,fsm,C_DIM,StringAlignmentNear,half_g,18);
+        dropdown(gr,RectF(ix,gy+19.f,half_g,30.f),
+                 g.s.ghost_practice?gt(gi::GH_MODE_PRAC):gt(gi::GH_MODE_RUN),
+                 ID_DD_GHOST_MODE,body);
+        text(gr,gt(gi::GH_ROWS_LBL),ix+half_g+16.f,gy,fsm,C_DIM,StringAlignmentNear,half_g,18);
+        const std::wstring rows_lbl=g.s.ghost_rows==0?std::wstring(gt(gi::GH_ROWS_NONE)):std::to_wstring(g.s.ghost_rows);
+        dropdown(gr,RectF(ix+half_g+16.f,gy+19.f,half_g,30.f),rows_lbl,ID_DD_GHOST_ROWS,body);
+        gy+=60.f;
+
+        /* 3 configurable keyboard shortcuts */
+        const float kw=(iw-24.f)/3.f;
+        auto gcap=[&](float bx,float by,float cw,const wchar_t* title,int id,int clr,bool active,int vk){
+            text(gr,title,bx,by,fsm,C_DIM,StringAlignmentNear,cw,18);
+            RectF r(bx,by+19.f,cw-28.f,30.f);
+            field(gr,r,g.hover==id,active);
+            const bool has=vk>0;
+            if(has&&!active) key_glyph(gr,vk,r.X+5.f,r.Y+3.f,24.f);
+            const auto lbl=active?T(S_PRESS_KEY):(has?key_name(vk):std::wstring(L"—"));
+            text(gr,lbl,r.X+(has&&!active?34.f:8.f),r.Y,fsm,active?C_RED_HI:C_TEXT,StringAlignmentNear,r.Width-(has&&!active?38.f:12.f),r.Height);
+            hit(r.X,r.Y,r.Width,r.Height,id);
+            button(gr,RectF(bx+cw-26.f,by+19.f,26.f,30.f),L"×",clr,body);
+        };
+        gcap(ix,gy,kw,gt(gi::GH_KEY_TOGGLE),ID_GHOST_KEY_TOGGLE,ID_GHOST_KEY_TOGGLE_CLR,g.cap==CAP_GHOST_TOGGLE,g.s.ghost_key_toggle);
+        gcap(ix+kw+12.f,gy,kw,gt(gi::GH_KEY_MODE),ID_GHOST_KEY_MODE,ID_GHOST_KEY_MODE_CLR,g.cap==CAP_GHOST_MODE,g.s.ghost_key_mode);
+        gcap(ix+2*(kw+12.f),gy,kw,gt(gi::GH_KEY_REREC),ID_GHOST_KEY_REREC,ID_GHOST_KEY_REREC_CLR,g.cap==CAP_GHOST_REREC,g.s.ghost_key_rerec);
+        gy+=60.f;
+
+        const float bw3=(iw-24.f)/3.f;
+        button(gr,RectF(ix,gy,bw3,30.f),gt(gi::GH_BTN_OPEN),ID_GHOST_OPEN,fsm);
+        button(gr,RectF(ix+bw3+12.f,gy,bw3,30.f),gt(gi::GH_BTN_RESET_POS),ID_GHOST_RESET_POS,fsm);
+        button(gr,RectF(ix+2*(bw3+12.f),gy,bw3,30.f),gt(gi::GH_BTN_CLEAR),ID_GHOST_CLEAR,fsm);
+        gy+=40.f;
+        { Pen sep(line_c,1); gr.DrawLine(&sep,ix,gy,ix+iw,gy); }
+        gy+=8.f;
+        text(gr,gt(gi::GH_TIP_HOW),floorf(ix),floorf(gy),fsm,C_DIM,StringAlignmentNear,floorf(iw),20);
+        gy+=21.f;
+        text(gr,gt(gi::GH_TIP_HOW2),floorf(ix),floorf(gy),fsm,C_DIM,StringAlignmentNear,floorf(iw),20);
+        gy+=22.f;
+        auto key_tip=[&](const std::wstring& prefix,int vk,const std::wstring& suffix){
+            const float lx=floorf(ix), ly=floorf(gy);
+            StringFormat mf; mf.SetFormatFlags(StringFormatFlagsNoWrap|StringFormatFlagsMeasureTrailingSpaces);
+            RectF pm; gr.MeasureString(prefix.c_str(),-1,&fsm,PointF(0,0),&mf,&pm);
+            const float pw=ceilf(pm.Width);
+            text(gr,prefix,lx,ly,fsm,C_DIM,StringAlignmentNear,pw+24.f,20);
+            float cx=lx+pw+2.f;
+            if(vk>0){
+                const std::wstring kl=cv_key_cap_label(vk);
+                const float ks=17.f;
+                const float kw_cap=kl.size()<=1?ks:(kl.size()==2?ks*1.25f:ks*(0.45f*float(kl.size())+0.45f));
+                cv_keycap::draw(gr,kl,cx,ly+1.f,kw_cap,ks);
+                cx+=kw_cap+4.f;
+            }
+            text(gr,suffix,cx,ly,fsm,C_DIM,StringAlignmentNear,std::max(10.f,floorf(ix+iw)-cx),20);
+            gy+=22.f;
+        };
+        key_tip(gt(gi::GH_TIP_MODE_PRE),g.s.ghost_key_mode,gt(gi::GH_TIP_MODE_SUF));
+        key_tip(gt(gi::GH_TIP_REREC_PRE),g.s.ghost_key_rerec,gt(gi::GH_TIP_REREC_SUF));
+    }
+    y+=gbox_h+14.f;
     g_page_end=std::max(g_page_end,y);
 }
 
@@ -4522,6 +4682,7 @@ void draw_atalhos(Graphics& gr, const Font& head, const Font& body, const Font& 
      * gets a small button back to its default, and "Restore keys" puts them all back; controller chords never change */
     {
         bool moved = false; for (int i = 0; i < hk::COUNT; i++) moved |= g.s.hotkey[i] != hk::k_default[i];
+        moved |= (g.s.ghost_key_toggle != VK_F3) || (g.s.ghost_key_mode != VK_F4) || (g.s.ghost_key_rerec != VK_F11);
         const float bw = 168;
         button(gr, RectF(x + w - bw, restore_y, bw, 26), hotkey_text::get(g_lang, hotkey_text::RestoreAll), ID_HOTKEY_RESTORE, fsm, false, moved);
     }
@@ -4583,6 +4744,67 @@ void draw_atalhos(Graphics& gr, const Font& head, const Font& body, const Font& 
         }
         y += rh;
     }
+    /* Speedrun Ghost keyboard shortcuts (editable here and synced with Speedrun Tools tab) */
+    {
+        namespace gi = cv_ghost_i18n;
+        struct GRow { int vk; int def_vk; int id; int rst_id; int cap_id; const wchar_t* what; };
+        const GRow grows[] = {
+            { g.s.ghost_key_toggle, VK_F3,  ID_GHOST_KEY_TOGGLE, ID_GHOST_KEY_TOGGLE_RST, CAP_GHOST_TOGGLE, gi::get(g_lang, gi::SC_GH_TOGGLE) },
+            { g.s.ghost_key_mode,   VK_F4,  ID_GHOST_KEY_MODE,   ID_GHOST_KEY_MODE_RST,   CAP_GHOST_MODE,   gi::get(g_lang, gi::SC_GH_MODE)   },
+            { g.s.ghost_key_rerec,  VK_F11, ID_GHOST_KEY_REREC,  ID_GHOST_KEY_REREC_RST,  CAP_GHOST_REREC,  gi::get(g_lang, gi::SC_GH_REREC)  },
+        };
+        for (const GRow& grw : grows) {
+            const float rh = 52.0f;
+            gr.FillRectangle(&line, x, y - 4, w, 1.0f);
+            const float gs = 28, p = 2.0f * gs / 22, cy = y + (rh - 8 - gs) * 0.5f;
+            if (g.cap == grw.cap_id) {
+                const RectF f(kx, cy - 3, 106, gs + 6);
+                field(gr, f, false, true);
+                text(gr, hotkey_text::get(g_lang, hotkey_text::Press), f.X + 8, f.Y, fsm, C_RED_HI, StringAlignmentNear, f.Width - 12, f.Height);
+                hit(f.X, f.Y, f.Width, f.Height, grw.id);
+            } else {
+                const std::wstring label = grw.vk > 0 ? cv_key_cap_label(grw.vk) : std::wstring(L"—");
+                const float cw = grw.vk > 0 ? combo::cap_w(label, gs) : 42.f;
+                const RectF cap(kx + p, cy, cw, gs);
+                const bool hot = g.hover == grw.id;
+                if (hot) {
+                    SolidBrush wash(Color(38, 214, 8, 46)); gr.FillRectangle(&wash, cap.X - 4, cap.Y - 4, cap.Width + 8, cap.Height + 8);
+                    Pen frame(C_RED, 1.5f); gr.DrawRectangle(&frame, cap.X - 4, cap.Y - 4, cap.Width + 8, cap.Height + 8);
+                    tip = { RectF(cap.X - 4, cap.Y - 4, cap.Width + 8, cap.Height + 8), hotkey_text::get(g_lang, hotkey_text::ClickHint) };
+                }
+                if (grw.vk > 0) cv_keycap::draw(gr, label, cap.X, cap.Y, cap.Width, cap.Height);
+                else text(gr, L"—", cap.X, cap.Y, body, C_DIM, StringAlignmentCenter, cap.Width, cap.Height);
+                hit(cap.X - 4, cap.Y - 4, cap.Width + 8, cap.Height + 8, grw.id);
+                if (grw.vk != grw.def_vk) {
+                    const RectF rb(cap.GetRight() + 10, cy + 2, 24, 24);
+                    const bool rhot = g.hover == grw.rst_id;
+                    button(gr, rb, L"", grw.rst_id, fsm);
+                    Pen ap(rhot ? C_TEXT : C_DIM, 1.5f); ap.SetStartCap(LineCapRound); ap.SetEndCap(LineCapRound);
+                    const float ccx = rb.X + 12, ccy = rb.Y + 12.5f, rr = 5.5f;
+                    gr.DrawArc(&ap, ccx - rr, ccy - rr, 2 * rr, 2 * rr, -50.f, 280.f);
+                    SolidBrush ah(rhot ? C_TEXT : C_DIM);
+                    const PointF head[3] = { PointF(ccx + 1.5f, ccy - rr - 3.2f), PointF(ccx + 1.5f, ccy - rr + 3.2f), PointF(ccx - 3.0f, ccy - rr) };
+                    gr.FillPolygon(&ah, head, 3);
+                    if (rhot) {
+                        wchar_t back[96]; swprintf(back, 96, hotkey_text::get(g_lang, hotkey_text::ResetOne), cv_key_cap_label(grw.def_vk).c_str());
+                        tip = { rb, back };
+                    }
+                }
+            }
+            text(gr, L"—", px, y, fsm, C_DIM, StringAlignmentNear, 186, rh - 8);
+            text(gr, L"—", xx, y, fsm, C_DIM, StringAlignmentNear, 186, rh - 8);
+            text(gr, L"—", sx, y, fsm, C_DIM, StringAlignmentNear, 186, rh - 8);
+            {
+                SolidBrush div(Color(40, 225, 214, 200));
+                for (float dx : { px - 10, xx - 10, sx - 10, ax - 12 }) gr.FillRectangle(&div, dx, y + 2, 1.0f, rh - 12);
+            }
+            {
+                StringFormat sf; sf.SetLineAlignment(StringAlignmentCenter); sf.SetTrimming(StringTrimmingEllipsisWord);
+                SolidBrush tb(C_TEXT); gr.DrawString(grw.what, -1, &fsm, RectF(ax, y - 4, aw, rh - 4), &sf, &tb);
+            }
+            y += rh;
+        }
+    }
     gr.FillRectangle(&line, x, y - 4, w, 1.0f);
     text(gr, T(S_SC_PAD_NOTE), x, y + 6, fsm, C_DIM, StringAlignmentNear, w, 22);
     text(gr, hotkey_text::get(g_lang, hotkey_text::KbNote), x, y + 28, fsm, C_DIM, StringAlignmentNear, w, 22);
@@ -4596,12 +4818,12 @@ void draw_atalhos(Graphics& gr, const Font& head, const Font& body, const Font& 
     }
     g_page_end = std::max(g_page_end, y);
     if (!tip.t.empty()) {   /* over the row, beside what the pointer is on */
-        StringFormat tf(StringFormat::GenericTypographic()); tf.SetFormatFlags(StringFormatFlagsNoWrap);
+        StringFormat tf; tf.SetFormatFlags(StringFormatFlagsNoWrap);
         RectF m; gr.MeasureString(tip.t.c_str(), -1, &fsm, PointF(0, 0), &tf, &m);
-        const RectF b(tip.at.GetRight() + 8, tip.at.Y + tip.at.Height * 0.5f - 13, m.Width + 24, 26);
+        const RectF b(floorf(tip.at.GetRight() + 8), floorf(tip.at.Y + tip.at.Height * 0.5f - 13), ceilf(m.Width) + 28, 26);
         SolidBrush bg(Color(248, 14, 10, 11)); gr.FillRectangle(&bg, b);
         Pen bd(C_RED, 1); gr.DrawRectangle(&bd, b.X + .5f, b.Y + .5f, b.Width - 1, b.Height - 1);
-        text(gr, tip.t, b.X + 12, b.Y, fsm, C_TEXT, StringAlignmentNear, b.Width - 16, b.Height);
+        text(gr, tip.t, b.X, b.Y, fsm, C_TEXT, StringAlignmentCenter, b.Width, b.Height);
     }
 }
 
@@ -5039,6 +5261,17 @@ void paint(HDC hdc)
         else if (g.open_dd == ID_DD_SRT_INVPOS) { items = { T(S_SRT_INV_SIDE), T(S_SRT_INV_BELOW) }; sel = g.s.srt_inventory_below; }
         else if (g.open_dd == ID_DD_SRT_WINDOW) { items = { T(S_SRT_IN_GAME), T(S_SRT_IN_WINDOW) }; sel = g.s.srt_window; }
         else if (g.open_dd == ID_DD_SRT_BOSSBAR) { items = { T(S_SRT_BOSS_PANEL), T(S_SRT_BOSS_TOP), T(S_SRT_BOSS_BOTTOM) }; sel = g.s.srt_boss_bar; }
+        else if (g.open_dd == ID_DD_GHOST_MODE) {
+            items = { cv_ghost_i18n::get(g_lang, cv_ghost_i18n::GH_MODE_RUN),
+                      cv_ghost_i18n::get(g_lang, cv_ghost_i18n::GH_MODE_PRAC) };
+            sel = g.s.ghost_practice ? 1 : 0;
+        }
+        else if (g.open_dd == ID_DD_GHOST_CORNER) { for (int i = 0; i < 4; i++) items.push_back(T(S_SRT_TL + i)); sel = g.s.ghost_corner; }
+        else if (g.open_dd == ID_DD_GHOST_ROWS) {
+            items = { cv_ghost_i18n::get(g_lang, cv_ghost_i18n::GH_ROWS_NONE), L"2", L"4", L"6", L"8" };
+            static constexpr int rv[] = { 0, 2, 4, 6, 8 };
+            sel = 2; for (int i = 0; i < 5; i++) if (rv[i] == g.s.ghost_rows) sel = i;
+        }
         else if (g.open_dd == ID_DD_OV_CORNER) { for (int i = 0; i < 4; i++) items.push_back(T(S_SRT_TL + i)); sel = g.s.overlay_corner; }
         else if (g.open_dd == ID_DD_OV_LAYOUT) { items = { T(S_OV_ROW), T(S_OV_COLUMN) }; sel = g.s.overlay_layout; }
         else if (g.open_dd == ID_DD_OV_SIZE) { items = { lx(design::OV_SMALL), lx(design::OV_MEDIUM), lx(design::OV_LARGE) }; sel = g.s.overlay_size; }
@@ -5390,9 +5623,13 @@ void update_srt_slider(int id,int x,int y) {
 }
 void finish_srt_drag() {
     if(g.srt_layout_drag>=0){
+        const bool was_ghost=(g.srt_layout_drag==2);
         g.srt_layout_drag=-1;const bool dirty=g.srt_layout_dirty;g.srt_layout_dirty=false;
         if(GetCapture()==g.hwnd)ReleaseCapture();
-        if(dirty){set_env("SRT_RESET_WINDOWS","1");set_srt_env();set_env("SRT_RESET_WINDOWS","");changed();}
+        if(dirty){
+            if(was_ghost){ std::error_code ec; fs::remove(port_directory()/L"ghosts"/L"panel_pos.txt",ec); }
+            set_env("SRT_RESET_WINDOWS","1");set_srt_env();set_env("SRT_RESET_WINDOWS","");changed();
+        }
     }
     if(g.srt_drag<0)return;
     const bool dirty=g.srt_drag_dirty,rumble=g.srt_drag==ID_RUMBLE;g.srt_drag=-1;g.srt_drag_dirty=false;
@@ -5514,6 +5751,9 @@ void click(int id)
             else if (g.open_dd == ID_DD_SRT_INVPOS) g.s.srt_inventory_below = i;
             else if (g.open_dd == ID_DD_SRT_WINDOW) g.s.srt_window = i;
             else if (g.open_dd == ID_DD_SRT_BOSSBAR) g.s.srt_boss_bar = i;
+            else if (g.open_dd == ID_DD_GHOST_MODE) g.s.ghost_practice = (i != 0);
+            else if (g.open_dd == ID_DD_GHOST_CORNER) g.s.ghost_corner = i;
+            else if (g.open_dd == ID_DD_GHOST_ROWS) { static constexpr int rv[] = { 0, 2, 4, 6, 8 }; if (i >= 0 && i < 5) g.s.ghost_rows = rv[i]; }
             else if (g.open_dd == ID_DD_OV_CORNER) { g.s.overlay_corner = i; set_overlay_env(); }
             else if (g.open_dd == ID_DD_OV_LAYOUT) { g.s.overlay_layout = i; set_overlay_env(); }
             else if (g.open_dd == ID_DD_OV_SIZE) { g.s.overlay_size = i; set_overlay_env(); }
@@ -5544,8 +5784,12 @@ void click(int id)
     }
     if (id == ID_HOTKEY_RESTORE) {   /* only the port's shortcuts: the game's keys (Controls) stay as they are */
         for (int i = 0; i < cv_port_hotkeys::COUNT; i++) g.s.hotkey[i] = cv_port_hotkeys::k_default[i];
-        changed(); return;
+        g.s.ghost_key_toggle = VK_F3; g.s.ghost_key_mode = VK_F4; g.s.ghost_key_rerec = VK_F11;
+        set_srt_env(); changed(); return;
     }
+    if (id == ID_GHOST_KEY_TOGGLE_RST) { g.s.ghost_key_toggle = VK_F3; set_srt_env(); changed(); return; }
+    if (id == ID_GHOST_KEY_MODE_RST)   { g.s.ghost_key_mode   = VK_F4; set_srt_env(); changed(); return; }
+    if (id == ID_GHOST_KEY_REREC_RST)  { g.s.ghost_key_rerec  = VK_F11; set_srt_env(); changed(); return; }
     if(id==ID_QUICK_EDIT_KEY||id==ID_QUICK_EDIT_BUTTON||id==ID_QUICK_CONFIRM_KEY||id==ID_QUICK_CONFIRM_BUTTON){g.cap=id==ID_QUICK_EDIT_KEY?CAP_QUICK_EDIT_KEY:id==ID_QUICK_EDIT_BUTTON?CAP_QUICK_EDIT_BTN:id==ID_QUICK_CONFIRM_KEY?CAP_QUICK_CONFIRM_KEY:CAP_QUICK_CONFIRM_BTN;g.cap_since=GetTickCount64();SetFocus(g.hwnd);for(int i=0;i<PAD_PHYS_MAX;i++){PadPhys p{};pad_phys_poll(i,&p);g.pad_prev[i]=p.buttons;}InvalidateRect(g.hwnd,nullptr,FALSE);return;}
     if(id==ID_QUICK_EDIT_KEY_CLEAR){g.s.quick.edit_key=0;changed();return;}if(id==ID_QUICK_EDIT_BUTTON_CLEAR){g.s.quick.edit_button=-1;changed();return;}
     if(id==ID_QUICK_CONFIRM_KEY_CLEAR){g.s.quick.confirm_key=0;changed();return;}if(id==ID_QUICK_CONFIRM_BUTTON_CLEAR){g.s.quick.confirm_button=-1;changed();return;}
@@ -5590,7 +5834,7 @@ void click(int id)
         changed();
     }
     else if (id >= ID_PATCH && id < ID_PATCH + NPATCHES) { g.s.patch[id - ID_PATCH] ^= true; changed(); }
-    else if (id == ID_DD_ORIGINAL_LANGUAGE || id == ID_DD_MANUAL_RELOAD || id == ID_DD_COMBAT_HUD || id == ID_DD_GAME_TEXT || id == ID_DD_TROPHY_CORNER || id == ID_DD_TROPHY_FILTER || id == ID_DD_MODE || id == ID_DD_MONITOR || id == ID_DD_RES || id == ID_DD_AA || id == ID_DD_FPS || id == ID_DD_POSE_DEVICE || id == ID_DD_SHARP || id == ID_DD_LANG || id == ID_DD_CURSOR || id==ID_DD_SRT_ENEMIES || id==ID_DD_SRT_CORNER || id==ID_DD_SRT_LANGUAGE || id == ID_DD_OV_CORNER || id == ID_DD_OV_LAYOUT || id == ID_DD_OV_SIZE || id == ID_DD_OV_BG || id == ID_DD_SRT_INVPOS || id == ID_DD_SRT_WINDOW || id == ID_DD_SRT_BOSSBAR) {
+    else if (id == ID_DD_ORIGINAL_LANGUAGE || id == ID_DD_MANUAL_RELOAD || id == ID_DD_COMBAT_HUD || id == ID_DD_GAME_TEXT || id == ID_DD_TROPHY_CORNER || id == ID_DD_TROPHY_FILTER || id == ID_DD_MODE || id == ID_DD_MONITOR || id == ID_DD_RES || id == ID_DD_AA || id == ID_DD_FPS || id == ID_DD_POSE_DEVICE || id == ID_DD_SHARP || id == ID_DD_LANG || id == ID_DD_CURSOR || id==ID_DD_SRT_ENEMIES || id==ID_DD_SRT_CORNER || id==ID_DD_SRT_LANGUAGE || id == ID_DD_OV_CORNER || id == ID_DD_OV_LAYOUT || id == ID_DD_OV_SIZE || id == ID_DD_OV_BG || id == ID_DD_SRT_INVPOS || id == ID_DD_SRT_WINDOW || id == ID_DD_SRT_BOSSBAR || id == ID_DD_GHOST_MODE || id == ID_DD_GHOST_CORNER || id == ID_DD_GHOST_ROWS) {
         g.open_dd = id; g.dd_scroll = 0;
         if (id == ID_DD_LANG && g_lang_pick >= 0)   /* open with the chosen language in view */
             for (int i = 0; i < LANG_COUNT; i++)
@@ -5736,8 +5980,52 @@ void click(int id)
     else if(id>=ID_SRT_PART&&id<ID_SRT_PART+6) {g.s.srt_parts[id-ID_SRT_PART]^=true;set_srt_env();changed();}
     else if(id==ID_SRT_FREE){g.s.srt_free=!g.s.srt_free;if(!g.s.srt_free)g.s.srt_separate=false;set_srt_env();changed();}
     else if(id==ID_SRT_SEPARATE){g.s.srt_separate=!g.s.srt_separate;if(g.s.srt_separate){g.s.srt_free=true;g.s.srt_parts[4]=true;}set_srt_env();changed();}
-    else if(id==ID_SRT_RESET){g.s.srt_main_x=0;g.s.srt_main_y=0;g.s.srt_inv_x=1000;g.s.srt_inv_y=0;set_env("SRT_RESET_WINDOWS","1");set_srt_env();set_env("SRT_RESET_WINDOWS","");changed();}
+    else if(id==ID_SRT_RESET){g.s.srt_main_x=0;g.s.srt_main_y=0;g.s.srt_inv_x=1000;g.s.srt_inv_y=0;g.s.ghost_panel_x=980;g.s.ghost_panel_y=780;set_env("CV_GHOST_POS_X","980");set_env("CV_GHOST_POS_Y","780");set_env("CV_GHOST_POS_GEN",std::to_string(++g_ghost_pos_gen));std::error_code ec;fs::remove(port_directory()/L"ghosts"/L"panel_pos.txt",ec);set_env("SRT_RESET_WINDOWS","1");set_srt_env();set_env("SRT_RESET_WINDOWS","");changed();}
     else if(id==ID_SRT_BORDER) {g.s.srt_border=!g.s.srt_border;set_srt_env();changed();}
+    else if(id==ID_GHOST) {g.s.ghost=!g.s.ghost;set_srt_env();changed();}
+    else if(id==ID_GHOST_PANEL) {g.s.ghost_panel=!g.s.ghost_panel;set_srt_env();changed();}
+    else if(id==ID_GHOST_KEY_TOGGLE){g.cap=CAP_GHOST_TOGGLE;g.cap_since=GetTickCount64();SetFocus(g.hwnd);InvalidateRect(g.hwnd,nullptr,FALSE);return;}
+    else if(id==ID_GHOST_KEY_TOGGLE_CLR){g.s.ghost_key_toggle=0;set_srt_env();changed();return;}
+    else if(id==ID_GHOST_KEY_MODE){g.cap=CAP_GHOST_MODE;g.cap_since=GetTickCount64();SetFocus(g.hwnd);InvalidateRect(g.hwnd,nullptr,FALSE);return;}
+    else if(id==ID_GHOST_KEY_MODE_CLR){g.s.ghost_key_mode=0;set_srt_env();changed();return;}
+    else if(id==ID_GHOST_KEY_REREC){g.cap=CAP_GHOST_REREC;g.cap_since=GetTickCount64();SetFocus(g.hwnd);InvalidateRect(g.hwnd,nullptr,FALSE);return;}
+    else if(id==ID_GHOST_KEY_REREC_CLR){g.s.ghost_key_rerec=0;set_srt_env();changed();return;}
+    else if(id==ID_GHOST_OPEN){
+        std::error_code ec; const fs::path gd=port_directory()/L"ghosts";
+        fs::create_directories(gd,ec);
+        ShellExecuteW(g.hwnd,L"open",gd.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
+        return;
+    }
+    else if(id==ID_GHOST_CLEAR){
+        namespace gi = cv_ghost_i18n;
+        if(MessageBoxW(g.hwnd, gi::get(g_lang, gi::GH_CLEAR_BODY), gi::get(g_lang, gi::GH_CLEAR_TITLE),
+            MB_YESNO|MB_ICONWARNING)!=IDYES) return;
+        std::error_code ec;
+        const fs::path dirs[2]={ port_directory()/L"ghosts", fs::current_path()/L"ghosts" };
+        for(const auto& gd:dirs){
+            if(!fs::exists(gd,ec)) continue;
+            std::vector<fs::path> to_del;
+            for(const auto& ent:fs::directory_iterator(gd,ec)){
+                if(ent.is_regular_file(ec)&&ent.path().extension()==L".cvghost") to_del.push_back(ent.path());
+            }
+            for(const auto& p:to_del) fs::remove(p,ec);
+        }
+        static int s_clear_gen=0;
+        set_env("CV_GHOST_CLEAR_GEN",std::to_string(++s_clear_gen));
+        if(g.running) perf_overlay_toast(gi::get(g_lang, gi::GH_TOAST_CLEARED),1);
+        return;
+    }
+    else if(id==ID_GHOST_RESET_POS){
+        g.s.ghost_panel_x=980;g.s.ghost_panel_y=780;
+        static int s_pos_reset=0;
+        set_env("CV_GHOST_POS_X","980");
+        set_env("CV_GHOST_POS_Y","780");
+        set_env("CV_GHOST_POS_RESET",std::to_string(++s_pos_reset));
+        std::error_code ec; fs::remove(port_directory()/L"ghosts"/L"panel_pos.txt",ec);
+        changed();
+        if(g.running) perf_overlay_toast(cv_ghost_i18n::get(g_lang, cv_ghost_i18n::GH_TOAST_POS_RESET),1);
+        return;
+    }
     else if (id == ID_OVERLAY) { g.s.overlay = !g.s.overlay; set_overlay_env(); changed(); }
     else if (id >= ID_SHADER_OPT && id < ID_SHADER_OPT + NSHADER_OPTS) {
         if (id - ID_SHADER_OPT == 5 && g.running) return;   /* fixed once the game runs */
@@ -5919,8 +6207,8 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
             if(id==ID_UPD_NOTES_TRACK){upd_notes_scroll_to(g_upd.notes_scroll+(logical_y(GET_Y_LPARAM(lp))<g_upd.notes_thumb.Y?-1.f:1.f)*g_upd.notes_view.Height);return 0;}
             click(id);return 0;
         }
-        if(g.page==P_SRT&&g.open_dd<0&&(id==ID_SRT_MAIN_MOVE||id==ID_SRT_INV_MOVE)){
-            g.srt_layout_drag=id==ID_SRT_INV_MOVE?1:0;const auto panel=srt_layout_panel(g.srt_layout_drag);
+        if(g.page==P_SRT&&g.open_dd<0&&(id==ID_SRT_MAIN_MOVE||id==ID_SRT_INV_MOVE||id==ID_GHOST_PANEL_MOVE)){
+            g.srt_layout_drag=(id==ID_GHOST_PANEL_MOVE)?2:(id==ID_SRT_INV_MOVE?1:0);const auto panel=srt_layout_panel(g.srt_layout_drag);
             g.srt_grab_x=logical_x(GET_X_LPARAM(lp))-panel.X;g.srt_grab_y=logical_y(GET_Y_LPARAM(lp))+g.page_scroll[P_SRT]-panel.Y;
             g.srt_layout_dirty=false;SetCapture(h);return 0;
         }
@@ -5989,6 +6277,14 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         if(g.cap==CAP_RELOAD_KEY){if(wp==VK_ESCAPE){g.cap=CAP_NONE;InvalidateRect(h,nullptr,FALSE);return 0;}g.s.reload_key=vk_from_msg(wp,lp);g.cap=CAP_NONE;changed();return 0;}
         if(g.cap==CAP_RELOAD_BTN&&wp==VK_ESCAPE){g.cap=CAP_NONE;InvalidateRect(h,nullptr,FALSE);return 0;}
         if(g.cap==CAP_PAUSE_KEY){if(wp==VK_ESCAPE){g.cap=CAP_NONE;InvalidateRect(h,nullptr,FALSE);return 0;}g.s.pause_key=vk_from_msg(wp,lp);g.cap=CAP_NONE;changed();return 0;}
+        if(g.cap==CAP_GHOST_TOGGLE||g.cap==CAP_GHOST_MODE||g.cap==CAP_GHOST_REREC){
+            if(wp==VK_ESCAPE){g.cap=CAP_NONE;InvalidateRect(h,nullptr,FALSE);return 0;}
+            const int vk=vk_from_msg(wp,lp);
+            if(g.cap==CAP_GHOST_TOGGLE) g.s.ghost_key_toggle=vk;
+            else if(g.cap==CAP_GHOST_MODE) g.s.ghost_key_mode=vk;
+            else g.s.ghost_key_rerec=vk;
+            g.cap=CAP_NONE;set_srt_env();changed();return 0;
+        }
         if(g.cap==CAP_PAUSE_BTN&&wp==VK_ESCAPE){g.cap=CAP_NONE;InvalidateRect(h,nullptr,FALSE);return 0;}
         if (g.cap == CAP_KEY) {
             if (wp == VK_ESCAPE) { g.cap = CAP_NONE; InvalidateRect(h, NULL, FALSE); return 0; }
@@ -6217,6 +6513,17 @@ void set_srt_env()
         S_SRT_FINE,S_SRT_CAUTION,S_SRT_DANGER,S_SRT_POISON,S_SRT_GAS,S_SRT_DEAD,S_SRT_WAIT,S_SRT_EMPTY,S_SRT_BOSS,S_SRT_PHASE,S_SRT_LRT};
     std::wstring words;for(int id:ids) {if(!words.empty())words+=L"|";words+=k_str[lang][id];}
     set_env("SRT_TEXT",save_utf8(fs::path(words)));cv_srt_configure_env();
+    set_env("CV_GHOST",g.s.ghost?"1":"0");
+    set_env("CV_GHOST_PRACTICE",g.s.ghost_practice?"1":"0");
+    set_env("CV_GHOST_PANEL",g.s.ghost_panel?"1":"0");
+    set_env("CV_GHOST_CORNER",std::to_string(g.s.ghost_corner));
+    set_env("CV_GHOST_ROWS",std::to_string(g.s.ghost_rows));
+    set_env("CV_GHOST_POS_X",std::to_string(g.s.ghost_panel_x));
+    set_env("CV_GHOST_POS_Y",std::to_string(g.s.ghost_panel_y));
+    set_env("CV_GHOST_KEY_TOGGLE",std::to_string(g.s.ghost_key_toggle));
+    set_env("CV_GHOST_KEY_MODE",std::to_string(g.s.ghost_key_mode));
+    set_env("CV_GHOST_KEY_REREC",std::to_string(g.s.ghost_key_rerec));
+    set_env("CV_GHOST_LANG",std::to_string(g_lang));
 }
 
 void set_texture_env()

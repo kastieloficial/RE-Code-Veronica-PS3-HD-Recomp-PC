@@ -15,6 +15,8 @@
 #include <tuple>
 #include <filesystem>
 #include "cv_combat_hud.h"
+#include "cv_ghost.h"
+#include "cv_ghost_i18n.h"
 #include "cv_combat_hud_model.h"
 #include "cv_ui_raster.h"
 #include "cv_srt_icons.h"
@@ -482,10 +484,282 @@ void CV_SCENE_FN_TIMER_DIGITS(ppu_context* ctx){
  }
  CV_SCENE_FN_TIMER_DIGITS_ORIGINAL(ctx);
 }
+extern "C" void* rsx_d3d12_window(void);
+
+static void ghost_panel_quads(uint32_t width, uint32_t height, std::vector<rsx_ui_quad>& out) {
+ const auto& st = cv_ghost::state();
+ if (!st.enabled || !st.show_panel || width < 480 || height < 320) return;
+ const auto snap = cv_ghost::get_hud_snapshot();
+ if (!snap.active) return;
+
+ /* Free mouse-draggable position (normalized 0..1000, persisted in ghosts\panel_pos.txt). */
+ static bool pos_loaded = false;
+ static int pos_nx = 980, pos_ny = 780; /* default: lower-right above weapon HUD */
+ static int last_reset_gen = 0, last_pos_gen = 0;
+ static bool dragging = false, prev_down = false;
+ static float grab_x = 0.f, grab_y = 0.f;
+ static float box_w = 258.f, box_h = 84.f;
+ static float cur_px = 0.f, cur_py = 0.f;
+
+ if (!pos_loaded) {
+  pos_loaded = true;
+  const char* ex = std::getenv("CV_GHOST_POS_X");
+  const char* ey = std::getenv("CV_GHOST_POS_Y");
+  if (ex && ey && *ex && *ey) {
+   pos_nx = std::clamp(std::atoi(ex), 0, 1000);
+   pos_ny = std::clamp(std::atoi(ey), 0, 1000);
+  }
+  if (FILE* pf = std::fopen("ghosts\\panel_pos.txt", "r")) {
+   int nx = pos_nx, ny = pos_ny;
+   if (std::fscanf(pf, "%d %d", &nx, &ny) == 2) {
+    pos_nx = std::clamp(nx, 0, 1000);
+    pos_ny = std::clamp(ny, 0, 1000);
+   }
+   std::fclose(pf);
+  }
+ }
+ if (const char* pg = std::getenv("CV_GHOST_POS_GEN")) {
+  const int g = std::atoi(pg);
+  if (g > last_pos_gen) {
+   last_pos_gen = g;
+   if (const char* ex = std::getenv("CV_GHOST_POS_X")) pos_nx = std::clamp(std::atoi(ex), 0, 1000);
+   if (const char* ey = std::getenv("CV_GHOST_POS_Y")) pos_ny = std::clamp(std::atoi(ey), 0, 1000);
+  }
+ }
+ if (const char* rg = std::getenv("CV_GHOST_POS_RESET")) {
+  const int g = std::atoi(rg);
+  if (g > last_reset_gen) {
+   last_reset_gen = g;
+   pos_nx = 980; pos_ny = 780;
+   DeleteFileA("ghosts\\panel_pos.txt");
+  }
+ }
+
+ static std::vector<rsx_ui_quad> local_quads;
+ static ULONGLONG last_build = 0;
+ static uint32_t last_w = 0, last_h = 0;
+ static int last_max_rows = -1;
+ static uint8_t last_stage = 0xFF, last_room = 0xFF;
+ static uint16_t last_visit = 0xFFFF;
+ static size_t last_hist = 0;
+ static bool last_best = true, last_prac = false;
+ static int last_lang = -1;
+
+ int glang = 1; /* default EN */
+ if (const char* el = std::getenv("CV_GHOST_LANG")) glang = cv_ghost_i18n::clamp_lang(std::atoi(el));
+ else if (const char* sl = std::getenv("SRT_LANG")) glang = cv_ghost_i18n::clamp_lang(std::atoi(sl));
+
+ const ULONGLONG now = GetTickCount64();
+ const bool changed = (now - last_build >= 90) || width != last_w || height != last_h ||
+     st.panel_rows != last_max_rows || snap.key.stage != last_stage ||
+     snap.key.room != last_room || snap.key.visit != last_visit ||
+     snap.recent.size() != last_hist || snap.show_best != last_best ||
+     snap.practice_mode != last_prac || glang != last_lang;
+
+ if (changed) {
+  last_build = now; last_w = width; last_h = height; last_max_rows = st.panel_rows;
+  last_stage = snap.key.stage; last_room = snap.key.room; last_visit = snap.key.visit;
+  last_hist = snap.recent.size(); last_best = snap.show_best; last_prac = snap.practice_mode;
+  last_lang = glang;
+
+  using namespace cv_combat_hud;
+  init();
+  const float scale = std::clamp(float(height) / 1080.f, 0.65f, 1.5f);
+  const int rows = std::min<int>(std::clamp(st.panel_rows, 0, 10), int(snap.recent.size()));
+  const float pw = 272.f;
+  const float ph = 92.f + (rows > 0 ? (24.f + rows * 21.f) : 0.f);
+  box_w = pw * scale;
+  box_h = ph * scale;
+  auto img = std::make_unique<Bitmap>(int(std::ceil(box_w)), int(std::ceil(box_h)), PixelFormat32bppARGB);
+  Graphics g(img.get());
+  g.Clear(Color(0, 0, 0, 0));
+  g.ScaleTransform(scale, scale);
+  g.SetSmoothingMode(SmoothingModeAntiAlias);
+  g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+
+  /* Match the native SRT panel aesthetic (cv_srt.cpp): deep obsidian, crimson top line,
+   * antique bronze borders, mahogany dividers, warm cream & gold typography. */
+  int srt_op = 88;
+  if (const char* eop = std::getenv("SRT_OPACITY")) srt_op = std::clamp(std::atoi(eop), 0, 100);
+  const BYTE bg_a = BYTE(std::lround(255.f * (srt_op / 100.f)));
+  const bool show_border = !std::getenv("SRT_BORDER") || std::atoi(std::getenv("SRT_BORDER")) != 0;
+
+  SolidBrush bg(Color(bg_a, 12, 12, 14));
+  g.FillRectangle(&bg, RectF(0, 0, pw, ph));
+  if (show_border) {
+   Pen p_top(Color(210, 163, 51, 44), 1.5f);
+   Pen p_bot(Color(110, 93, 68, 52), 1.0f);
+   Pen p_side(Color(110, 103, 91, 74), 1.0f);
+   g.DrawLine(&p_top, PointF(0.f, 0.75f), PointF(pw, 0.75f));
+   g.DrawLine(&p_bot, PointF(0.f, ph - 0.5f), PointF(pw, ph - 0.5f));
+   g.DrawLine(&p_side, PointF(0.5f, 0.f), PointF(0.5f, ph));
+   g.DrawLine(&p_side, PointF(pw - 0.5f, 0.f), PointF(pw - 0.5f, ph));
+  }
+
+  /* Subtle SRT-style inner card behind the live clock block */
+  SolidBrush card_bg(Color(BYTE(std::lround(90.f * (srt_op / 100.f))), 31, 28, 28));
+  g.FillRectangle(&card_bg, RectF(12.f, 34.f, pw - 24.f, 48.f));
+  Pen card_top(Color(150, 66, 52, 45), 1.0f);
+  g.DrawLine(&card_top, PointF(12.f, 34.5f), PointF(pw - 12.f, 34.5f));
+
+  FontFamily fam_ui(L"Segoe UI");
+  FontFamily fam_num(L"Bahnschrift");
+  Font f_hdr(&fam_ui, 12.5f, FontStyleBold, UnitPixel);
+  Font f_big(&fam_num, 26.f, FontStyleBold, UnitPixel);
+  Font f_sub(&fam_ui, 11.f, FontStyleRegular, UnitPixel);
+  Font f_sub_b(&fam_ui, 11.f, FontStyleBold, UnitPixel);
+  Font f_row(&fam_ui, 12.f, FontStyleRegular, UnitPixel);
+  Font f_num(&fam_num, 12.5f, FontStyleRegular, UnitPixel);
+  Font f_num_b(&fam_num, 12.5f, FontStyleBold, UnitPixel);
+  StringFormat fmt_r; fmt_r.SetAlignment(StringAlignmentFar);
+  StringFormat fmt_l; fmt_l.SetAlignment(StringAlignmentNear);
+
+  const Color col_cream(255, 216, 207, 192);
+  const Color col_dim(255, 149, 142, 134);
+  const Color col_gold(255, 201, 162, 74);
+  const Color col_gold_hi(255, 232, 192, 86);
+  const Color col_green(255, 86, 212, 132);
+  const Color col_red(255, 224, 78, 70);
+  SolidBrush c_sh(Color(210, 0, 0, 0));
+
+  auto draw_txt = [&](const wchar_t* s, const Font& f, RectF r, const StringFormat& fmt, Color col) {
+   SolidBrush ink(col);
+   RectF rs(r.X + 1.f, r.Y + 1.f, r.Width, r.Height);
+   g.DrawString(s, -1, &f, rs, &fmt, &c_sh);
+   g.DrawString(s, -1, &f, r, &fmt, &ink);
+  };
+
+  /* Header: real game room code (RM-0000, RM-0010...) + Visit | Mode */
+  namespace gi = cv_ghost_i18n;
+  wchar_t hdr[64], mode_s[48];
+  if (snap.practice_mode) {
+   std::swprintf(hdr, 64, L"RM-%02X%X0", (unsigned)snap.key.stage, (unsigned)snap.key.room);
+   std::swprintf(mode_s, 48, L"%ls · %ls", snap.show_best ? L"BEST" : L"LAST", gi::get(glang, gi::HUD_PRAC));
+  } else {
+   std::swprintf(hdr, 64, L"RM-%02X%X0  #%u", (unsigned)snap.key.stage, (unsigned)snap.key.room, (unsigned)snap.key.visit);
+   std::swprintf(mode_s, 48, L"%ls · %ls", snap.show_best ? L"BEST" : L"LAST", gi::get(glang, gi::HUD_RUN));
+  }
+  draw_txt(hdr, f_hdr, RectF(12.f, 9.f, 155.f, 18.f), fmt_l, col_gold);
+  draw_txt(mode_s, f_sub, RectF(12.f, 10.f, pw - 24.f, 16.f), fmt_r, col_dim);
+  Pen hdr_div(Color(255, 67, 39, 35), 1.0f);
+  g.DrawLine(&hdr_div, PointF(12.f, 29.f), PointF(pw - 12.f, 29.f));
+
+  /* Main LRT room clock + Reference Best/Last */
+  wchar_t clk[32], ref_s[40];
+  const float sec = snap.lrt_ms * 0.001f;
+  if (sec >= 60.f) {
+   const int m = int(sec) / 60;
+   std::swprintf(clk, 32, L"%d:%05.2f", m, sec - m * 60.f);
+  } else {
+   std::swprintf(clk, 32, L"%.2fs", sec);
+  }
+  draw_txt(clk, f_big, RectF(18.f, 41.f, pw - 36.f, 34.f), fmt_r, col_cream);
+
+  if (snap.has_ref) {
+   const float rsec = snap.ref_ms * 0.001f;
+   std::swprintf(ref_s, 40, L"%ls  %.2fs", snap.show_best ? L"Best" : L"Last", rsec);
+   draw_txt(ref_s, f_sub, RectF(18.f, 41.f, 130.f, 16.f), fmt_l, col_dim);
+   if (snap.lrt_ms > snap.ref_ms) {
+    wchar_t live_d[32];
+    std::swprintf(live_d, 32, L"+%.2fs", (snap.lrt_ms - snap.ref_ms) * 0.001f);
+    draw_txt(live_d, f_num_b, RectF(18.f, 59.f, 130.f, 18.f), fmt_l, col_red);
+   } else {
+    draw_txt(gi::get(glang, gi::HUD_LRT_ACTIVE), f_sub_b, RectF(18.f, 60.f, 130.f, 16.f), fmt_l, col_green);
+   }
+  } else {
+   draw_txt(gi::get(glang, gi::HUD_REC_FIRST), f_sub, RectF(18.f, 50.f, 145.f, 18.f), fmt_l, col_gold);
+  }
+
+  /* Recent rooms history table (LiveSplit style in SRT crimson/gold palette) */
+  if (rows > 0) {
+   g.DrawLine(&hdr_div, PointF(12.f, 89.f), PointF(pw - 12.f, 89.f));
+   draw_txt(gi::get(glang, gi::HUD_COL_ROOM), f_sub, RectF(12.f, 94.f, 110.f, 16.f), fmt_l, col_dim);
+   draw_txt(L"+/-", f_sub, RectF(126.f, 94.f, 66.f, 16.f), fmt_r, col_dim);
+   draw_txt(gi::get(glang, gi::HUD_COL_TIME), f_sub, RectF(194.f, 94.f, pw - 206.f, 16.f), fmt_r, col_dim);
+
+   const size_t start = snap.recent.size() - size_t(rows);
+   for (int i = 0; i < rows; ++i) {
+    const auto& e = snap.recent[start + size_t(i)];
+    const float ry = 113.f + i * 21.f;
+    if (i % 2 == 1) {
+     SolidBrush zebra(Color(BYTE(std::lround(55.f * (srt_op / 100.f))), 31, 28, 28));
+     g.FillRectangle(&zebra, RectF(12.f, ry - 1.f, pw - 24.f, 19.f));
+    }
+    wchar_t rn[32], ds[32], ts[32];
+    if (e.key.visit > 0)
+     std::swprintf(rn, 32, L"RM-%02X%X0 #%u", (unsigned)e.key.stage, (unsigned)e.key.room, (unsigned)e.key.visit);
+    else
+     std::swprintf(rn, 32, L"RM-%02X%X0", (unsigned)e.key.stage, (unsigned)e.key.room);
+    std::swprintf(ts, 32, L"%.2fs", e.time_ms * 0.001f);
+    draw_txt(rn, f_row, RectF(12.f, ry, 116.f, 18.f), fmt_l, col_cream);
+    if (e.has_best) {
+     const float dsec = e.delta_ms * 0.001f;
+     std::swprintf(ds, 32, L"%+.2fs", dsec);
+     const Color dc = e.is_new_best ? col_gold_hi : (dsec < 0.f ? col_green : col_red);
+     draw_txt(ds, f_num_b, RectF(126.f, ry, 66.f, 18.f), fmt_r, dc);
+    } else {
+     draw_txt(L"NEW", f_sub_b, RectF(126.f, ry + 1.f, 66.f, 17.f), fmt_r, col_gold);
+    }
+    draw_txt(ts, f_num, RectF(194.f, ry, pw - 206.f, 18.f), fmt_r, col_dim);
+   }
+  }
+
+  local_quads.clear();
+  const size_t budget = size_t(std::clamp(14000.f * scale * scale, 12000.f, 36000.f));
+  raster(*img, local_quads, budget);
+ }
+
+ const float max_x = std::max(0.f, float(width) - box_w);
+ const float max_y = std::max(0.f, float(height) - box_h);
+ cur_px = std::round(max_x * (float(pos_nx) / 1000.f));
+ cur_py = std::round(max_y * (float(pos_ny) / 1000.f));
+
+ /* Free drag directly on the game window (just like SRT free placement). */
+ HWND gw = (HWND)rsx_d3d12_window();
+ const bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+ if (gw && IsWindow(gw) && GetForegroundWindow() == gw) {
+  RECT cr{}; POINT pt{};
+  if (GetClientRect(gw, &cr) && cr.right > 0 && cr.bottom > 0 && GetCursorPos(&pt) && ScreenToClient(gw, &pt)) {
+   const float mx = float(pt.x) * float(width) / float(cr.right);
+   const float my = float(pt.y) * float(height) / float(cr.bottom);
+   if (down && !prev_down) {
+    if (mx >= cur_px && mx <= cur_px + box_w && my >= cur_py && my <= cur_py + box_h) {
+     dragging = true;
+     grab_x = mx - cur_px;
+     grab_y = my - cur_py;
+    }
+   }
+   if (dragging) {
+    if (down) {
+     cur_px = std::round(std::clamp(mx - grab_x, 0.f, max_x));
+     cur_py = std::round(std::clamp(my - grab_y, 0.f, max_y));
+     pos_nx = (max_x > 1.f) ? std::clamp(int(std::lround(cur_px * 1000.f / max_x)), 0, 1000) : 0;
+     pos_ny = (max_y > 1.f) ? std::clamp(int(std::lround(cur_py * 1000.f / max_y)), 0, 1000) : 0;
+    } else {
+     dragging = false;
+     CreateDirectoryA("ghosts", NULL);
+     if (FILE* pf = std::fopen("ghosts\\panel_pos.txt", "w")) {
+      std::fprintf(pf, "%d %d\n", pos_nx, pos_ny);
+      std::fclose(pf);
+     }
+    }
+   }
+  }
+ } else {
+  dragging = false;
+ }
+ prev_down = down;
+
+ out.reserve(out.size() + local_quads.size());
+ for (auto q : local_quads) { q.x += cur_px; q.y += cur_py; out.push_back(q); }
+}
+
 extern "C" const rsx_ui_quad* cv_hud_overlay_quads(uint32_t width,uint32_t height,uint32_t* count){
  const rsx_ui_quad* base=cv_combat_hud_quads(width,height,count);
  static std::vector<rsx_ui_quad> timer,combined;timer.clear();
  countdown_quads(width,height,timer);
+ cv_ghost::tick_and_draw(width,height,timer);
+ ghost_panel_quads(width,height,timer);
  if(timer.empty())return base;
  combined.assign(base,base+(base?*count:0));combined.insert(combined.end(),timer.begin(),timer.end());
  *count=uint32_t(combined.size());return combined.data();
