@@ -9,8 +9,13 @@
 // Borrow only those arrays until the next logic tick, leaving all menu logic alone.
 namespace cv_item_interpolation {
 constexpr uint32_t menu=CV_SCENE_INVENTORY;
+struct SubMeshState {
+    uint32_t addr, w48;
+    uint8_t a1d, b1f, b20;
+};
 struct Mesh {
-    uint32_t command,model,vertices,normals,count,flags44;
+    uint32_t command,model,vertices,normals,count,flags44,flags6c,mesh_arr;
+    std::vector<SubMeshState> submeshes;
     std::vector<uint32_t> words;
 };
 struct Pose {
@@ -20,6 +25,20 @@ struct Pose {
 inline Pose current,previous;
 inline bool paired=false,borrowed=false;
 inline float as_float(uint32_t bits) {float f;std::memcpy(&f,&bits,4);return f;}
+inline void restore_material_state(const Mesh& m) {
+    vm_write32(m.command+0x44,m.flags44);
+    vm_write32(m.command+0x6C,m.flags6c);
+    if(!m.mesh_arr||m.submeshes.empty())return;
+    if(vm_read32(m.command+0x2C)!=m.mesh_arr||vm_read32(m.command+0x20)!=m.submeshes.size())return;
+    for(unsigned s=0;s<m.submeshes.size();s++) {
+        const auto& sm=m.submeshes[s];
+        if(!sm.addr||vm_read32(m.mesh_arr+4*s)!=sm.addr)continue;
+        vm_write8(sm.addr+0x1D,sm.a1d);
+        vm_write8(sm.addr+0x1F,sm.b1f);
+        vm_write8(sm.addr+0x20,sm.b20);
+        vm_write32(sm.addr+0x48,sm.w48);
+    }
+}
 inline bool active() {
     const uint32_t system=vm_read32(CV_SCENE_SYSTEM);
     if(!system)return false;
@@ -42,10 +61,12 @@ inline bool same_target(const Pose& p) {
     return true;
 }
 inline void restore() {
-    if(borrowed&&same_target(current))for(const auto& m:current.meshes) {
-        vm_write32(m.command+0x44,m.flags44);
-        for(unsigned a=0;a<2;a++)for(unsigned i=0;i<m.count*4;i++)
-            vm_write32((a?m.normals:m.vertices)+4*i,m.words[a*m.count*4+i]);
+    if(same_target(current)) {
+        for(const auto& m:current.meshes) {
+            restore_material_state(m);
+            if(borrowed)for(unsigned a=0;a<2;a++)for(unsigned i=0;i<m.count*4;i++)
+                vm_write32((a?m.normals:m.vertices)+4*i,m.words[a*m.count*4+i]);
+        }
     }
     borrowed=false;
 }
@@ -61,7 +82,16 @@ inline void capture() {
     for(unsigned n=0;n<count;n++) {
         const uint32_t command=vm_read32(list+4*n);
         if(!command||vm_read32(command)!=CV_SCENE_MESH_VTABLE){reset();return;}
-        Mesh m{command,vm_read32(command+0x30),vm_read32(command+4),vm_read32(command+12),vm_read32(command+16),vm_read32(command+0x44),{}};
+        Mesh m{command,vm_read32(command+0x30),vm_read32(command+4),vm_read32(command+12),vm_read32(command+16),vm_read32(command+0x44),vm_read32(command+0x6C),vm_read32(command+0x2C),{},{}};
+        const uint32_t mcnt=vm_read32(command+0x20);
+        if(m.mesh_arr&&mcnt&&mcnt<=32) {
+            m.submeshes.reserve(mcnt);
+            for(unsigned s=0;s<mcnt;s++) {
+                const uint32_t mp=vm_read32(m.mesh_arr+4*s);
+                if(mp) m.submeshes.push_back({mp,vm_read32(mp+0x48),vm_read8(mp+0x1D),vm_read8(mp+0x1F),vm_read8(mp+0x20)});
+                else   m.submeshes.push_back({0,0,0,0,0});
+            }
+        }
         total+=m.count;
         if(!m.model||!m.count||m.count>8192||total>65536||vm_read32(command+20)!=m.count||
            !m.vertices||!m.normals||m.vertices>0xFFFFFFFFu-m.count*16||
@@ -83,11 +113,12 @@ inline void capture() {
 
 }
 inline void render(double phase) {
-    if(!paired||!same_target(current))return;
+    if(!same_target(current))return;
+    for(const auto& now:current.meshes)restore_material_state(now);
+    if(!paired)return;
     const float alpha=static_cast<float>(phase);
     for(unsigned m=0;m<current.meshes.size();m++) {
         const auto& now=current.meshes[m];const auto& before=previous.meshes[m];
-        vm_write32(now.command+0x44,now.flags44);
         for(unsigned a=0;a<2;a++)for(unsigned i=0;i<now.count*4;i++) {
             // Preserve homogeneous/padding words exactly.
             if(i%4==3)continue;

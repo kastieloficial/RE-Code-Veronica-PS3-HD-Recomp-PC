@@ -28,14 +28,14 @@ inline bool enabled() {
     }();
     return on;
 }
-// Default since v2.7.9: only menu fades (inventory, map, file) at 60 FPS;
-// room changes, doors and door skip keep the original 30 FPS fade (at 60 the
-// black door fade flashed bits of the scene, mostly with door skip).
-// CV_FADE_60=all blends every fade again for tests; CV_FADE_60=0 none.
+// Blend all smooth screen fades (menus, doors, room transitions) at 60+ FPS,
+// while keeping full-black frames (fade >= 254) and instant cuts (door skip,
+// |step| > 64) solid black so scene teardown never flashes through.
+// CV_FADE_60=menus restricts to menu fades only; CV_FADE_60=0 turns it off.
 inline bool menus_only() {
     static const bool on=[] {
         const char* e=std::getenv("CV_FADE_60");
-        return !(e&&std::strcmp(e,"all")==0);
+        return e&&std::strcmp(e,"menus")==0;
     }();
     return on;
 }
@@ -100,10 +100,11 @@ inline void capture() {
     if(menu_system!=system){reset();menu_system=system;}
     const uint32_t tasks=vm_read32(system+0x64)&~vm_read32(system+0x68);
     // The menu bit clears before the closing fade ends. Follow that fade
-    // through camera mode 2, then release it on the first ordinary room tick.
+    // through camera mode 2 (low 3 bits == 2; upper bits hold room camera flags),
+    // then release it on the first ordinary room tick.
     const bool menu_tasks=tasks==0x007001C0u||tasks==0x00700140u||tasks==0x00700340u;
     menu_fade=menu_tasks&&((vm_read32(system+0x70)&8u)||
-        (menu_fade&&tasks==0x007001C0u&&vm_read32(system+0x74)==2u));
+        (menu_fade&&tasks==0x007001C0u&&(vm_read32(system+0x74)&7u)==2u));
     const float fade=fade_now();
     const uint32_t object=vm_read32(CV_SCENE_RENDER);
     sprite_count=0;
@@ -116,10 +117,15 @@ inline void capture() {
                 if(match(vm_read32(list+4*i),fade,sprites[sprite_count]))sprite_count++;
         }
     }
-    // Blend only between two consecutive ticks of a changing fade.
+    // Blend only between two consecutive ticks of a smooth changing fade.
+    // Never pull a full-black frame (fade >= 254) back below 255 — on room
+    // changes and door skip the engine may already be swapping/tearing down
+    // the scene underneath — and never blend instant cuts (|delta| > 96).
     const float last=have?current_fade:fade;
+    const float delta=fade-last;
+    const bool smooth_step=delta!=0.0f&&(menu_fade||(std::fabs(delta)<=96.0f&&fade<254.0f));
     const bool was=pair;
-    pair=have&&sprite_count&&last!=fade&&(!menus_only()||menu_fade);
+    pair=have&&sprite_count&&smooth_step&&(!menus_only()||menu_fade);
     previous_fade=last;current_fade=fade;have=true;
     if(pair)ticks_found++;
     if(was&&!pair) {
@@ -136,11 +142,11 @@ inline void render(double phase,float frame_ticks=0.0f) {
     float fade=previous_fade+step*t;
     // Sample the rising ramp at the end of this render interval so the
     // first tick already darkens the screen and the last reaches full black.
-    if(menu_fade&&step>0.0f&&frame_ticks>0.0f&&frame_ticks<=0.5f)
+    if(step>0.0f&&frame_ticks>0.0f&&frame_ticks<=0.5f)
         fade=previous_fade+step*std::min(1.0f,t+frame_ticks);
     // At zero the game drops the black quad. Finish the falling ramp while
     // its last visible packet still exists, including the half-tick at 60 Hz.
-    if(menu_fade&&step<0.0f)fade=std::max(0.0f,current_fade+step*t);
+    if(step<0.0f)fade=std::max(0.0f,current_fade+step*t);
     for(unsigned n=0;n<sprite_count;n++) {
         const Sprite& s=sprites[n];
         if(!live(s))continue;

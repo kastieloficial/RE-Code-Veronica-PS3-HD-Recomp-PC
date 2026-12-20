@@ -41,7 +41,9 @@ int main(){
  check_fade(64,32,64);check_fade(128,96,128);check_fade(192,160,192);check_fade(255,224,255);
  vm_write32(0x200070,0);check_fade(128,128,65);
  start();put(0x22A5D8,0);fade::capture();fade::render(.5,.5f);assert(!fade::borrowed);
- vm_write32(0x200074,0);check_fade(64,0,32);
+ vm_write32(0x200074,0);check_fade(64,32,64);
+ // Room/door fade hitting full black (255) must never pull alpha below 255.
+ start();put(0x22A5D8,255.f);auto blk=draw(0,100,0,255u<<24);fade::capture();fade::render(.5,.5f);assert(!fade::borrowed&&vm_read32(blk+0x100)==(255u<<24));
  for(unsigned mode:{2u,0x80u,1u}){
   setup();vm_write32(CV_SCENE_INVENTORY+0x44,mode<<16);
   start();draw(0,100,0,0x40FFFFFF);capture();

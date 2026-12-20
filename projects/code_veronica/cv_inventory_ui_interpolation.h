@@ -160,9 +160,10 @@ inline void capture() {
         for(size_t i=0;i<previous.sprites.size();i++)identities.emplace_back(previous.sprites[i].id,i);
         std::sort(identities.begin(),identities.end(),[](const auto& a,const auto& b){return a.first<b.first;});
     }
-    // FILE pages and inventory panels can slide while their opacity changes.
+    // FILE pages and inventory/map panels can slide while their opacity changes
+    // (including opening/closing transitions). Keep mode 1 snapped.
     const unsigned mode=current.selection[0]>>16;
-    const bool sliding_panel=mode==0x80||mode==2;
+    const bool sliding_panel=mode!=1;
     const double max_step=sliding_panel?160.0:44.0;
     unsigned why[6]{};trace_begin();
     for(auto& s:current.sprites) {
@@ -197,7 +198,7 @@ inline void capture() {
         if(std::abs((smax[0]-smin[0])-(pmax[0]-pmin[0]))>24.0||
            std::abs((smax[1]-smin[1])-(pmax[1]-pmin[1]))>24.0)valid=false;
         // Only relax the jump guard for a rigid translation of the same picture.
-        if(sliding_panel&&((mode==2&&max_delta>44.0)||(p.rgba!=s.rgba&&max_delta>16.0))){
+        if(sliding_panel&&((mode!=0x80&&max_delta>44.0)||(p.rgba!=s.rgba&&max_delta>16.0))){
             for(unsigned v=0;v<s.count;v++){
                 for(unsigned k=0;k<2;k++){
                     const double delta=real(s.xyzw[4*v+k])-real(p.xyzw[4*v+k]);

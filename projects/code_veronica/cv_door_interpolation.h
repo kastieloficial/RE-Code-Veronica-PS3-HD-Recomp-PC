@@ -39,19 +39,18 @@ namespace cv_door_interpolation {
 inline bool enabled() {
     static const bool on=[] {
         if(!CV_DOOR_INTERPOLATION_AVAILABLE)return false;
-        // Off by default since v2.7.8 (doors play at the original 30 FPS);
-        // CV_DOOR_60=1 turns the experimental 60 FPS doors back on for tests.
+        // On by default; CV_DOOR_60=0 turns 60+ FPS door interpolation off.
         const char* e=std::getenv("CV_DOOR_60");
-        return e&&std::strcmp(e,"1")==0;
+        return !(e&&std::strcmp(e,"0")==0);
     }();
     return on;
 }
 static constexpr unsigned max_parts=64;
 struct Part {uint32_t node=0,flags=0,words[9]{};};   // +0x8..+0x28
 struct Pose {
-    uint32_t model=0,frame=0,count=0;
+    uint32_t model=0,frame=0,flags=0,count=0;
     uint32_t camera[6]{};   // +0x58,+0x5C,+0x60 floats; +0x70,+0x74,+0x78 angles
-    uint32_t light=0;       // +0x3C float
+    uint32_t light=0;       // +0x3C float (door fade overlay 0..1 when flags&0x100)
     Part parts[max_parts];
 };
 inline Pose previous,current;
@@ -113,7 +112,7 @@ inline uint32_t mix_angle(uint32_t a,uint32_t b,float t) {
 #if CV_DOOR_INTERPOLATION_AVAILABLE
 inline bool read_pose(Pose& p) {
     const uint32_t d=CV_SCENE_DOOR;
-    p.model=vm_read32(d+0xC4);p.frame=vm_read32(d+0x10);p.count=0;
+    p.model=vm_read32(d+0xC4);p.frame=vm_read32(d+0x10);p.flags=vm_read32(d+0x8);p.count=0;
     if(!p.model)return false;
     p.camera[0]=vm_read32(d+0x58);p.camera[1]=vm_read32(d+0x5C);p.camera[2]=vm_read32(d+0x60);
     p.camera[3]=vm_read32(d+0x70);p.camera[4]=vm_read32(d+0x74);p.camera[5]=vm_read32(d+0x78);
@@ -138,17 +137,38 @@ inline bool same_door(const Pose& a,const Pose& b) {
         if(a.parts[i].node!=b.parts[i].node||a.parts[i].flags!=b.parts[i].flags)return false;
     return true;
 }
-inline void write_pose(const Pose& from,const Pose& to,float t) {
+inline float effective_door_fade(const Pose& p) {
+    if(!(p.flags&0x100u))return 0.0f;
+    const float v=as_float(p.light);
+    return std::isfinite(v)?std::clamp(v,0.0f,1.0f):0.0f;
+}
+inline float write_pose(const Pose& from,const Pose& to,float t) {
     const uint32_t d=CV_SCENE_DOOR;
     for(unsigned i=0;i<3;i++)vm_write32(d+0x58+4*i,mix_float(from.camera[i],to.camera[i],t));
     for(unsigned i=0;i<3;i++)vm_write32(d+0x70+4*i,mix_angle(from.camera[3+i],to.camera[3+i],t));
-    vm_write32(d+0x3C,mix_float(from.light,to.light,t));
+    // Clamp effective door fade (0..1) and treat flags&0x100==0 as 0.0f so the
+    // negative residual (-0.02) left after fade-in never underflows alpha in
+    // CV_SCENE_FN_DOOR_LIGHTING when fade-out starts (which caused a black flash).
+    const float f0=effective_door_fade(from),f1=effective_door_fade(to);
+    const float blended_fade=std::clamp(f0+(f1-f0)*t,0.0f,1.0f);
+    vm_write32(d+0x3C,as_word(blended_fade));
     for(unsigned n=0;n<to.count;n++) {
         const Part& a=from.parts[n];const Part& b=to.parts[n];
         for(unsigned i=0;i<9;i++) {
             const bool angle=i>=3&&i<6;
             vm_write32(b.node+8+4*i,angle?mix_angle(a.words[i],b.words[i],t):mix_float(a.words[i],b.words[i],t));
         }
+    }
+    return blended_fade;
+}
+inline void restore_pose(const Pose& p) {
+    const uint32_t d=CV_SCENE_DOOR;
+    for(unsigned i=0;i<3;i++)vm_write32(d+0x58+4*i,p.camera[i]);
+    for(unsigned i=0;i<3;i++)vm_write32(d+0x70+4*i,p.camera[3+i]);
+    vm_write32(d+0x3C,p.light);
+    for(unsigned n=0;n<p.count;n++) {
+        const Part& b=p.parts[n];
+        for(unsigned i=0;i<9;i++)vm_write32(b.node+8+4*i,b.words[i]);
     }
 }
 // After the game's door step: keep its drawn pose.
@@ -208,7 +228,7 @@ inline bool render(ppu_context* ctx,double phase,bool room,Drain drain) {
     const uint32_t counter=vm_read32(camera+0x4B0),last=vm_read32(camera+0x4AC);
     ctx->gpr[3]=vm_read32(object);CV_SCENE_FN_000155D0(ctx);drain(ctx);
     vm_write32(camera+0x4B0,counter);vm_write32(camera+0x4AC,last);
-    write_pose(pair?previous:current,current,t);
+    const float blended_fade=write_pose(pair?previous:current,current,t);
     // The door step's drawing, same calls and arguments (JP 0003B81C, 0003BAA8..0003BBE8).
     ctx->gpr[3]=0x01000000u;CV_SCENE_FN_DRAW_FLAGS_HI(ctx);drain(ctx);
     ctx->gpr[3]=2;CV_SCENE_FN_DRAW_FLAGS_LO(ctx);drain(ctx);
@@ -231,17 +251,17 @@ inline bool render(ppu_context* ctx,double phase,bool room,Drain drain) {
     if(const uint32_t light=vm_read32(d+0xC8)) {ctx->gpr[3]=light;CV_SCENE_FN_DOOR_LIGHT(ctx);drain(ctx);}
     ctx->gpr[3]=0x31C7;CV_SCENE_FN_DOOR_RENDER_STATE(ctx);drain(ctx);
     ctx->gpr[3]=vm_read32(d+0xC4);CV_SCENE_FN_MODEL_TREE(ctx);drain(ctx);
-    if(vm_read32(d+0x8)&0x100u) {
+    if(blended_fade>0.001f) {
         ctx->gpr[3]=CV_SCENE_DOOR_LIGHT_CONST;
         ctx->gpr[4]=uint64_t(int64_t(int32_t(vm_read32(d+0x40))));
-        ctx->fpr[2]=as_float(vm_read32(d+0x3C));
+        ctx->fpr[2]=double(blended_fade);
         ctx->fpr[1]=as_float(vm_read32(CV_SCENE_DOOR_LIGHT_CONST+8));
         CV_SCENE_FN_DOOR_LIGHTING(ctx);drain(ctx);
     }
     ctx->gpr[3]=1;CV_SCENE_FN_MTX_POP(ctx);drain(ctx);
     CV_SCENE_FN_DRAW_FLAGS_END(ctx);drain(ctx);
-    // Put the current step back for the next logic tick.
-    write_pose(current,current,1.0f);
+    // Put the exact current step back for the next logic tick.
+    restore_pose(current);
     vm_write32(d+0x8,flags);
     *ctx=incoming;
     return true;
