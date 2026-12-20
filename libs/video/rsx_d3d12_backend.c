@@ -2148,7 +2148,8 @@ static double pace_refresh_hz(void)
     if (EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1) return (double)dm.dmDisplayFrequency;
     return 60.0;
 }
-static void frame_pace_wait(UINT interval)
+static volatile LONG s_rtss_cap_hz = -1;  /* -1 = init from env; 0 or >=999 = uncapped; else exact Present() cap */
+static int frame_pace_wait(UINT interval)
 {
     static int env_init = 0, env_on = 0, last_vs = -1, last_on = -1;
     static double env_hz = 60.0, period = 1.0 / 60.0, next = 0.0, refresh = 0.0, refresh_t = -100.0, last_target = 0.0, last_period = 0.0;
@@ -2161,17 +2162,26 @@ static void frame_pace_wait(UINT interval)
     }
     const int vs = interval ? 1 : 0;
     if (vs != last_vs) { fprintf(stderr, "[VSYNC] %s%c", vs ? "on" : "off", 10); last_vs = vs; next = 0.0; }
-    /* Precise frame pacing is retired: its CPU wait before Present(1) could miss
-     * a vblank and show frames for 1 or 2 refreshes unevenly ("60 that feels
-     * like 40"). VSync alone paces the presents; the code below is kept unused. */
     (void)env_hz; (void)env_on;
-    if (vs >= 0) return;
-    const LONG live = s_pace_hz_live;
-    double target = (live >= 0) ? (double)live : (env_on ? env_hz : 0.0);
-    if (s_fg_chain) target = 0.0;
+    /* Built-in v2.4.2 Precise Frame Pacing: active ONLY in 30 FPS (original)
+     * mode (both VSync ON and OFF, off during FSR Frame Generation). All 60+
+     * FPS and Unlimited modes return immediately and keep their own path. */
+    LONG cap = s_rtss_cap_hz;
+    if (cap < 0) {
+        const char* c = getenv("CV_FPS_CAP");
+        const char* u = getenv("CV_FPS_UNLOCKED");
+        const char* raw = getenv("CV_FPS_BENCHMARK_RAW");
+        const char* f60 = getenv("CV_FPS_TEST_60");
+        if (c && *c && atoi(c) > 0) cap = atoi(c);
+        else if ((u && u[0] == '1') || (raw && raw[0] == '1')) cap = 1000;
+        else if (f60 && f60[0] == '1') cap = 60;
+        else cap = 0;
+        InterlockedExchange(&s_rtss_cap_hz, cap);
+    }
+    double target = ((cap == 0 || cap == 30) && !s_fg_chain) ? 30.0 : 0.0;
     if (target < 1.0) {
         if (last_on != 0) { if (last_on > 0) fprintf(stderr, "[PACE] frame pacing off (vsync %s)%c", vs ? "on" : "off", 10); last_on = 0; last_target = 0.0; next = 0.0; }
-        return;
+        return 0;
     }
     double now = perf_now();
     if (vs && now - refresh_t > 2.0) { refresh = pace_refresh_hz(); refresh_t = now; }
@@ -2179,18 +2189,15 @@ static void frame_pace_wait(UINT interval)
     if (vs && refresh > 1.0) {
         const double n = floor(refresh / target + 0.5);
         if (n >= 1.0 && fabs(refresh / (n * target) - 1.0) < 0.02) {
-            /* When VSync is already 1:1 with the target (e.g. 60 FPS on a 60 Hz
-             * display), Present(1) paces every vblank on its own. Sleeping here
-             * right before Present(1) risks missing the vblank by <1 ms and
-             * stalling an extra 16.7 ms, which backs up the FIFO drain and lets
-             * the PPU overwrite VRAM fragment-shader slots mid-frame. */
+            /* When VSync is already 1:1 with the target (e.g. 30 FPS on a 30 Hz
+             * display), Present(1) paces every vblank on its own. */
             if (n < 1.5) {
                 if (last_on != 2) {
                     fprintf(stderr, "[PACE] VSync 1:1 with %.2f Hz display (target %.0f Hz); deferring pacing to VSync%c",
                             refresh, target, 10);
                     last_on = 2; last_target = target; last_period = 1.0 / refresh; next = 0.0;
                 }
-                return;
+                return 1;
             }
             p = n / refresh;
         }
@@ -2216,6 +2223,7 @@ static void frame_pace_wait(UINT interval)
         while ((now = perf_now()) < next) YieldProcessor();
         next += period;
     } else next = now + period;   /* late, or the first one: go now */
+    return 1;
 }
 static UINT present_interval(void)
 {
@@ -2279,7 +2287,6 @@ static DWORD WINAPI vblank_watch_thread(LPVOID unused)
     }
 }
 static volatile LONG s_vbl_target_hz = 0; /* 0 = read VBLANK_HZ env; >60 disables 60 Hz vblank lock */
-static volatile LONG s_rtss_cap_hz = -1;  /* -1 = init from env; 0 or >=999 = uncapped; else exact Present() cap */
 void rsx_d3d12_set_vblank_target(int hz) { InterlockedExchange(&s_vbl_target_hz, hz > 0 ? hz : 60); }
 void rsx_d3d12_set_fps_cap(int hz) { InterlockedExchange(&s_rtss_cap_hz, hz); }
 
@@ -2295,21 +2302,17 @@ static void rtss_present_limit_wait(void)
     if (hz < 0) {
         const char* c = getenv("CV_FPS_CAP");
         const char* u = getenv("CV_FPS_UNLOCKED");
-        const char* raw = getenv("CV_FPS_BENCHMARK_RAW");
         const char* f60 = getenv("CV_FPS_TEST_60");
         if (c && *c && atoi(c) > 0) hz = atoi(c);
-        else if ((u && u[0] == '1') || (raw && raw[0] == '1')) hz = 1000;
+        else if (u && u[0] == '1') hz = 1000;
         else if (f60 && f60[0] == '1') hz = 60;
-        else hz = 30;
+        else hz = 0;
         InterlockedExchange(&s_rtss_cap_hz, hz);
     }
     extern int cellVdec_is_playing(void);
     if (cellVdec_is_playing() && (hz == 0 || hz > 60)) hz = 60;
-    if (hz == 0) hz = 30;
-    if (hz < 30 || hz >= 999) return;
-    if (hz == 30 && s_fg_chain) return;
+    if (hz <= 30 || hz >= 999) return;
     static double qpf = 0.0, next_tick = 0.0;
-    static double refresh30 = 0.0, refresh30_t = -100.0;
     static LONG last_hz = 0;
     LARGE_INTEGER li;
     if (qpf == 0.0) {
@@ -2318,19 +2321,7 @@ static void rtss_present_limit_wait(void)
     }
     QueryPerformanceCounter(&li);
     double now = (double)li.QuadPart;
-    double period = qpf / (double)hz;
-    if (hz == 30 && present_interval() != 0) {
-        const double now_s = now / qpf;
-        if (now_s - refresh30_t > 2.0) {
-            refresh30 = pace_refresh_hz();
-            refresh30_t = now_s;
-        }
-        if (refresh30 > 1.0) {
-            const double n = floor(refresh30 / 30.0 + 0.5);
-            if (n >= 1.0 && fabs(refresh30 - n * 30.0) <= 0.02 * refresh30)
-                period = qpf * (n / refresh30);
-        }
-    }
+    const double period = qpf / (double)hz;
     if (last_hz != hz || next_tick == 0.0 || (now - next_tick) > period * 1.5) {
         last_hz = hz;
         next_tick = now + period;
@@ -2365,6 +2356,20 @@ int rsx_d3d12_vblank_lock(unsigned* count)
         InterlockedExchange(&s_vbl_target_hz, thz);
     }
     if (thz != 60) return 0; /* non-60 caps (40/50/70..240/Unlimited) use the exact Present() limiter */
+    {
+        LONG cap = s_rtss_cap_hz;
+        if (cap < 0) {
+            const char* c = getenv("CV_FPS_CAP");
+            const char* u = getenv("CV_FPS_UNLOCKED");
+            const char* raw = getenv("CV_FPS_BENCHMARK_RAW");
+            const char* f60 = getenv("CV_FPS_TEST_60");
+            if (c && *c && atoi(c) > 0) cap = atoi(c);
+            else if ((u && u[0] == '1') || (raw && raw[0] == '1')) cap = 1000;
+            else if (f60 && f60[0] == '1') cap = 60;
+            else cap = 0;
+        }
+        if (cap == 0 || cap == 30) return 0; /* 30 FPS uses v2.4.2 frame_pace_wait alone */
+    }
     const int want = present_interval() ? 1 : 0;   /* VSync on, no frame generation */
     if (want && !started) {
         started = 1;
@@ -15449,7 +15454,7 @@ skip_dump_consider: ;
     if (s_rb.present)
         { extern void ps3_ft(char); ps3_ft('R');
           const UINT _iv = present_interval();
-          frame_pace_wait(_iv);
+          const int _pace30 = frame_pace_wait(_iv);
           rtss_present_limit_wait();
           /* VSync ON presents with SyncInterval 0 and no tearing flag: on the
            * flip-discard chain the frame still waits for the next vblank (no
@@ -15457,11 +15462,13 @@ skip_dump_consider: ;
            * block. Present(1) blocked this thread up to a refresh, and this is
            * also the thread that drains the FIFO the guest fences on, so the
            * guest stalled and a 60 Hz monitor locked at 30 fps (uneven on
-           * 120 Hz). VSYNC_INTERVAL=n still forces the blocking Present(n). */
+           * 120 Hz). VSYNC_INTERVAL=n still forces the blocking Present(n).
+           * In 30 FPS + VSync mode (_pace30), use Present(1, 0) just like v2.4.2
+           * Precise Frame Pacing. */
           static int _vs_force = -1;
           if (_vs_force < 0) { const char* e = getenv("VSYNC_INTERVAL"); _vs_force = (e && atoi(e) > 0) ? 1 : 0; }
-          HRESULT _ph = (_iv && _vs_force)
-              ? s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, _iv, 0)
+          HRESULT _ph = (_iv && (_vs_force || _pace30))
+              ? s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, _vs_force ? _iv : 1u, 0)
               : _iv
               ? s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, 0, 0)
               : s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, 0,
