@@ -39,15 +39,17 @@ inline void restore_material_state(const Mesh& m) {
         vm_write32(sm.addr+0x48,sm.w48);
     }
 }
-inline bool active() {
+inline bool menu_list_active() {
     const uint32_t system=vm_read32(CV_SCENE_SYSTEM);
     if(!system)return false;
     const uint32_t tasks=vm_read32(system+0x64)&~vm_read32(system+0x68);
-    return (tasks&0x200)&&!(tasks&0x180BF)&&(vm_read32(system+0x70)&8)&&
-        (vm_read32(menu+0x44)>>16)==2&&(vm_read32(menu+0x48)&0x10);
+    return (tasks&0x200)&&!(tasks&0x180BF)&&(vm_read32(system+0x70)&8);
+}
+inline bool active() {
+    return menu_list_active()&&(vm_read32(menu+0x44)>>16)==2&&(vm_read32(menu+0x48)&0x10);
 }
 inline bool same_target(const Pose& p) {
-    if(!active()||p.system!=vm_read32(CV_SCENE_SYSTEM)||p.object!=vm_read32(CV_SCENE_RENDER)||
+    if(!menu_list_active()||p.system!=vm_read32(CV_SCENE_SYSTEM)||p.object!=vm_read32(CV_SCENE_RENDER)||
        p.item!=vm_read32(menu+0x54)||vm_read32(p.object+0x128)!=p.meshes.size())return false;
     const uint32_t list=vm_read32(p.object+0x134);
     if(!list)return false;
@@ -72,7 +74,7 @@ inline void restore() {
 }
 inline void reset() {current={};previous={};paired=false;}
 inline void capture() {
-    if(!active()){reset();return;}
+    if(!menu_list_active()){reset();return;}
     Pose next;next.system=vm_read32(CV_SCENE_SYSTEM);next.object=vm_read32(CV_SCENE_RENDER);
     next.item=vm_read32(menu+0x54);
     if(!next.object){reset();return;}
@@ -104,7 +106,7 @@ inline void capture() {
         }
         next.meshes.push_back(std::move(m));
     }
-    paired=current.system==next.system&&current.object==next.object&&current.item==next.item&&
+    paired=active()&&current.system==next.system&&current.object==next.object&&current.item==next.item&&
         current.meshes.size()==next.meshes.size();
     if(paired)for(unsigned i=0;i<next.meshes.size();i++)
         if(current.meshes[i].model!=next.meshes[i].model||current.meshes[i].count!=next.meshes[i].count)
