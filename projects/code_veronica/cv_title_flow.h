@@ -10,7 +10,7 @@
 
 namespace cv_title_flow {
 // What the F7 window may do now (published by the game thread, read by the window).
-enum Context { CTX_NONE = 0, CTX_GAMEPLAY = 1, CTX_TITLE = 2 };
+enum Context { CTX_NONE = 0, CTX_GAMEPLAY = 1, CTX_TITLE = 2, CTX_CUTSCENE = 3 };
 
 constexpr uint32_t TASK_TITLE = 0x4;       // the title sequence (logos, intro movie, PRESS START)
 constexpr uint32_t TASK_MENU = 0x8;        // the main menu
@@ -34,11 +34,11 @@ constexpr bool title_menu_ready(const Snapshot& s) {
     return s.mapped && (a & TASK_MENU) && !(a & (TASK_ROOM | TASK_SAVE | TASK_SETUP)) && !(s.flags74 & FLAG74_FADE)
         && title_state_past_intro(s.title_state);
 }
-constexpr int context_of(bool gameplay_ready, bool title_ready) {
-    return gameplay_ready ? CTX_GAMEPLAY : title_ready ? CTX_TITLE : CTX_NONE;
+constexpr int context_of(bool gameplay_ready, bool title_ready, bool cutscene_ready = false) {
+    return gameplay_ready ? CTX_GAMEPLAY : title_ready ? CTX_TITLE : cutscene_ready ? CTX_CUTSCENE : CTX_NONE;
 }
-// Which tabs of F7 work in a context: Load and Maps in game or at the title, Save only in game.
-constexpr bool load_allowed(int ctx) { return ctx == CTX_GAMEPLAY || ctx == CTX_TITLE; }
+// Which tabs of F7 work in a context: Load in game, title or in-engine cutscene; Maps in game or title; Save only in game.
+constexpr bool load_allowed(int ctx) { return ctx == CTX_GAMEPLAY || ctx == CTX_TITLE || ctx == CTX_CUTSCENE; }
 constexpr bool maps_allowed(int ctx) { return ctx == CTX_GAMEPLAY || ctx == CTX_TITLE; }
 constexpr bool save_allowed(int ctx) { return ctx == CTX_GAMEPLAY; }
 

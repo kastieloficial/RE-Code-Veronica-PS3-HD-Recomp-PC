@@ -26,7 +26,7 @@
 using namespace Gdiplus;
 namespace {
 struct Config {
-    bool enabled=false,name=true,health=true,time=true,lrt=false,stats=true,inventory=false,inventory_below=false,window=false,border=true;
+    bool enabled=false,name=true,health=true,time=true,lrt=false,stats=true,hits=false,inventory=false,inventory_below=false,window=false,border=true;
     bool free=true,separate=true;
     int inventory_scale=100,main_x=0,main_y=0,inv_x=1000,inv_y=0;
     cv_srt_i18n::Language lang=cv_srt_i18n::EN;
@@ -943,8 +943,8 @@ void build(const cv_srt_state& st,const Config& cfg,uint32_t width,uint32_t heig
         boss_extra_h+=int(boss_card_h(t))+6-39;
         if(std::find(small_boss_types.begin(),small_boss_types.end(),t)==small_boss_types.end())small_boss_types.push_back(t);
     }
-    const bool panel_on=cfg.name||cfg.health||cfg.time||cfg.lrt||cfg.stats||cfg.enemies||cfg.inventory;
-    int h=16+(cfg.name?28:0)+(cfg.health?104:0)+(cfg.time?(cfg.lrt?36:40):0)+(cfg.lrt?40:0)+(cfg.stats?45:0);
+    const bool panel_on=cfg.name||cfg.health||cfg.time||cfg.lrt||cfg.stats||cfg.hits||cfg.enemies||cfg.inventory;
+    int h=16+(cfg.name?28:0)+(cfg.health?104:0)+(cfg.time?(cfg.lrt?36:40):0)+(cfg.lrt?40:0)+(cfg.stats?45:0)+(cfg.hits?44:0);
     if(cfg.enemies)h+=28+std::max(1,count)*39+boss_extra_h;
     h+=credit_wrap?42:26;
     // The inventory goes beside the main panel, or under the enemies.
@@ -1100,6 +1100,23 @@ void build(const cv_srt_state& st,const Config& cfg,uint32_t width,uint32_t heig
             const int n[]={st.saves,st.retry,st.fas};const std::wstring names[]={cfg.words[2],cfg.words[3],L"F.A.S."};
             for(int i=0;i<3;i++) {float x=18+i*92.f;c.text(names[i],x,y,86,13,c.dim,false,false,false,19);c.text(number(n[i]),x,y+17,86,20,c.cream,false,false,true,25);}
             y+=45;
+        }
+        if(cfg.hits) {
+            if(cfg.stats||cfg.time||cfg.lrt||cfg.health||cfg.name)c.line(18,y,286,y,Color(255,67,39,35));
+            const int li=std::clamp(int(cfg.lang),0,12);
+            static const wchar_t* const kHitsLbl[13]={L"Golpes",L"Hits",L"Golpes",L"\u88ab\u30c0\u30e1",L"Coups",L"Treffer",L"Colpi",L"Trafienia",L"Darbe",L"\u0636\u0631\u0628\u0627\u062a",L"\u53d7\u51fb",L"\ud53c\uaca9",L"\u0423\u0434\u0430\u0440\u044b"};
+            static const wchar_t* const kNoDmgLbl[13]={L"SEM DANO",L"NO DAMAGE",L"SIN DA\u00d1O",L"\u30ce\u30fc\u30c0\u30e1",L"SANS D\u00c9G\u00c2T",L"KEIN SCHADEN",L"NESSUN DANNO",L"BEZ OBRA\u017bE\u0143",L"HASARSIZ",L"\u0628\u0644\u0627 \u0636\u0631\u0631",L"\u65e0\u4f24",L"\ub178 \ub370\ubbf8\uc9c0",L"\u0411\u0415\u0417 \u0423\u0420\u041e\u041d\u0410"};
+            static const wchar_t* const kDmgLbl[13]={L"Dano",L"Damage",L"Da\u00f1o",L"\u30c0\u30e1\u30fc\u30b8",L"D\u00e9g\u00e2ts",L"Schaden",L"Danno",L"Obra\u017cenia",L"Hasar",L"\u0636\u0631\u0631",L"\u4f24\u5bb3",L"\ud53c\ud574",L"\u0423\u0440\u043e\u043d"};
+            const Color ok_c(255,44,212,100), hit_c(255,232,74,70), dmg_c(255,227,100,97);
+            c.text(kHitsLbl[li],18,y+3,110,13,c.dim,false,false,false,18);
+            c.text(number(st.hits),18,y+19,110,20,st.hits==0?ok_c:hit_c,false,false,false,24);
+            if(st.hits==0) {
+                c.text(kNoDmgLbl[li],130,y+15,156,15,ok_c,true,true,false,24);
+            } else {
+                c.text(kDmgLbl[li],130,y+3,156,13,c.dim,false,true,false,18);
+                c.text(L"-"+number(st.damage_taken),130,y+19,156,20,dmg_c,false,true,false,24);
+            }
+            y+=44;
         }
         if(cfg.enemies) {
             c.heading(cfg.words[4],y);y+=28;
@@ -1446,7 +1463,7 @@ void hide() {main_panel.hide();inventory_panel.hide();}
 }
 extern "C" void cv_srt_configure_env() {
     Config c;c.game_root=utf8(std::getenv("PS3_VFS_ROOT"));c.enabled=env_int("SRT",0)!=0;c.name=env_int("SRT_NAME",1)!=0;c.health=env_int("SRT_HEALTH",1)!=0;
-    c.time=env_int("SRT_TIME",1)!=0;c.lrt=env_int("SRT_LRT",0)!=0;c.stats=env_int("SRT_STATS",1)!=0;c.inventory=env_int("SRT_INVENTORY",0)!=0;
+    c.time=env_int("SRT_TIME",1)!=0;c.lrt=env_int("SRT_LRT",0)!=0;c.stats=env_int("SRT_STATS",1)!=0;c.hits=env_int("SRT_HITS",0)!=0;c.inventory=env_int("SRT_INVENTORY",0)!=0;
     if(const char* where=std::getenv("SRT_INVENTORY_POS"))c.inventory_below=!strcmp(where,"below");
     c.enemies=std::clamp(env_int("SRT_ENEMIES",3),0,99);if(c.enemies>5&&c.enemies!=99)c.enemies=5;
     c.opacity=std::clamp(env_int("SRT_OPACITY",70),0,100);
@@ -1477,7 +1494,7 @@ const rsx_ui_quad* design(const cv_srt_state* state,uint32_t width,uint32_t heig
     Config cfg;uint64_t gen;
     AcquireSRWLockShared(&config_lock);cfg=config;gen=generation;ReleaseSRWLockShared(&config_lock);
     if(!gen) {cv_srt_configure_env();return design(state,width,height,count,with_panel,with_centre,with_inventory);}
-    if(!cfg.enabled||(!cfg.name&&!cfg.health&&!cfg.time&&!cfg.lrt&&!cfg.stats&&!cfg.enemies&&!cfg.inventory&&!cfg.boss_bar))return nullptr;
+    if(!cfg.enabled||(!cfg.name&&!cfg.health&&!cfg.time&&!cfg.lrt&&!cfg.stats&&!cfg.hits&&!cfg.enemies&&!cfg.inventory&&!cfg.boss_bar))return nullptr;
     static cv_srt_state previous{};static uint64_t built=0;static uint32_t w=0,h=0;
     if(built!=gen||w!=width||h!=height||std::memcmp(&previous,state,sizeof previous)) {
         build(*state,cfg,width,height);previous=*state;w=width;h=height;built=gen;
@@ -1521,7 +1538,7 @@ extern "C" int cv_srt_take_positions(int* mx,int* my,int* ix,int* iy) {
 }
 extern "C" void cv_srt_pointer(float x,float y,int down,int active) {
     bool allowed;
-    AcquireSRWLockShared(&config_lock);allowed=config.enabled&&config.free&&!config.window&&(config.name||config.health||config.time||config.lrt||config.stats||config.enemies||config.inventory);ReleaseSRWLockShared(&config_lock);
+    AcquireSRWLockShared(&config_lock);allowed=config.enabled&&config.free&&!config.window&&(config.name||config.health||config.time||config.lrt||config.stats||config.hits||config.enemies||config.inventory);ReleaseSRWLockShared(&config_lock);
     if(!allowed||!active||!layout_width||!layout_height){finish_pointer_drag();mouse_drag.down=down!=0;return;}
     if(down&&!mouse_drag.down) {
         // Inventory is drawn last, so it also gets the click in an overlap.

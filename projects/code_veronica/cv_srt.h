@@ -13,6 +13,7 @@ typedef struct {
     uint32_t seconds, lrt_seconds;
     int loading;
     int saves, retry, fas, equipped, enemy_count;
+    int hits, damage_taken;
     cv_srt_item inventory[CV_SRT_INVENTORY_SIZE];
     cv_srt_enemy enemies[CV_SRT_MAX_ENEMIES];
 } cv_srt_state;

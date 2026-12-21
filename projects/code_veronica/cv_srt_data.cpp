@@ -53,6 +53,9 @@ bool has_quantity(int id) {
 struct Seen { int type=0,slot=0,hp=0,alive=0; };
 Seen seen[CV_SRT_MAX_ENEMIES];int previous_room=-1,previous_character=-1;
 int64_t lrt_delta=0,lrt_last=-1;
+int hit_count=0,damage_taken=0,hit_prev_hp=-1,hit_prev_char=-1;
+uint32_t hit_prev_igt=0;
+bool hit_prev_valid=false;
 cv_srt_enemy_hold::Cache enemy_display;
 }
 static int sample_current(cv_srt_state* out) {
@@ -62,7 +65,11 @@ static int sample_current(cv_srt_state* out) {
     if(character>3)return 0;
     static const uint32_t rdx[]={0x3D650,0x3C4FC,0x3A4D0,0x3E814};
     const int room=vm_read16(CV_SRT_ROOM);
-    if(vm_read32(CV_SRT_RDX)!=rdx[character]) {previous_room=-1;return 0;}
+    if(vm_read32(CV_SRT_RDX)!=rdx[character]) {
+        previous_room=-1;
+        hit_prev_valid=false;
+        return 0;
+    }
     const int difficulty=vm_read8(CV_SRT_DIFFICULTY);
 #ifdef CV_REGION_JP
     const int maxhp=difficulty==2?400:200;
@@ -83,6 +90,28 @@ static int sample_current(cv_srt_state* out) {
     const int64_t lrt_ticks=std::max<int64_t>(0,int64_t(igt)-lrt_delta);
     lrt_last=lrt_ticks;
     out->hp=std::max(0,hp);out->seconds=igt/60;out->lrt_seconds=uint32_t(lrt_ticks/60);out->loading=loading?1:0;
+    /* No-Damage / Hit Counter: tracks hits & total HP lost across Claire, Steve, Chris & Wesker.
+     * Resets automatically on New Game or save-load rewind; ignores character switches (different max HP). */
+    const bool new_run=(igt<120u && hit_prev_igt>180u) || (hit_prev_igt>60u && igt+30u<hit_prev_igt);
+    if(new_run || !hit_prev_valid) {
+        if(new_run || (igt<120u && !hit_prev_valid)) { hit_count=0; damage_taken=0; }
+        hit_prev_char=character;
+        hit_prev_hp=out->hp;
+        hit_prev_valid=true;
+    } else if(character!=hit_prev_char) {
+        /* Character switch (e.g. Claire -> Steve -> Chris): never count as damage */
+        hit_prev_char=character;
+        hit_prev_hp=out->hp;
+    } else if(!loading) {
+        if(out->hp < hit_prev_hp) {
+            damage_taken += (hit_prev_hp - out->hp);
+            hit_count += 1;
+        }
+        hit_prev_hp=out->hp;
+    }
+    hit_prev_igt=igt;
+    out->hits=hit_count;
+    out->damage_taken=damage_taken;
     out->saves=std::max(0,int32_t(vm_read32(CV_SRT_SAVES)));
     out->retry=std::max(0,int(int16_t(vm_read16(CV_SRT_RETRY))));
     out->fas=std::max(0,int(int16_t(vm_read16(CV_SRT_FAS))));

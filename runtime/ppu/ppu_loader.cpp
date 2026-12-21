@@ -4097,20 +4097,75 @@ extern "C" void ppu_guest_call_yield_if_requested(void)
 }
 
 /* Host callback threads need distinct guest stacks. Guest-originated HLE
- * callbacks can use the unused space below the calling guest's stack frame. */
+ * callbacks can use the unused space below the calling guest's stack frame.
+ * Recycle slots automatically when transient host threads (e.g. cellDmux /
+ * cellAdec video playback threads) exit so long practice/F7 sessions never
+ * exhaust the pool. */
+struct CallbackStackPool {
+    static constexpr int kMaxSlots = 256;
+    SRWLOCK lock = SRWLOCK_INIT;
+    int free_slots[kMaxSlots]{};
+    int free_count = 0;
+    int allocated = 0;
+    bool committed[kMaxSlots]{};
+
+    uint32_t acquire(int& out_slot) {
+        AcquireSRWLockExclusive(&lock);
+        int slot = -1;
+        if (free_count > 0) {
+            slot = free_slots[--free_count];
+        } else if (allocated < kMaxSlots) {
+            slot = allocated++;
+        }
+        if (slot < 0) {
+            ReleaseSRWLockExclusive(&lock);
+            fprintf(stderr, "[ppu] callback stack slots exhausted (%d active)\n", kMaxSlots);
+            abort();
+        }
+        const uint32_t sp = 0xCFFE0000u - (uint32_t)slot * 0x20000u;
+        const bool need_commit = !committed[slot];
+        if (need_commit) committed[slot] = true;
+        ReleaseSRWLockExclusive(&lock);
+        if (need_commit) vm_commit(sp - 0x10000u, 0x20000u);
+        out_slot = slot;
+        return sp;
+    }
+
+    void release(int slot) {
+        if (slot < 0 || slot >= kMaxSlots) return;
+        AcquireSRWLockExclusive(&lock);
+        if (free_count < kMaxSlots) free_slots[free_count++] = slot;
+        ReleaseSRWLockExclusive(&lock);
+    }
+};
+
+static CallbackStackPool& ppu_callback_stack_pool(void) {
+    static CallbackStackPool pool;
+    return pool;
+}
+
+struct ThreadCallbackStack {
+    int slot = -1;
+    uint32_t sp = 0;
+    uint32_t get() {
+        if (!sp) sp = ppu_callback_stack_pool().acquire(slot);
+        return sp;
+    }
+    ~ThreadCallbackStack() {
+        if (slot >= 0) {
+            ppu_callback_stack_pool().release(slot);
+            slot = -1;
+            sp = 0;
+        }
+    }
+};
+
 static uint32_t ppu_callback_stack(void)
 {
     if (g_active_ctx && g_active_ctx->gpr[1])
         return ((uint32_t)g_active_ctx->gpr[1] - 0x80u) & ~15u;
-    static volatile LONG next_slot = 0;
-    static PPU_THREAD_LOCAL uint32_t private_sp = 0;
-    if (!private_sp) {
-        LONG slot = InterlockedIncrement(&next_slot) - 1;
-        if (slot >= 128) { fprintf(stderr,"[ppu] callback stack slots exhausted\n"); abort(); }
-        private_sp = 0xCFFE0000u - (uint32_t)slot * 0x20000u;
-        vm_commit(private_sp - 0x10000u, 0x20000u);
-    }
-    return private_sp;
+    static thread_local ThreadCallbackStack tls_stack;
+    return tls_stack.get();
 }
 
 extern "C" uint64_t ppu_guest_call(uint32_t opd_addr,

@@ -183,12 +183,14 @@ bool restore(ppu_context* ctx,const Data& d){
  // Same native slot copy as the load screen; no UI object or virtual slot
  // is constructed. Then enter its confirmed restart path, without UI cleanup.
  std::memcpy(vm_base+state+0x8c,d.slot.data(),slot_size);
- if(uint32_t sound=vm_read32(SOUND_PTR))call.run(STOP_BANK,sound,9);
+ if(uint32_t sound=vm_read32(SOUND_PTR)){for(uint32_t bank=0;bank<12;++bank)call.run(STOP_BANK,sound,bank);}
  call.run(LOAD_BEGIN);
  // Keep the native confirmed-load flag (0x200). Room startup uses it
  // to restore saved position/health rather than initialize a new game.
+ // Also clear in-engine cutscene/event bits (0x1C040008, which includes 0x08000000)
+ // so loading a save state mid-cutscene cleanly drops the cutscene with no leftovers.
  vm_write32(state+0x50,(vm_read32(state+0x50)&~0x00030040u)|0x200u);
- vm_write32(state+0x70,vm_read32(state+0x70)&~0x08000000u);vm_write32(state+0x74,vm_read32(state+0x74)&~0x00200000u);
+ vm_write32(state+0x70,vm_read32(state+0x70)&~0x1C040008u);vm_write32(state+0x74,vm_read32(state+0x74)&~0x00200006u);
  vm_write32(state+0x68,0x80);vm_write32(state+0x64,0x00300050);vm_write32(state+0x58,0);vm_write16(state+0x5c,0);vm_write16(state+0x5e,0);
  vm_write32(state+0x1b18c,vm_read32(state+0x1b1d4));
  std::fprintf(stderr,"[SAVE-LIBRARY] native load requested room=%u/%u/%u character=%u\n",d.slot[9],d.slot[10],d.slot[11],d.slot[8]);return true;
@@ -514,8 +516,8 @@ LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){switch(msg){
 }
 
 }
-void cv_save_library_frame(ppu_context* ctx,bool gameplay,bool title){
- const int now=tf::context_of(gameplay,title&&!gameplay);context=now;available=now!=tf::CTX_NONE;
+void cv_save_library_frame(ppu_context* ctx,bool gameplay,bool title,bool cutscene){
+ const int now=tf::context_of(gameplay,title&&!gameplay,cutscene&&!gameplay&&!title);context=now;available=now!=tf::CTX_NONE;
  // Opt-in headless/automated benchmark mode (CV_BENCH_SAVE=<0-based index>, CV_BENCH_SECONDS=<N>).
  if(const char* bsave=std::getenv("CV_BENCH_SAVE");bsave&&*bsave){
   static int bench_state=0; // 0=waiting to load, 1=loaded waiting gameplay, 2=measuring
@@ -556,7 +558,7 @@ void cv_save_library_frame(ppu_context* ctx,bool gameplay,bool title){
  if(!mapped(state+0x8c,slot_size)||!mapped(state+0x34,common_size)){busy=false;publish(tr(ui::UNAVAILABLE),false);return;}
  // A load works in game and at the title menu (the same native slot copy and restart tasks); a save only in game.
  if(!p.save){bool ok=valid_slot(p.data)&&restore(ctx,p.data);if(ok&&now==tf::CTX_TITLE){cv_title_shortcut_started("library save");std::fprintf(stderr,"[TITLE-LOAD] library entry loaded from the title menu\n");}busy=false;publish(ok?tr(ui::LOADING):tr(ui::CORRUPT),ok);return;}
- if(now!=tf::CTX_GAMEPLAY){busy=false;publish(tr(ui::SAVE_TITLE_BLOCKED),false);return;}
+ if(now!=tf::CTX_GAMEPLAY){busy=false;publish(tr(now==tf::CTX_TITLE?ui::SAVE_TITLE_BLOCKED:ui::UNAVAILABLE),false);return;}
  if(!capture(p.data)){busy=false;publish(tr(ui::UNAVAILABLE),false);return;}
  const uint32_t original=vm_read32(SAVE_DATA_PTR);if(mapped(original,0x7cc0))p.data.option=vm_read32(original+0x7bac);
  if(!valid_slot(p.data)){busy=false;publish(tr(ui::UNAVAILABLE),false);return;}

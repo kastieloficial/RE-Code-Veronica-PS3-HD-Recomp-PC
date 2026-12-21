@@ -190,6 +190,17 @@ bool active_game() {
     uint32_t tasks=vm_read32(state_base+0x64),blocked=vm_read32(state_base+0x68);
     return ((tasks&~blocked)&0x80)&&!((tasks&~blocked)&0x1803F)&&!(vm_read32(state_base+0x74)&7)&&!(vm_read32(state_base+0x70)&0x1C040008);
 }
+bool active_cutscene() {
+    if(!live_character())return false;
+    uint32_t tasks=vm_read32(state_base+0x64),blocked=vm_read32(state_base+0x68);
+    uint32_t active=tasks&~blocked;
+    uint32_t f70=vm_read32(state_base+0x70),f74=vm_read32(state_base+0x74);
+    /* Allow F7 Load State during in-game cutscenes (including fades & event tasks),
+     * while still blocking title/menu/setup/save-screen/typewriter/door-loading. */
+    if(active&(0x4u|0x8u|0x10u|0x8000u|0x10000u))return false;
+    if((f74&0x1u)||(f74&0x00200000u)||(f70&0x08000000u))return false;
+    return ((f70&0x1C040008u)!=0)||((f74&0x6u)!=0)||!(active&0x80u);
+}
 // A slot is the game state from +8C: +4 the save count, +8 the character,
 // +9/+A/+B the room (area, number, variant); +0 is 0xA in a used slot.
 uint32_t slot_address(uint32_t slot) {
@@ -1138,9 +1149,10 @@ void TEST_FRAME(ppu_context* ctx) {
     hold_door_open_tick();
     const bool gameplay=enabled&&active_game()&&!tool_load&&!tool_save;
     const bool title=enabled&&!gameplay&&!tool_load&&cv_title_flow::title_menu_ready(title_snapshot());
-    archives_context=cv_title_flow::context_of(gameplay,title);title_ready=title;
+    const bool cutscene=enabled&&!gameplay&&!title&&!tool_load&&!tool_save&&active_cutscene();
+    archives_context=cv_title_flow::context_of(gameplay,title,cutscene);title_ready=title;
     title_probe();
-    cv_save_library_frame(ctx,gameplay,title);
+    cv_save_library_frame(ctx,gameplay,title,cutscene);
     cv_quick::frame(ctx);
     if(!cv_quick::consumes_stick())cv_manual_reload_frame(ctx);
     cv_items::frame();   // the F6 item menu's one write, between game frames

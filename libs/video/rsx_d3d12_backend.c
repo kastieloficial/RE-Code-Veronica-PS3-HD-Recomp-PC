@@ -4950,6 +4950,7 @@ static const char* shader_cache_dir(void)
 
 /* Only these baseline guest stages can pair with translated guest stages.
  * Preserve their original uncached FXC route when DXC is not selected. */
+static void hlsl_replace_all(char* buf, size_t cap, const char* find, const char* repl);
 static HRESULT shader_compile_cached(const char*, size_t, const char*, const char*, ID3DBlob**, ID3DBlob**);
 static HRESULT shader_compile_guest(const char* src, size_t len, const char* name,
     const char* target, ID3DBlob** out, ID3DBlob** error)
@@ -5009,6 +5010,31 @@ static HRESULT shader_compile_cached(const char* src, size_t len, const char* na
         free(object); free(error);
     } else {
         hr = D3DCompile(src, len, name, NULL, NULL, "main", target, 0, 0, out, err);
+        /* FXC-only fallback: a few RSX fragment programs address half/full registers >= 48
+         * (up to 63, valid on NV40), which fails FXC with X3504 (array index out of bounds).
+         * Retry once with 64-element register files without touching DXC or normal caches. */
+        if (FAILED(hr) && err && *err) {
+            const char* emsg = (const char*)(*err)->lpVtbl->GetBufferPointer(*err);
+            if (emsg && strstr(emsg, "X3504") && strstr(src, "float4 r[48]; float4 h[48];")) {
+                char* patched = (char*)malloc(len + 64);
+                if (patched) {
+                    memcpy(patched, src, len);
+                    patched[len] = '\0';
+                    hlsl_replace_all(patched, len + 64, "float4 r[48]; float4 h[48];", "float4 r[64]; float4 h[64];");
+                    hlsl_replace_all(patched, len + 64, "_i < 48;", "_i < 64;");
+                    ID3DBlob* err2 = NULL;
+                    HRESULT hr2 = D3DCompile(patched, strlen(patched), name, NULL, NULL, "main", target, 0, 0, out, &err2);
+                    if (SUCCEEDED(hr2)) {
+                        (*err)->lpVtbl->Release(*err);
+                        *err = err2;
+                        hr = hr2;
+                    } else if (err2) {
+                        err2->lpVtbl->Release(err2);
+                    }
+                    free(patched);
+                }
+            }
+        }
     }
     if (on && SUCCEEDED(hr) && *out) {
         InterlockedIncrement(&s_shc_miss);
