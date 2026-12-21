@@ -183,7 +183,7 @@ bool restore(ppu_context* ctx,const Data& d){
  // Same native slot copy as the load screen; no UI object or virtual slot
  // is constructed. Then enter its confirmed restart path, without UI cleanup.
  std::memcpy(vm_base+state+0x8c,d.slot.data(),slot_size);
- if(uint32_t sound=vm_read32(SOUND_PTR)){for(uint32_t bank=0;bank<12;++bank)call.run(STOP_BANK,sound,bank);}
+ if(uint32_t sound=vm_read32(SOUND_PTR))call.run(STOP_BANK,sound,9);
  call.run(LOAD_BEGIN);
  // Keep the native confirmed-load flag (0x200). Room startup uses it
  // to restore saved position/health rather than initialize a new game.
