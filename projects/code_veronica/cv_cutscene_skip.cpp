@@ -202,6 +202,8 @@ int cv_cutscene_skip_active(){
     // In rm_70A, real task 0 has a 40-frame tail (F9 00 28 A6 35 00 14 FF) after 12 01;
     // exit on the exact tick control returns so fast-forward never runs gameplay ticks.
     const bool room70ADone=(labDoorRoom&0xFFFF0000u)==0x070A0000u&&room==labDoorRoom&&controlReturned;
+    const bool room903Done=(labDoorRoom&0xFFFF0000u)==0x09030000u&&room==labDoorRoom&&controlReturned&&
+        !(labWord((CV_SKIP_VM_TASKS+4u))&0x01000000u);
     // In rm_904 v0, real task 0 finishes and hands off to a manual message (TASK 4 / f70&0x200).
     const bool room904Done=(labDoorRoom&0xFFFF0000u)==0x09040000u&&room==labDoorRoom&&
         ((f70&0x200u)||(!(labWord((CV_SKIP_VM_TASKS+4u))&0x01000000u)&&(tasks&0x200u)));
@@ -239,9 +241,8 @@ int cv_cutscene_skip_active(){
         (labDoorRoom==0x091E0002u&&room==labDoorRoom&&controlReturned);
     // Migrated early-game scenes (now unified on labDoorArmed):
     const bool room004Done=labDoorRoom==0x00040000u&&room==labDoorRoom&&((f70&0x200u)||(tasks&0x200u));
-    const bool room005Done=(labDoorRoom==0x00050000u&&room==labDoorRoom&&controlReturned&&
-        !((labWord((CV_SKIP_VM_TASKS+4u))|labWord(CV_SKIP_VM_TASKS+0x134+4))&0x01000000u))||
-        (labDoorRoom==0x00050200u&&room==labDoorRoom&&controlReturned);
+    const bool room005Done=(labDoorRoom&0xFFFF0000u)==0x00050000u&&room==labDoorRoom&&controlReturned&&
+        (labDoorMode==13||!((labWord((CV_SKIP_VM_TASKS+4u))|labWord(CV_SKIP_VM_TASKS+0x134+4))&0x01000000u));
     const bool room009Done=labDoorRoom==0x00090000u&&room==labDoorRoom&&(lab009Event2Mode
         ?((f70&0x200u)||(controlReturned&&!(f74&7u)&&!((labWord((CV_SKIP_VM_TASKS+4u))|labWord(CV_SKIP_VM_TASKS+0x134+4)|labWord(CV_SKIP_VM_TASKS+2*0x134+4))&0x01000000u)))
         :(controlReturned&&!(f74&7u)&&!(labWord(CV_SKIP_VM_TASKS+0x134+4)&0x01000000u)));
@@ -251,7 +252,7 @@ int cv_cutscene_skip_active(){
         !((labWord(CV_SKIP_VM_TASKS+0x134+4)|labWord(CV_SKIP_VM_TASKS+2*0x134+4))&0x01000000u);
     const bool room401OldDone=labDoorRoom==0x04010000u&&labDoorMode==0&&room==labDoorRoom&&controlReturned&&
         !(labWord(CV_SKIP_VM_TASKS+11*0x134+4)&0x01000000u);
-    const bool done=markedSceneDone||introReachedNextTask||room004Done||room005Done||room007Done||room008Done||room009Done||room009V1Done||room00BDone||room102Done||room204Done||room206Done||room10DTransfer||room301Done||room306Done||room402CraneDone||room401OldDone||room401Transfer||room401Control||room401Return||room601Done||room603Handoff||room607Done||room608Done||room602Handoff||room700Handoff||room70BOr710Transfer||room70EDone||room800Done||room801Done||room715Done||room70ADone||room904Done||room911Done||room90BDone||room91DDone||room920Done||room915Done||room917Done||room91EDone||((labDoorMode==1)
+    const bool done=markedSceneDone||introReachedNextTask||room004Done||room005Done||room007Done||room008Done||room009Done||room009V1Done||room00BDone||room102Done||room204Done||room206Done||room10DTransfer||room301Done||room306Done||room402CraneDone||room401OldDone||room401Transfer||room401Control||room401Return||room601Done||room603Handoff||room607Done||room608Done||room602Handoff||room700Handoff||room70BOr710Transfer||room70EDone||room800Done||room801Done||room715Done||room70ADone||room903Done||room904Done||room911Done||room90BDone||room91DDone||room920Done||room915Done||room917Done||room91EDone||((labDoorMode==1)
         ?(room==labDoorRoom&&((tasks&0x1000u)||!(labWord(sys+0x74)&4u)))
         :(labDoorMode==2)
             ?(room==labDoorRoom&&(!(labWord(CV_SKIP_VM_TASKS+3*0x134+4)&0x01000000u)||(labWord(sys+0x78)&0x00400000u)||!(labWord(sys+0x74)&4u)))
@@ -849,8 +850,8 @@ static bool labSkip602(){
     return true;
 }
 static bool labSkip604(){
-    const uint32_t sys=labWord(CV_SCENE_SYSTEM),pc=labWord((CV_SKIP_VM_TASKS+12u));
-    if(labDoorArmed||labWord(CV_SRT_ROOM)!=0x06040000u||
+    const uint32_t sys=labWord(CV_SCENE_SYSTEM),pc=labWord((CV_SKIP_VM_TASKS+12u)),room=labWord(CV_SRT_ROOM);
+    if(labDoorArmed||(room&0xFFFF0000u)!=0x06040000u||
        (labWord(sys+0x74)&7u)!=4u||(labWord(sys+0x70)&0x01000200u)!=0x01000000u||
        labWord(sys+0x1B130)||labWord(sys+0x1B170)||
        !(labWord((CV_SKIP_VM_TASKS+4u))&0x01000000u)||labWord((CV_SKIP_VM_TASKS+8u))!=labWord(CV_SCENE_ACTOR))return false;
@@ -867,14 +868,14 @@ static bool labSkip604(){
         }
     }
     if(!matched)return false;
-    labDoorRoom=0x06040000u;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
+    labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
     InterlockedExchange(&labVisualState,1);
     return true;
 }
 static bool labSkip605Variant3(){
-    const uint32_t sys=labWord(CV_SCENE_SYSTEM),pc=labWord((CV_SKIP_VM_TASKS+12u));
+    const uint32_t sys=labWord(CV_SCENE_SYSTEM),pc=labWord((CV_SKIP_VM_TASKS+12u)),room=labWord(CV_SRT_ROOM);
     const uint32_t owner=labWord((CV_SKIP_VM_TASKS+8u));
-    if(labDoorArmed||labWord(CV_SRT_ROOM)!=0x06050300u||
+    if(labDoorArmed||(room&0xFFFF0000u)!=0x06050000u||
        !(labWord(sys+0x74)&4u)||(labWord(sys+0x70)&0x204u)!=4u||
        labWord(sys+0x1B130)||labWord(sys+0x1B170)||
        !(labWord((CV_SKIP_VM_TASKS+4u))&0x01000000u))return false;
@@ -901,7 +902,7 @@ static bool labSkip605Variant3(){
     }
     if(!matched)return false;
 
-    labDoorRoom=0x06050300u;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
+    labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
     InterlockedExchange(&labVisualState,1);
     return true;
 }
@@ -932,8 +933,8 @@ static bool labSkip607(){
     return true;
 }
 static bool labSkip605(){
-    const uint32_t sys=labWord(CV_SCENE_SYSTEM),pc=labWord((CV_SKIP_VM_TASKS+12u));
-    if(labDoorArmed||labWord(CV_SRT_ROOM)!=0x06050200u||
+    const uint32_t sys=labWord(CV_SCENE_SYSTEM),pc=labWord((CV_SKIP_VM_TASKS+12u)),room=labWord(CV_SRT_ROOM);
+    if(labDoorArmed||(room&0xFFFF0000u)!=0x06050000u||
        (labWord(sys+0x74)&7u)!=4u||(labWord(sys+0x70)&0x204u)!=4u||
        labWord(sys+0x1B130)||labWord(sys+0x1B170)||
        !(labWord((CV_SKIP_VM_TASKS+4u))&0x01000000u)||labWord((CV_SKIP_VM_TASKS+8u))!=labWord(CV_SCENE_ACTOR))return false;
@@ -946,7 +947,7 @@ static bool labSkip605(){
         if(labReadable(pc+i,sizeof ending)&&!memcmp(vm_base+pc+i,ending,sizeof ending)){matched=true;break;}
     }
     if(!matched)return false;
-    labDoorRoom=0x06050200u;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
+    labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
     InterlockedExchange(&labVisualState,1);
     return true;
 }
@@ -971,9 +972,28 @@ static bool labSkip608(){
     InterlockedExchange(&labVisualState,1);
     return true;
 }
+static bool labSkip903(){
+    const uint32_t sys=labWord(CV_SCENE_SYSTEM),pc=labWord((CV_SKIP_VM_TASKS+12u)),room=labWord(CV_SRT_ROOM);
+    if(labDoorArmed||(room&0xFFFF0000u)!=0x09030000u||
+       (labWord(sys+0x74)&7u)!=4u||(labWord(sys+0x70)&0x204u)!=4u||
+       labWord(sys+0x1B130)||labWord(sys+0x1B170)||
+       !(labWord((CV_SKIP_VM_TASKS+4u))&0x01000000u)||labWord((CV_SKIP_VM_TASKS+8u))!=labWord(CV_SCENE_ACTOR))return false;
+    static const unsigned char ending[]={
+        0x24,0,0,1,0x69,0x0C,0,0,0,0,0x64,7,8,0x0C,0,0,0x1B,0xBC,
+        0x12,1,5,5,0x1D,0,0,1,0x64,0x34,0x64,0x80,0xFF
+    };
+    bool matched=false;
+    for(unsigned i=0;i<160;++i){
+        if(labReadable(pc+i,sizeof ending)&&!memcmp(vm_base+pc+i,ending,sizeof ending)){matched=true;break;}
+    }
+    if(!matched)return false;
+    labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
+    InterlockedExchange(&labVisualState,1);
+    return true;
+}
 static bool labSkip603(){
-    const uint32_t sys=labWord(CV_SCENE_SYSTEM),pc=labWord((CV_SKIP_VM_TASKS+12u));
-    if(labDoorArmed||labWord(CV_SRT_ROOM)!=0x06030100u||
+    const uint32_t sys=labWord(CV_SCENE_SYSTEM),pc=labWord((CV_SKIP_VM_TASKS+12u)),room=labWord(CV_SRT_ROOM);
+    if(labDoorArmed||(room&0xFFFF0000u)!=0x06030000u||
        (labWord(sys+0x74)&7u)!=4u||(labWord(sys+0x70)&0x01000200u)!=0x01000000u||
        labWord(sys+0x1B130)||labWord(sys+0x1B170)||
        !(labWord((CV_SKIP_VM_TASKS+4u))&0x01000000u)||labWord((CV_SKIP_VM_TASKS+8u))!=labWord(CV_SCENE_ACTOR))return false;
@@ -987,7 +1007,7 @@ static bool labSkip603(){
         if(labReadable(pc+i,sizeof ending)&&!memcmp(vm_base+pc+i,ending,sizeof ending)){matched=true;break;}
     }
     if(!matched)return false;
-    labDoorRoom=0x06030100u;labDoorMode=10;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
+    labDoorRoom=room;labDoorMode=10;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
     InterlockedExchange(&labVisualState,1);
     return true;
 }
@@ -1592,7 +1612,7 @@ static bool labSkipDoor(){
 }
 static bool lab906Active(){
     if(!labDoorArmed||labWord(CV_SRT_ROOM)!=labDoorRoom)return false;
-    return labDoorRoom==0x09060000u||labDoorRoom==0x00050000u||labDoorRoom==0x00090000u||
+    return labDoorRoom==0x09060000u||((labDoorRoom&0xFFFF0000u)==0x00050000u&&labDoorMode==0)||labDoorRoom==0x00090000u||
            labDoorRoom==0x00090100u||labDoorRoom==0x01020000u||(labDoorRoom==0x04010000u&&labDoorMode==0);
 }
 static bool lab109CanShortenWait(uint32_t thread,uint32_t pc){
@@ -1867,17 +1887,20 @@ static bool labSkip004(){
 static bool labSkip005(){
     const uint32_t sys=labWord(CV_SCENE_SYSTEM),pc=labWord((CV_SKIP_VM_TASKS+12u)),room=labWord(CV_SRT_ROOM);
     const uint32_t f70=labWord(sys+0x70),f74=labWord(sys+0x74);
-    if(labDoorArmed||(room!=0x00050000u&&room!=0x00050200u)||(f74&7)!=4||!(f70&0x01000000u)||(f70&0x200u)||labWord(sys+0x1B130)||labWord(sys+0x1B170))return false;
+    if(labDoorArmed||(room&0xFFFF0000u)!=0x00050000u||(f74&7)!=4||!(f70&0x01000000u)||(f70&0x200u)||labWord(sys+0x1B130)||labWord(sys+0x1B170))return false;
     if(!(labWord((CV_SKIP_VM_TASKS+4u))&0x01000000u)||labWord((CV_SKIP_VM_TASKS+8u))!=labWord(CV_SCENE_ACTOR))return false;
 
     static const unsigned char ending[]={0xF9,0,0x50,0x13,1,0,0,0x69,0x29,1,0,0x69,0x17,1,0,0x64,0x80,0x12,1,0xFF,0,0,0};
     static const unsigned char endingV2[]={0x69,0x0D,1,0,0,0,0x69,0x0B,0,0x5A,0,0,0x69,0x0C,1,0,0,0,0x69,7,0x4A,0x38,0,0,0x21,0xFC,0x69,0x2F,0x69,0x19,1,0,0x2A,0,0,6,0x13,1,0,0};
-    const unsigned char* sig=(room==0x00050200u)?endingV2:ending;
-    const size_t len=(room==0x00050200u)?sizeof endingV2:sizeof ending;
-    if(!labReadable(pc,512+len))return false;
-    bool match=false;for(unsigned i=0;i<512;++i)if(!memcmp(vm_base+pc+i,sig,len)){match=true;break;}
+    const size_t maxLen=sizeof endingV2>sizeof ending?sizeof endingV2:sizeof ending;
+    if(!labReadable(pc,512+maxLen))return false;
+    unsigned mode=0;bool match=false;
+    for(unsigned i=0;i<512;++i){
+        if(!memcmp(vm_base+pc+i,ending,sizeof ending)){match=true;mode=0;break;}
+        if(!memcmp(vm_base+pc+i,endingV2,sizeof endingV2)){match=true;mode=13;break;}
+    }
     if(!match)return false;
-    labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
+    labDoorRoom=room;labDoorMode=mode;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
     lab906Delays=lab906Frames=0;
     InterlockedExchange(&labVisualState,1);
     return true;
@@ -2072,7 +2095,7 @@ static unsigned cv_cutscene_skip_report(unsigned buttons,int fresh){
             labSkip501()||labSkip601()||labSkip603()||labSkip605()||labSkip607()||labSkip608()||labSkip605Variant3()||
             labSkip604()||labSkip602()||labSkip606()||labSkipChapter7()||labSkip705()||labSkip70E()||
             labSkip712()||labSkip713()||labSkip702()||labSkip70A()||labSkip70BOr710()||labSkip800()||
-            labSkip801()||labSkip715()||labSkip904()||labSkip90A()||labSkip90B()||labSkip90E()||
+            labSkip801()||labSkip715()||labSkip903()||labSkip904()||labSkip90A()||labSkip90B()||labSkip90E()||
             labSkip910()||labSkip911()||labSkip912()||labSkip915()||labSkip916()||labSkip917()||
             labSkip918()||labSkip91D()||labSkip920());
         consumeSelect=accepted;

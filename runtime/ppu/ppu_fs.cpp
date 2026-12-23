@@ -219,6 +219,9 @@ static void cellFsOpen(ppu_context* ctx)
     }
     int hfd = open(hpath, oflags | O_BINARY, 0666);
     if (hfd < 0) {
+#if defined(CV_DISTRIBUTION)
+        if (!strstr(gpath, "TVNoise_LIN.tex") && !strstr(gpath, "TVMask_LIN.tex"))
+#endif
         fprintf(stderr, "[fs] open FAIL '%s' -> '%s'\n", gpath, hpath);
         ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_ENOENT; return;
     }
@@ -250,7 +253,11 @@ static void cellFsOpen(ppu_context* ctx)
           { const char* want = getenv("FS_STACK");
             if (want && *want && strstr(gpath, want)) ydkj_host_bt("fs-open");
           } }
+#if !defined(CV_DISTRIBUTION)
       else fprintf(stderr, "[fs] open '%s' -> fd %d\n", gpath, fd); }
+#else
+      }
+#endif
     if (getenv("PS3_FSLOG_BT") && strstr(gpath, ".usm")) {
         /* Resolve to GUEST functions (raw host RVAs are useless here): this tells us
          * which criMv/criFs function opened the movie, so the reader-attach path

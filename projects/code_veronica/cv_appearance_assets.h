@@ -13,7 +13,7 @@ struct PlayerAsset {
 struct PreviewVertex {float x,y,z,nx,ny,nz,u,v;};
 struct PreviewTriangle {PreviewVertex vertices[3];uint32_t texture;};
 struct PreviewTexture {uint32_t width=0,height=0;std::vector<uint32_t> argb;};
-struct PreviewModel {std::vector<PreviewTriangle> triangles;std::vector<PreviewTexture> textures;};
+struct PreviewModel {std::vector<PreviewTriangle> triangles;std::vector<PreviewTexture> textures;size_t hair_first=0,hair_end=0;};   // [hair_first,hair_end): the ponytail's triangles, when it was added
 bool make_preview(const PlayerAsset& asset,PreviewModel& out,std::string& error);
 // Claire's ponytail and hair clip: separate objects the game hangs on her head (menu preview only).
 bool add_preview_ponytail(const PlayerAsset& asset,PreviewModel& out,std::string& error);

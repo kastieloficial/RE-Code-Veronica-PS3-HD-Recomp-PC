@@ -3491,8 +3491,10 @@ s32 cellGcmSetTile(u8 index, u8 location, u32 offset, u32 size,
     if (index >= CELL_GCM_MAX_TILE_COUNT)
         return CELL_GCM_ERROR_INVALID_VALUE;
 
+#if !defined(CV_DISTRIBUTION)
     printf("[cellGcmSys] SetTile(index=%u, loc=%u, offset=0x%X, size=0x%X, pitch=%u)\n",
            index, location, offset, size, pitch);
+#endif
 
     s_tiles[index].offset = offset;
     s_tiles[index].size   = size;
@@ -3518,8 +3520,10 @@ s32 cellGcmSetZcull(u8 index, u32 offset, u32 width, u32 height,
     if (index >= CELL_GCM_MAX_ZCULL_COUNT)
         return CELL_GCM_ERROR_INVALID_VALUE;
 
+#if !defined(CV_DISTRIBUTION)
     printf("[cellGcmSys] SetZcull(index=%u, offset=0x%X, %ux%u)\n",
            index, offset, width, height);
+#endif
 
     s_zcull[index].offset      = offset;
     s_zcull[index].width       = width;
@@ -3543,7 +3547,9 @@ s32 cellGcmBindTile(u8 index)
     if (index >= CELL_GCM_MAX_TILE_COUNT)
         return CELL_GCM_ERROR_INVALID_VALUE;
 
+#if !defined(CV_DISTRIBUTION)
     printf("[cellGcmSys] BindTile(index=%u)\n", index);
+#endif
     s_tiles[index].bound = 1;
     return CELL_OK;
 }
@@ -3566,7 +3572,9 @@ s32 cellGcmUnbindTile(u8 index)
     if (index >= CELL_GCM_MAX_TILE_COUNT)
         return CELL_GCM_ERROR_INVALID_VALUE;
 
+#if !defined(CV_DISTRIBUTION)
     printf("[cellGcmSys] UnbindTile(index=%u)\n", index);
+#endif
     s_tiles[index].bound = 0;
     return CELL_OK;
 }

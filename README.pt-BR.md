@@ -242,7 +242,7 @@ Todas vêm desligadas e são ligadas no launcher:
 
 No próprio menu **OPTION** do jogo, a página **RECOMP SETTINGS** muda a resolução, o anti-serrilhado, o modo de exibição, o brilho, o contraste, a saturação e a nitidez (FSR RCAS) sem abrir o launcher, com **Reset colors** para voltar ao padrão.
 
-No topo da mesma página, **APPEARANCE** deixa você **jogar com o modelo de outro personagem**: aperte esquerda/direita para escolher e veja numa **prévia girando em 360°**. São 33 opções: Claire (roupa original e alternativa), Chris, Steve, Wesker, 26 variações de zumbi e duas formas da Alexia (primeira forma e humana). A aparência escolhida também vale quando você joga com o Chris, o Steve ou o Wesker. Só muda o visual do personagem; a história, os controles e o seu save continuam iguais.
+No topo da mesma página (ou direto pelo atalho **Aparência / Skins** na tela de título), **APPEARANCE** deixa você **jogar com outro personagem ou skin personalizada**: aperte esquerda/direita para escolher e veja numa **prévia girando em 360°**. Estão disponíveis Claire (roupa original e alternativa), Chris, Steve, Wesker, Alexia (primeira forma e humana), Alfred (normal e ferido), Rodrigo e **9 skins inclusas** (incluindo Fantasia de Natal, Halloween, Agente Secreto, Kill Bill, Traje Listrado e Smoking). A aparência escolhida também vale para Chris e Steve e fica gravada nos saves do F7. Só muda o visual do personagem; a história, os controles e o seu save continuam iguais.
 
 ### Controles
 

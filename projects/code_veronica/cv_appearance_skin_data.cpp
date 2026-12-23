@@ -17,7 +17,7 @@ std::string trim(std::string s){
 }
 bool read_skin(const fs::path& dir,Skin& out){
  std::ifstream f(dir/"skin.ini");if(!f)return false;
- out.dir=dir;out.name=dir.filename().string();
+ out.dir=dir;{const auto n=dir.filename().u8string();out.name.assign(n.begin(),n.end());}   // UTF-8: string() throws on a name outside the Windows code page
  std::string line,section;bool known=true;
  while(std::getline(f,line)){
   line=trim(line);if(line.empty()||line[0]==';'||line[0]=='#')continue;
@@ -31,6 +31,7 @@ bool read_skin(const fs::path& dir,Skin& out){
    if(key=="ancora")std::sscanf(value.c_str(),"%f,%f,%f",&piece->anchor[0],&piece->anchor[1],&piece->anchor[2]);
    else if(key=="ajuste")std::sscanf(value.c_str(),"%f,%f,%f,%f,%f,%f,%f,%f,%f,%f",&piece->offset[0],&piece->offset[1],&piece->offset[2],&piece->rot[0],&piece->rot[1],&piece->rot[2],&piece->scale,&piece->stretch[0],&piece->stretch[1],&piece->stretch[2]);
    else if(key=="osso")piece->bone=std::atoi(value.c_str());
+   else if(key=="bracos")piece->arms_down=value!="abertos";   // the Skin Studio shows the arms lowered unless told otherwise
    else if(key=="jogo")std::sscanf(value.c_str(),"%f,%f,%f,%f,%f,%f",&piece->game[0],&piece->game[1],&piece->game[2],&piece->game[3],&piece->game[4],&piece->game[5]);
    continue;
   }
@@ -38,6 +39,7 @@ bool read_skin(const fs::path& dir,Skin& out){
    if(key=="nome"&&!value.empty())out.name=value;
    else if(key=="personagem"){known=value=="pl00"||value=="pl01";out.character=value=="pl01"?1u:0u;}
    else if(key=="sem_rabo")out.hide_hair=value=="1";
+  }else if(section=="cena"&&key=="roupa"){out.scene_original=value=="original";
   }else if(section=="texturas"||section=="cena"){
    if(key.rfind("Corpo/",0)!=0)continue;   // hands and other groups use other archives
    const auto at=key.rfind("tex");if(at==std::string::npos||key.size()<at+7||value.empty())continue;
@@ -49,12 +51,24 @@ bool read_skin(const fs::path& dir,Skin& out){
  return known&&!out.textures.empty();
 }
 }
+// The cutscene models (en91a00, en92a00) carry these of the player's textures, byte for byte. The others are left alone:
+// Claire's 1 is also the hands of every weapon.
+std::vector<unsigned> gameplay_only_textures(const Skin& skin){
+ std::vector<unsigned> out;if(!skin.scene_original||skin.pieces.empty())return out;   // without pieces the game's own body is worn: there is nothing to tell apart
+ for(const auto& [number,path]:skin.textures){
+  const bool in_scenes=skin.character==1?number<=2||number==5:number==0||number==3||number==4;
+  const auto scene=skin.scene_textures.find(number);
+  if(in_scenes&&(scene==skin.scene_textures.end()||scene->second.filename()!=fs::path("original")))out.push_back(number);
+ }
+ return out;
+}
 std::vector<Skin> scan(const fs::path& folder){
  std::vector<Skin> list;std::error_code ec;
- for(const auto& entry:fs::directory_iterator(folder,ec)){
-  std::error_code e2;if(!entry.is_directory(e2))continue;
-  Skin skin;if(read_skin(entry.path(),skin))list.push_back(std::move(skin));
-  if(list.size()>=64)break;
+ for(fs::directory_iterator it(folder,ec),end;!ec&&it!=end&&list.size()<64;it.increment(ec)){
+  std::error_code e2;if(!it->is_directory(e2))continue;
+  // A skin that cannot be read is left out by itself: the others stay in the list.
+  try{Skin skin;if(read_skin(it->path(),skin))list.push_back(std::move(skin));}
+  catch(const std::exception& e){std::fprintf(stderr,"[appearance] a skin could not be read and was left out: %s\n",e.what());}
  }
  std::sort(list.begin(),list.end(),[](const Skin& a,const Skin& b){return a.name<b.name;});
  return list;
@@ -165,6 +179,21 @@ std::vector<uint8_t> encode_png(unsigned width,unsigned height,const std::vector
  header[8]=8;header[9]=6;chunk("IHDR",header);chunk("IDAT",packed);chunk("IEND",{});
  return out;
 }
+std::vector<uint8_t> compose_atlas(const std::vector<fs::path>& images,unsigned grid,unsigned size){
+ std::vector<uint8_t> rgba(size_t(size)*size*4,0);const unsigned cell=size/grid,pad=2*size/kAtlasSize,inner=cell-2*pad;
+ for(size_t i=0;i<images.size();i++){
+  PreviewTexture texture;std::string e;const unsigned x0=unsigned(i%grid)*cell,y0=unsigned(i/grid)*cell;
+  if(images[i].empty()||!load_png_texture(images[i],inner,texture,e)){texture.width=texture.height=4;texture.argb.assign(16,0xFFC8C8C8u);}
+  for(unsigned y=0;y<cell;y++)for(unsigned x=0;x<cell;x++){   // the piece's image stretched over its cell (edges repeat into the padding)
+   const unsigned sx=std::min(texture.width-1,unsigned(std::max<int>(0,int(x)-int(pad))*texture.width/inner));
+   const unsigned sy=std::min(texture.height-1,unsigned(std::max<int>(0,int(y)-int(pad))*texture.height/inner));
+   const uint32_t argb=texture.argb[size_t(sy)*texture.width+sx];
+   uint8_t* px=&rgba[(size_t(y0+y)*size+x0+x)*4];
+   px[0]=uint8_t(argb>>16);px[1]=uint8_t(argb>>8);px[2]=uint8_t(argb);px[3]=255;
+  }
+ }
+ return rgba;
+}
 bool build_game_geometry(const Skin& skin,size_t triangle_budget,GameGeometry& out,std::string& error){
  out={};
  struct Loaded{Piece piece;std::vector<Tri3> tris;std::vector<fs::path> images;};
@@ -191,31 +220,25 @@ bool build_game_geometry(const Skin& skin,size_t triangle_budget,GameGeometry& o
   if(any)out.alpha[number]=std::move(map);
  }
  size_t small_total=0,big_total=0;for(const auto& item:loaded){if(item.tris.size()<=900)small_total+=std::min<size_t>(item.tris.size(),900);else big_total+=item.tris.size();}
- size_t cells=0;for(const auto& item:loaded)cells+=item.images.size();
- unsigned grid=1;while(grid*grid<cells)++grid;
+ // Pieces that use the same image file share one cell, so a skin with a single image gets the whole atlas for it.
+ std::vector<fs::path> images;std::vector<std::vector<unsigned>> cells_of;
+ for(const auto& item:loaded){
+  cells_of.emplace_back();
+  for(const auto& image:item.images){
+   size_t at=images.size();if(!image.empty())for(size_t k=0;k<images.size();k++)if(images[k]==image){at=k;break;}
+   if(at==images.size())images.push_back(image);cells_of.back().push_back(unsigned(at));
+  }
+ }
+ unsigned grid=1;while(size_t(grid)*grid<images.size())++grid;
  constexpr unsigned kAtlas=kAtlasSize;const unsigned cell=kAtlas/grid,pad=2;
- out.atlas_size=kAtlas;out.atlas_rgba.assign(size_t(kAtlas)*kAtlas*4,0);
- size_t cell_index=0;
- for(auto& item:loaded){
+ out.atlas_size=kAtlas;out.atlas_grid=grid;out.atlas_images=images;out.atlas_rgba=compose_atlas(images,grid,kAtlas);
+ for(const auto& image:images)if(!image.empty())hash=feed_file(hash,image);
+ for(size_t piece_index=0;piece_index<loaded.size();piece_index++){
+  auto& item=loaded[piece_index];const auto& cell_of=cells_of[piece_index];
   // Small pieces (a thin foot, a buckle) keep up to 900 triangles: squeezing them further crumples them.
   // The big ones share what is left by size (never less than 220).
   const size_t share=item.tris.size()<=900?std::min<size_t>(item.tris.size(),900):std::max<size_t>(220,(triangle_budget>small_total?triangle_budget-small_total:0)*item.tris.size()/std::max<size_t>(big_total,1));
   hash=feed_file(hash,item.piece.model);
-  std::vector<unsigned> cell_of(item.images.size());
-  for(size_t i=0;i<item.images.size();i++){
-   cell_of[i]=unsigned(cell_index++);
-   PreviewTexture texture;std::string e;
-   const unsigned x0=(cell_of[i]%grid)*cell,y0=(cell_of[i]/grid)*cell,inner=cell-2*pad;
-   if(!item.images[i].empty()){hash=feed_file(hash,item.images[i]);}
-   if(item.images[i].empty()||!load_png_texture(item.images[i],inner,texture,e)){texture.width=texture.height=4;texture.argb.assign(16,0xFFC8C8C8u);}
-   for(unsigned y=0;y<cell;y++)for(unsigned x=0;x<cell;x++){   // the piece's image stretched over its cell (edges repeat into the padding)
-    const unsigned sx=std::min(texture.width-1,unsigned(std::max<int>(0,int(x)-int(pad))*texture.width/inner));
-    const unsigned sy=std::min(texture.height-1,unsigned(std::max<int>(0,int(y)-int(pad))*texture.height/inner));
-    const uint32_t argb=texture.argb[size_t(sy)*texture.width+sx];
-    uint8_t* px=&out.atlas_rgba[(size_t(y0+y)*kAtlas+x0+x)*4];
-    px[0]=uint8_t(argb>>16);px[1]=uint8_t(argb>>8);px[2]=uint8_t(argb);px[3]=255;
-   }
-  }
   auto reduced=reduce(item.tris,share);
   std::map<std::array<float,10>,uint32_t> shared;
   for(const auto& t:reduced){
@@ -229,7 +252,7 @@ bool build_game_geometry(const Skin& skin,size_t triangle_budget,GameGeometry& o
     auto it=shared.find(key);
     if(it==shared.end()){
      it=shared.emplace(key,uint32_t(out.vertices.size())).first;
-     out.vertices.push_back({{v.p[0],v.p[1],v.p[2]},{nx,ny,nz},au,av,unsigned(item.piece.bone)});
+     out.vertices.push_back({{v.p[0],v.p[1],v.p[2]},{nx,ny,nz},au,av,unsigned(item.piece.bone),item.piece.arms_down});
     }
     face[size_t(c)]=it->second;
    }
@@ -244,7 +267,8 @@ bool build_game_geometry(const Skin& skin,size_t triangle_budget,GameGeometry& o
   }
  }
  if(out.vertices.empty()||out.vertices.size()>60000||out.triangles.empty()){error="Pieces produced no geometry";return false;}
- char text[64];std::snprintf(text,sizeof text,"%016llx-%zu-%zu",static_cast<unsigned long long>(hash),triangle_budget,out.triangles.size());
+ out.own_textures=gameplay_only_textures(skin);for(unsigned number:out.own_textures){hash^=number+1;hash*=1099511628211ull;}
+ char text[80];std::snprintf(text,sizeof text,"%016llx-%zu-%zu-a3",static_cast<unsigned long long>(hash),triangle_budget,out.triangles.size());
  out.fingerprint=text;error.clear();return true;
 }
 bool compose_boots_texture(const Skin& skin,const GameGeometry& g,std::vector<uint8_t>& rgba,unsigned& width,unsigned& height){
@@ -263,4 +287,9 @@ bool compose_boots_texture(const Skin& skin,const GameGeometry& g,std::vector<ui
 namespace { std::mutex slot_lock;GameGeometry slot_store[16];bool slot_used[16]; }
 void store_slot(unsigned index,const GameGeometry& geometry){if(index>=16)return;std::lock_guard<std::mutex> guard(slot_lock);slot_store[index]=geometry;slot_used[index]=true;}
 bool load_slot(unsigned index,GameGeometry& geometry){if(index>=16)return false;std::lock_guard<std::mutex> guard(slot_lock);if(!slot_used[index])return false;geometry=slot_store[index];return true;}
+uint32_t slot_tag(unsigned index){
+ if(index>=16)return 0;std::lock_guard<std::mutex> guard(slot_lock);if(!slot_used[index])return 0;
+ uint64_t hash=14695981039346656037ull;for(unsigned char c:slot_store[index].fingerprint){hash^=c;hash*=1099511628211ull;}
+ const uint32_t tag=uint32_t(hash^hash>>32);return tag?tag:1u;
+}
 }}

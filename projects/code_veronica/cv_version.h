@@ -32,6 +32,7 @@
 #define CV_SRT_STATUS        0x00BDE709u
 #define CV_SRT_HEALTH        0x00BDEA9Cu
 #define CV_SRT_CHARACTER     0x00BB361Cu
+#define CV_SRT_SCREEN        0x00BB35E5u   /* u8, 4 = the rank screen after the ending (LiveSplit reads the same) */
 #define CV_SRT_INVENTORY     0x00BB3808u
 #define CV_SRT_ENEMIES       0x00BDEBF8u
 #define CV_SRT_ENEMY_COUNT   0x00BDE318u
@@ -215,6 +216,7 @@
 #define CV_SRT_STATUS        0x00BDE689u
 #define CV_SRT_HEALTH        0x00BDEA1Cu
 #define CV_SRT_CHARACTER     0x00BB359Cu
+#define CV_SRT_SCREEN        0x00BB3565u   /* u8, 4 = the rank screen after the ending (LiveSplit reads the same) */
 #define CV_SRT_INVENTORY     0x00BB3788u
 #define CV_SRT_ENEMIES       0x00BDEB78u
 #define CV_SRT_ENEMY_COUNT   0x00BDE298u
@@ -395,6 +397,7 @@
 #define CV_SRT_STATUS        0x00BEE989u
 #define CV_SRT_HEALTH        0x00BEED1Cu
 #define CV_SRT_CHARACTER     0x00BC389Cu
+#define CV_SRT_SCREEN        0x00BC3865u   /* u8, 4 = the rank screen after the ending (LiveSplit reads the same) */
 #define CV_SRT_INVENTORY     0x00BC3A88u
 #define CV_SRT_ENEMIES       0x00BEEE78u
 #define CV_SRT_ENEMY_COUNT   0x00BEE598u

@@ -700,7 +700,7 @@ extern int rsx_shader_preload_state(int* done, int* total, unsigned long long* f
 typedef struct { wchar_t text[96]; int font_px, h, w, kind; float* a; } TextMask;
 
 /* GDI lettering as coverage, kept until the text, size or font changes.
- * kind: 0 Roboto regular, 1 Bahnschrift semibold. */
+ * kind: 0 Roboto regular, 1 Bahnschrift semibold, 2 the letters of a keycap. */
 static void text_mask(TextMask* m, const wchar_t* t, int font_px, int h, int kind)
 {
     if (m->a && m->font_px == font_px && m->h == h && m->kind == kind && !wcscmp(m->text, t)) return;
@@ -709,7 +709,9 @@ static void text_mask(TextMask* m, const wchar_t* t, int font_px, int h, int kin
     m->font_px = font_px; m->h = h; m->kind = kind;
     const int len = (int)wcslen(m->text);
     HDC dc = CreateCompatibleDC(NULL);
-    HFONT font = kind == 1 ? font_num(font_px) : font_label(font_px);
+    HFONT font = kind == 2 ? CreateFontW(-font_px, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                                         CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI")
+               : kind == 1 ? font_num(font_px) : font_label(font_px);
     HGDIOBJ old_font = SelectObject(dc, font);
     SIZE sz = { 0, 0 };
     GetTextExtentPoint32W(dc, m->text, len, &sz);
@@ -742,15 +744,31 @@ static void over(Px* p, float r, float g, float b, float a)
     p->r = r * a + p->r * (1 - a); p->g = g * a + p->g * (1 - a);
     p->b = b * a + p->b * (1 - a); p->a = a + p->a * (1 - a);
 }
-static void put_mask(Px* img, int W, int H, const TextMask* m, int x0, float r, float g, float b)
+static void put_mask(Px* img, int W, int H, const TextMask* m, int x0, int y0, float r, float g, float b)
 {
     if (!m->a) return;
-    for (int y = 0; y < H && y < m->h; y++)
+    for (int y = 0; y0 + y < H && y < m->h; y++)
         for (int x = 0; x < m->w && x0 + x < W; x++) {
             const float t = m->a[(size_t)y * m->w + x];
-            if (t > 0) over(&img[(size_t)y * W + x0 + x], r, g, b, t);
+            if (t > 0) over(&img[(size_t)(y0 + y) * W + x0 + x], r, g, b, t);
         }
 }
+
+/* A rounded box with soft edges, for the keycap. */
+static void put_round(Px* img, int W, int H, float x0, float y0, float w, float h, float rad, float r, float g, float b)
+{
+    for (int y = (int)y0; y <= (int)(y0 + h) && y < H; y++)
+        for (int x = (int)x0; x <= (int)(x0 + w) && x < W; x++) {
+            const float qx = fabsf(x + 0.5f - x0 - w * 0.5f) - w * 0.5f + rad, qy = fabsf(y + 0.5f - y0 - h * 0.5f) - h * 0.5f + rad;
+            const float ox = fmaxf(qx, 0.0f), oy = fmaxf(qy, 0.0f);
+            const float dist = sqrtf(ox * ox + oy * oy) + fminf(fmaxf(qx, qy), 0.0f) - rad;
+            const float cov = fminf(1.0f, fmaxf(0.0f, 0.5f - dist));
+            if (cov > 0) over(&img[(size_t)y * W + x], r, g, b, cov);
+        }
+}
+
+/* A key of the keyboard after the label, and what it does. */
+typedef struct { TextMask *cap, *tail; const wchar_t *key, *does; } PillKey;
 
 static void note_texts(wchar_t* loading, wchar_t* loaded)
 {
@@ -772,7 +790,7 @@ static void note_texts(wchar_t* loading, wchar_t* loaded)
  * diamonds): 0 loading, 1 done (tick), 2 on, 3 off. Returns its height. */
 enum { ICON_SPIN, ICON_DONE, ICON_ON, ICON_OFF };
 static int draw_pill(QuadList* l, uint32_t bw, uint32_t bh, int up, int icon, TextMask* ml, const wchar_t* label,
-                     TextMask* mv, const wchar_t* value, int pct, float alpha, ULONGLONG now)
+                     TextMask* mv, const wchar_t* value, int pct, const PillKey* pk, float alpha, ULONGLONG now)
 {
     const float s = bh / 720.0f < 0.75f ? 0.75f : bh / 720.0f;
     const int font_px = (int)lroundf(15 * s), H = (int)lroundf(40 * s), pad = (int)lroundf(14 * s);
@@ -781,7 +799,17 @@ static int draw_pill(QuadList* l, uint32_t bw, uint32_t bh, int up, int icon, Te
     text_mask(ml, label, font_px, H, 0);
     if (value) text_mask(mv, value, font_px, H, 1);
     const int lx = pad + d + gap, vx = lx + ml->w + space;
-    const int W = (value ? vx + mv->w : lx + ml->w) + pad;
+    const int kh = (int)lroundf(22 * s), kx = lx + ml->w + (int)lroundf(12 * s);
+    int kw = 0, tx = 0, end = value ? vx + mv->w : lx + ml->w;
+    if (pk) {
+        text_mask(pk->cap, pk->key, (int)lroundf(13 * s), kh, 2);
+        text_mask(pk->tail, pk->does, font_px, H, 0);
+        kw = pk->cap->w + (int)lroundf(12 * s);
+        if (kw < kh + (int)lroundf(2 * s)) kw = kh + (int)lroundf(2 * s);
+        tx = kx + kw + (int)lroundf(7 * s);
+        end = tx + pk->tail->w;
+    }
+    const int W = end + pad;
     Px* img = (Px*)calloc((size_t)W * H, sizeof(Px));
     if (!img) return H;
     style_panel(img, W, H, s);
@@ -845,8 +873,15 @@ static int draw_pill(QuadList* l, uint32_t bw, uint32_t bh, int up, int icon, Te
             const float tail = 4.712389f;   /* three quarters of a turn */
             if (delta < tail) over(p, 214, 8, 46, cov * (1.0f - delta / tail));
         }
-    put_mask(img, W, H, ml, lx, 236, 229, 216);
-    if (value) put_mask(img, W, H, mv, vx, 236, 229, 216);
+    put_mask(img, W, H, ml, lx, 0, 236, 229, 216);
+    if (value) put_mask(img, W, H, mv, vx, 0, 236, 229, 216);
+    if (pk) {   /* the same key as in the ghost's box */
+        const int ky = (H - kh) / 2;
+        put_round(img, W, H, (float)kx, (float)ky, (float)kw, (float)kh, 4.0f * s, 88, 98, 112);
+        put_round(img, W, H, kx + 1.2f * s, ky + 1.2f * s, kw - 2.4f * s, kh - 3.8f * s, 3.0f * s, 234, 238, 243);
+        put_mask(img, W, H, pk->cap, kx + (kw - pk->cap->w) / 2, ky - (int)lroundf(1.0f * s), 28, 34, 42);
+        put_mask(img, W, H, pk->tail, tx, 0, 236, 229, 216);
+    }
     if (alpha < 1.0f)
         for (int i = 0; i < W * H; i++) { img[i].r *= alpha; img[i].g *= alpha; img[i].b *= alpha; img[i].a *= alpha; }
     emit_image(l, img, W, H, (float)bw - margin - W, (float)bh - margin - H - up);
@@ -887,10 +922,11 @@ static int shader_note(uint32_t bw, uint32_t bh, int up, ULONGLONG now)
     note_texts(loading_t, loaded_t);
     swprintf(pct_t, 16, L"%d%%", pct);
     return draw_pill(&s_note, bw, bh, up, loaded ? ICON_DONE : ICON_SPIN, &m_label, loaded ? loaded_t : loading_t,
-                     &m_pct, loaded ? NULL : pct_t, loaded ? -1 : pct, alpha, now);
+                     &m_pct, loaded ? NULL : pct_t, loaded ? -1 : pct, NULL, alpha, now);
 }
 
-/* A short notice (perf_overlay_toast): above the shader note when both show. */
+/* A short notice (perf_overlay_toast): above the shader note when both show.
+ * "text \x01 key \x02 what it does" (no spaces around the marks) draws the key as a keycap. */
 static SRWLOCK s_toast_lock = SRWLOCK_INIT;
 static wchar_t s_toast_text[96];
 static int s_toast_on;
@@ -905,7 +941,7 @@ void perf_overlay_toast(const wchar_t* text, int on)
 static void toast_note(uint32_t bw, uint32_t bh, int up, ULONGLONG now)
 {
     enum { FADE_IN = 150, HOLD = 1800, FADE = 500 };
-    static TextMask m_label;
+    static TextMask m_label, m_cap, m_tail;
     wchar_t text[96]; int on; ULONGLONG t0;
     AcquireSRWLockShared(&s_toast_lock);
     wcscpy(text, s_toast_text); on = s_toast_on; t0 = s_toast_t0;
@@ -914,7 +950,10 @@ static void toast_note(uint32_t bw, uint32_t bh, int up, ULONGLONG now)
     const ULONGLONG t = now - t0;
     float alpha = fminf(1.0f, (float)t / FADE_IN);
     if (t > FADE_IN + HOLD) alpha = 1.0f - (float)(t - FADE_IN - HOLD) / FADE;
-    draw_pill(&s_note, bw, bh, up, on ? ICON_ON : ICON_OFF, &m_label, text, NULL, NULL, -1, alpha, now);
+    PillKey pk = { &m_cap, &m_tail, NULL, NULL };
+    wchar_t *key = wcschr(text, 1), *does = key ? wcschr(key, 2) : NULL;
+    if (does) { *key = 0; *does = 0; pk.key = key + 1; pk.does = does + 1; }
+    draw_pill(&s_note, bw, bh, up, on ? ICON_ON : ICON_OFF, &m_label, text, NULL, NULL, -1, does ? &pk : NULL, alpha, now);
 }
 
 static const rsx_ui_quad* note_quads(uint32_t bw, uint32_t bh, int base, uint32_t* count)

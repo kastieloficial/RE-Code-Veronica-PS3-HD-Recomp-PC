@@ -530,6 +530,11 @@ void native_script_trace() {
 // One log line each time a message/cutscene state changes, to see in a test
 // log which story scenes still stay native (and why).
 void message_scene_log() {
+#if defined(CV_DISTRIBUTION)
+    static int on = -1;
+    if (on < 0) on = (std::getenv("CV_MSG60_LOG") != nullptr) ? 1 : 0;
+    if (!on) return;
+#endif
     if(!cv_message_replay::enabled())return;
     const uint32_t system=vm_read32(CV_SCENE_SYSTEM);
     if(!system)return;

@@ -12,6 +12,7 @@
 #include <fstream>
 #include <iomanip>
 #include <map>
+#include <cstdlib>
 #include <mutex>
 #include <sstream>
 #include <stdexcept>
@@ -132,7 +133,7 @@ B convert(const B& source,const B& skin,const B& baseline,const std::string& id)
 }
 struct Selection{const char* id;const char* room;};
 constexpr Selection selections[]={
- {"en01a00","rm_0070.arc"},{"en01a01","rm_0070.arc"},{"en01a02","rm_0030.arc"},{"en01a03","rm_1070.arc"},{"en01a04","rm_5610.arc"},{"en01a05","rm_3200.arc"},{"en01a06","rm_1120.arc"},{"en01a07","rm_1021.arc"},{"en01a08","rm_1100.arc"},{"en01a09","rm_0020.arc"},{"en01a10","rm_0021.arc"},{"en01a21","rm_9030.arc"},{"en01a31","rm_5520.arc"},{"en01a32","rm_0020.arc"},{"en01a33","rm_5530.arc"},{"en01a34","rm_9030.arc"},{"en01a35","rm_6020.arc"},{"en01a36","rm_6050.arc"},{"en01a37","rm_5610.arc"},{"en01a38","rm_5680.arc"},{"en01a39","rm_3140.arc"},{"en01a40","rm_3050.arc"},{"en01a41","rm_5630.arc"},{"en01a42","rm_5620.arc"},{"en26a00","rm_0110.arc"},{"en51a00","rm_3000.arc"},{"en12a00","rm_5820.arc"},{"en95a00","rm_2030.arc"},{"en94a00","rm_1020.arc"},{"en96a01","rm_9180.arc"},{"en98a00","rm_0000.arc"}};
+ {"en12a00","rm_5820.arc"},{"en95a00","rm_2030.arc"},{"en94a00","rm_1020.arc"},{"en96a01","rm_9180.arc"},{"en98a00","rm_0000.arc"}};
 static_assert(std::size(selections)+original_appearance_count==skin_first&&skin_first+skin_slot_count==appearance_count);
 B humanoid(const std::filesystem::path& system,unsigned choice){
  const auto& item=selections[choice-original_appearance_count];std::string id=item.id;auto claire=load(system/"pl00.arc"),chris=load(system/"pl01.arc"),room=load(system.parent_path()/"rdx_lnk"/item.room);
@@ -287,7 +288,13 @@ void add_pieces(B& mdl,B& sk,const skin_data::GameGeometry& g,unsigned material)
  const V& hip=nodes[1].world;   // the geometry is stored relative to node 1; the pieces are placed in the rest pose
  B vertices=slice(mdl,vp,64+size_t(count)*32);
  const float center[3]={float(real(mdl,gp+8)),float(real(mdl,gp+12)),float(real(mdl,gp+16))};float radius=std::fabs(float(real(mdl,gp+20)));
- for(const auto& v:g.vertices){
+ for(auto v:g.vertices){
+  // Pieces on an arm were placed on the lowered arms of the still pose (lower_arm in cv_appearance_mesh.cpp): back to the open ones.
+  if(const int side=v.bone>=7&&v.bone<=9?1:v.bone>=11&&v.bone<=13?-1:0;side&&v.arms_down){
+   const V& shoulder=nodes[side>0?7:11].world;const double angle=side*1.36135682,cs=std::cos(angle),sn=std::sin(angle);
+   const double x=v.p[0]-shoulder[0],y=v.p[1]-shoulder[1],nx=v.n[0],ny=v.n[1];
+   v.p[0]=float(shoulder[0]+cs*x-sn*y);v.p[1]=float(shoulder[1]+sn*x+cs*y);v.n[0]=float(cs*nx-sn*ny);v.n[1]=float(sn*nx+cs*ny);
+  }
   B b(32);float stored[3];
   for(int a=0;a<3;a++){stored[a]=float(v.p[a]-hip[a]);putf(b,size_t(a)*4,stored[a]);putf(b,16+size_t(a)*4,v.n[a]);}
   putf(b,12,1.0);putf(b,28,1.0);append(vertices,b);
@@ -372,6 +379,11 @@ void add_pieces(B& mdl,B& sk,const skin_data::GameGeometry& g,unsigned material)
  B weights;for(const auto& v:g.vertices)append(weights,B{uint8_t(v.bone),9,uint8_t(v.bone),9});
  const size_t insert_at=20+size_t(count)*4;sk.insert(sk.begin()+insert_at,weights.begin(),weights.end());put(sk,16,count+added);
 }
+// Four characters taken from the skin itself, as long as the game's own stems (pl00). First letter t-z: no clash with the game's.
+std::string skin_stem(unsigned choice){
+ uint32_t tag=skin_data::slot_tag(choice-skin_first);require(tag!=0,"No skin pieces selected");
+ std::string s(1,char('t'+tag%7));tag/=7;for(int i=0;i<3;i++){s+="0123456789abcdefghijklmnopqrstuvwxyz"[tag%36];tag/=36;}return s;
+}
 B skin_archive(const std::filesystem::path& system,unsigned choice,const skin_data::GameGeometry& g){
  require(is_skin_slot(choice)&&g.atlas_size==skin_data::kAtlasSize&&g.atlas_rgba.size()==size_t(g.atlas_size)*g.atlas_size*4,"Skin pieces invalid");
  auto claire=load(system/(is_chris_skin_slot(choice)?"pl01.arc":"pl00.arc"));auto bp=player(claire);auto blocks=parts(bp[0]);   // the body the skin's pieces ride on: Claire's, or Chris's for his slots
@@ -383,15 +395,23 @@ B skin_archive(const std::filesystem::path& system,unsigned choice,const skin_da
  B data;for(unsigned i=0;i<4;i++){word(data,unsigned(blocks[i].size()));append(data,blocks[i]);}word(data,0xffffffff);
  require(data.size()<0x30000,"Claire with pieces exceeds player allocation");
  const auto& primary=find(claire,ALD);const std::string dir=primary.name.substr(0,primary.name.find_last_of('\\')+1);
- std::vector<Resource> records;B ald;for(const auto* b:{&data,&bp[1],&bp[2]}){word(ald,unsigned(b->size()));append(ald,*b);}records.push_back({dir+catalog[choice].archive,ALD,std::move(ald)});
- auto dds=find(claire,DDS);const std::string donor=dds.name;char tag[8];std::snprintf(tag,sizeof tag,"sk%02u",choice);const std::string prefix=dir+tag;
- require(prefix.size()==donor.size(),"Skin texture prefix length differs");
+ std::vector<Resource> records;B ald;for(const auto* b:{&data,&bp[1],&bp[2]}){word(ald,unsigned(b->size()));append(ald,*b);}records.push_back({dir+appearance_resource_name(choice),ALD,std::move(ald)});
+ auto dds=find(claire,DDS);const std::string donor=dds.name;
+ // The game keeps every resource by name and hands back the one already in memory when a name repeats. The slots are
+ // shared by all the skins, so what is the skin's own (material table, atlas) is named after the skin, never after the
+ // slot: with slot names a skin came up wearing the atlas of the one that had used the slot before. The body textures
+ // are the same bytes in every skin (the renderer swaps them by content) and share one name, so they are loaded once.
+ // A texture shown only in gameplay is a marked copy with a name of its own, also shared by the skins that need it.
+ const std::string prefix=dir+skin_stem(choice),body=dir+(chris?"sk01":"sk00"),own_body=dir+(chris?"sg01":"sg00");
+ const auto own_texture=[&](unsigned i){return std::find(g.own_textures.begin(),g.own_textures.end(),i)!=g.own_textures.end();};
+ require(prefix.size()==donor.size()&&body.size()==donor.size(),"Skin texture prefix length differs");
  B script{'S','C','R','A',0,8,0,uint8_t(atlas+2)};
  for(unsigned i=0;i<=atlas;i++){
-  char tail[16];std::snprintf(tail,sizeof tail,"\\tex%04u_BM",i);const std::string name=prefix+tail;
+  char tail[16];std::snprintf(tail,sizeof tail,"\\tex%04u_BM",i);const std::string name=(i==atlas?prefix:own_texture(i)?own_body:body)+tail;
   char from[16];std::snprintf(from,sizeof from,"\\tex%04u_BM",std::min(i,5u));   // Chris's seventh texture is modelled on his sixth
   Resource tex=find(claire,TEX,donor+from);tex.name=name;
   if(i==atlas)tex.bytes=encode_dxt1(g.atlas_rgba,g.atlas_size);
+  else if(own_texture(i))require(mark_own_texture(tex.bytes),"Body texture could not be marked");
   records.push_back(std::move(tex));
   word(script,TEX);word(script,~uint32_t(crc32(0,(const Bytef*)name.data(),uInt(name.size()))));
  }
@@ -403,8 +423,13 @@ B skin_archive(const std::filesystem::path& system,unsigned choice,const skin_da
   auto at=std::search(copy.begin(),copy.end(),from.begin(),from.end());require(at!=copy.end(),"Chris material table differs");std::copy(to.begin(),to.end(),at);
   dds.bytes.insert(dds.bytes.begin()+p,copy.begin(),copy.end());putle(dds.bytes,8,entries+1);
  }
- size_t replaced=0;for(size_t p=0;p+donor.size()<=dds.bytes.size();){if(std::equal(donor.begin(),donor.end(),dds.bytes.begin()+p)){std::copy(prefix.begin(),prefix.end(),dds.bytes.begin()+p);p+=donor.size();++replaced;}else ++p;}
- require(replaced==atlas+1,"Body material table differs");
+ char own[16];std::snprintf(own,sizeof own,"\\tex%04u_BM",atlas);const std::string atlas_name=donor+own;size_t replaced=0,owned=0;
+ for(size_t p=0;p+donor.size()<=dds.bytes.size();){if(std::equal(donor.begin(),donor.end(),dds.bytes.begin()+p)){
+   const bool mine=p+atlas_name.size()<=dds.bytes.size()&&std::equal(atlas_name.begin(),atlas_name.end(),dds.bytes.begin()+p);
+   const size_t digits=p+donor.size()+4;const unsigned number=digits+4<=dds.bytes.size()?unsigned(std::atoi(std::string(dds.bytes.begin()+digits,dds.bytes.begin()+digits+4).c_str())):0u;   // \texNNNN
+   const std::string& to=mine?prefix:own_texture(number)?own_body:body;
+   std::copy(to.begin(),to.end(),dds.bytes.begin()+p);p+=donor.size();++replaced;owned+=mine;}else ++p;}
+ require(replaced==atlas+1&&owned==1,"Body material table differs");
  // Entry 5 (an unused flame texture in Claire's file) now carries the pieces. Texture ids are game-wide slots:
  // give it its own free one inside Claire's block (sharing entry 4's id made the boots and legs lose their texture).
  {const unsigned entries=le(dds.bytes,8);size_t p=12;for(unsigned j=0;j<entries;j++){const unsigned n=le(dds.bytes,p+8);if(j==atlas)putle(dds.bytes,p+4,chris?0x1a2u:0x6cu);p+=20+n;}}   // a free texture id inside the character's own block
@@ -412,6 +437,34 @@ B skin_archive(const std::filesystem::path& system,unsigned choice,const skin_da
  return archive(records);
 }
 bool valid(const std::filesystem::path& p){std::vector<Resource> records;std::string error;return load_archive_resources(p,records,error)&&std::any_of(records.begin(),records.end(),[](const auto& r){return r.type==ALD;});}
+}
+namespace {
+// Every version of every skin leaves its own small archive in the cache: only the 40 made last stay.
+void keep_newest_skins(const std::filesystem::path& folder){
+ std::error_code ec;std::vector<std::pair<std::filesystem::file_time_type,std::filesystem::path>> made;
+ for(std::filesystem::directory_iterator it(folder,ec),end;!ec&&it!=end;it.increment(ec)){
+  const auto u8=it->path().filename().u8string();const std::string name(u8.begin(),u8.end());if(name.size()!=19||name.rfind("cvskin_",0)!=0||!name.ends_with(".arc"))continue;
+  std::error_code e;const auto time=it->last_write_time(e);if(!e)made.push_back({time,it->path()});
+ }
+ if(made.size()<=40)return;std::sort(made.begin(),made.end());
+ for(size_t i=0;i+40<made.size();i++){std::error_code e;auto stamp=made[i].second;stamp+=L".key";std::filesystem::remove(made[i].second,e);std::filesystem::remove(stamp,e);}
+}
+}
+bool mark_own_texture(std::vector<uint8_t>& b){
+ if(b.size()<20||u(b,0)!=0x00584554)return false;
+ const uint32_t format=(u(b,12)>>8)&255;const size_t start=u(b,16),colors=start+(format==0x14||format==0x1e?4:12);   // DXT1 blocks hold the colours first; DXT3/5 the transparency
+ if((format!=0x14&&format!=0x1e&&format!=0x16&&format!=0x18)||colors>=b.size())return false;
+ b[colors]^=1;return true;
+}
+std::string appearance_resource_name(unsigned choice){
+ if(choice>=appearance_count)return {};
+ const uint32_t tag=is_skin_slot(choice)?skin_data::slot_tag(choice-skin_first):0;if(!tag)return catalog[choice].archive;
+ char text[20];std::snprintf(text,sizeof text,"cvskin_%08x",tag);return text;
+}
+std::vector<uint8_t> skin_atlas_blocks(const skin_data::GameGeometry& g){
+ if(!g.atlas_size||g.atlas_rgba.size()!=size_t(g.atlas_size)*g.atlas_size*4)return {};
+ const B texture=encode_dxt1(g.atlas_rgba,g.atlas_size);const size_t start=u(texture,16),bytes=size_t(g.atlas_size)*g.atlas_size/2;
+ return slice(texture,start,bytes);
 }
 std::filesystem::path appearance_system_directory(const std::filesystem::path& game_root){
  const auto disc=game_root/"USRDIR/BHCV/nativePS3/biocv_disc";
@@ -434,13 +487,15 @@ bool prepare_appearance_asset(const std::filesystem::path& system,const std::fil
   skin_data::GameGeometry pieces;
   if(is_skin_slot(choice)){
    require(skin_data::load_slot(choice-skin_first,pieces),"No skin pieces selected");
-   const auto& f=pieces.fingerprint;blob=B(f.begin(),f.end());sources={system/(is_chris_skin_slot(choice)?"pl01.arc":"pl00.arc")};
+   const auto& f=pieces.fingerprint;blob=B(f.begin(),f.end());for(char c:std::string("-names2"))blob.push_back(uint8_t(c));   // archives made with the old slot names are made again
+   sources={system/(is_chris_skin_slot(choice)?"pl01.arc":"pl00.arc")};
   }else if(choice==cj_choice){blob=cj_blob();sources={system/"pl01.arc"};}
   else if(choice==4)sources={system/"pl03.arc",system.parent_path()/"rdx_lnk/rm_1002.arc"};
   else sources={system/"pl00.arc",system/"pl01.arc",system.parent_path()/"rdx_lnk"/selections[choice-original_appearance_count].room};
-  std::string expected=key(sources,blob);result=root/system.parent_path().filename()/(std::string(catalog[choice].archive)+".arc");auto stamp=result;stamp+=L".key";
+  std::string expected=key(sources,blob);result=root/system.parent_path().filename()/(appearance_resource_name(choice)+".arc");auto stamp=result;stamp+=L".key";
   std::ifstream f(stamp);std::string saved;std::getline(f,saved);f.close();if(saved==expected&&valid(result)){error.clear();return true;}
   B generated=is_skin_slot(choice)?skin_archive(system,choice,pieces):choice==cj_choice?cj(system,choice,blob):choice==4?lens(system):humanoid(system,choice);atomic_write(result,generated);require(valid(result),"Generated appearance archive validation failed");atomic_write(stamp,B(expected.begin(),expected.end()));
+  if(is_skin_slot(choice))keep_newest_skins(result.parent_path());
   std::fprintf(stderr,"[appearance] prepared %s from selected game in local cache\n",catalog[choice].archive);error.clear();return true;
  }catch(const std::exception& e){error=e.what();result.clear();return false;}
 }

@@ -2111,8 +2111,12 @@ const char* overlay(const char* host_path, char* buf, size_t cap)
     // Explicit appearance-test overlay. The original archive stays untouched;
     // normal play launches never set this variable.
     const auto filename=fs::path(key).filename().string();
-    if(filename.size()==12 && filename.rfind("cvskin",0)==0 && filename.substr(8)==".arc" &&
-       filename[6]>='0' && filename[6]<='9' && filename[7]>='0' && filename[7]<='9') {
+    // cvskinNN.arc (the other characters) or cvskin_xxxxxxxx.arc (a skin with pieces, named after the skin itself).
+    const bool numbered=filename.size()==12 && filename.rfind("cvskin",0)==0 && filename.substr(8)==".arc" &&
+       filename[6]>='0' && filename[6]<='9' && filename[7]>='0' && filename[7]<='9';
+    const bool skin=filename.size()==19 && filename.rfind("cvskin_",0)==0 && filename.substr(15)==".arc" &&
+       filename.find_first_not_of("0123456789abcdef",7)==15;
+    if(numbered || skin) {
         const char* root=getenv("CV_APPEARANCE_ASSET_ROOT");
         if(root && *root){
             const auto file=fs::path(root)/fs::path(key).parent_path().parent_path().filename()/filename;

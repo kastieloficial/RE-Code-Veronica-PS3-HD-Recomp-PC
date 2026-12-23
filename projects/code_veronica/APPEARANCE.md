@@ -1,8 +1,9 @@
 # Character appearance — JP, US and EU
 
 The standard Windows play builds include `OPTION → RECOMP SETTINGS → APPEARANCE`.
-Left/right selects the five original appearances plus 26 zombies, two Alexia forms
-and the bonus CJ model (34 entries).
+Left/right selects the five original appearances, two Alexia forms, two Alfred models
+and Rodrigo (10 entries), plus the installed skins. The 26 zombies were removed on
+2026-12-22: see `MUDANCAS-APARENCIA-2026-12-22.md`.
 Selections made at the title screen apply once Claire is loaded. Original restores
 the player's original visual state. The campaign identity and save are unchanged.
 

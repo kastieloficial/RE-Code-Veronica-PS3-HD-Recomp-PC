@@ -1,17 +1,20 @@
 #pragma once
 /* Speedrun Ghost & Route Overlay (opt-in via CV_GHOST=1, launcher toggle, or live hotkey).
  * - Read-only on guest memory (player 18-joint skeleton + room + HD camera).
- * - Separates recordings by (stage, room, prev_stage, prev_room, visit) in Run mode,
- *   or (stage, room, prev_stage, prev_room) in Practice mode.
+ * - Separates recordings by (stage, room, prev_stage, prev_room) and, in the whole
+ *   run, by visit; after loading a save, by the spot where the player stands.
  * - Uses Load-Removed Time (LRT): pauses cleanly during inventory, menus, doors & pause.
  * - Compresses ghost files with zlib (~4-5 MB for a full 1h30 run).
  * - Zero impact on game logic, RNG, or performance when off. */
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
+#include <string>
 #include <vector>
 #include <map>
 #include <algorithm>
@@ -21,6 +24,7 @@
 #include "cv_version.h"
 #include "cv_scene_region.h"
 #include "cv_srt.h"
+#include "cv_ghost_load.h"
 #include "../../libs/video/rsx_ui_batch.h"
 #include "../../libs/video/rsx_perf_overlay.h"
 
@@ -29,6 +33,9 @@ extern "C" {
     uint32_t vm_read32(uint64_t addr);
     extern uint8_t* vm_base;
 }
+
+extern "C" void* rsx_d3d12_window(void);
+std::wstring cv_key_cap_label(int vk);
 
 namespace cv_ghost {
 
@@ -60,7 +67,7 @@ struct Sample {
 struct RoomKey {
     uint8_t stage = 0xFF, room = 0xFF;
     uint8_t prev_stage = 0xFF, prev_room = 0xFF;
-    uint16_t visit = 0; /* 0 = Practice mode; 1..N = Run visit number */
+    uint16_t visit = 0; /* rooms: 0, or a starting spot (see settle_start); stretches: 1..N = visit since the start */
 
     bool operator<(const RoomKey& o) const {
         if (stage != o.stage) return stage < o.stage;
@@ -81,7 +88,9 @@ struct RoomGhost {
 
 struct SplitHistoryEntry {
     RoomKey key{};
-    float time_ms = 0.0f;
+    float room_ms = 0.0f;    /* from door to door */
+    float total_ms = 0.0f;   /* since the save (or since the start) */
+    float time_ms = 0.0f;    /* the one of the two that is compared */
     float best_ms = 0.0f;
     float delta_ms = 0.0f;
     bool has_best = false;
@@ -91,11 +100,23 @@ struct SplitHistoryEntry {
 struct HudSnapshot {
     bool active = false;
     bool show_best = true;
+    bool two_ghosts = false;     /* F4 has something to switch to */
     bool practice_mode = false;
+    bool wait_door = false;      /* turned on in the middle of a room: starts at the next door */
+    bool rerec = false;          /* this pass replaces the recording at the door */
+    bool rerec_next = false;     /* F11 was pressed after a door: it starts when the save is loaded */
+    bool can_rerec = false;
     RoomKey key{};
     float lrt_ms = 0.0f;
     float ref_ms = 0.0f;
+    float ref_room_ms = 0.0f;
     bool has_ref = false;
+    bool ref_best = true;        /* the ghost shown is the best time (not the last pass) */
+    bool has_delta = false;      /* the difference means something: both have started walking */
+    bool on_route = false;       /* the player was found on the ghost's route */
+    float delta_ms = 0.0f;       /* + behind the ghost, - ahead of it */
+    float player_part = 0.0f;    /* 0..1 of the ghost's route through the room */
+    float ghost_part = 0.0f;
     std::vector<SplitHistoryEntry> recent;
 };
 
@@ -297,15 +318,13 @@ static bool zlib_uncompress_buf(const uint8_t* src, size_t src_len, uint8_t* dst
 }
 
 /* Format v4: zlib-compressed sample payload + global run entry LRT (~4-5 MB full run). */
-static void save_ghost(const RoomGhost& g, bool is_best) {
-    if (!g.valid()) return;
-    char path[160];
-    make_ghost_path(path, sizeof path, g.key, is_best);
-    const size_t raw_bytes = g.samples.size() * sizeof(Sample);
-    std::vector<uint8_t> comp;
-    if (!zlib_compress_buf(reinterpret_cast<const uint8_t*>(g.samples.data()), raw_bytes, comp)) return;
+static bool pack_ghost(const RoomGhost& g, std::vector<uint8_t>& comp) {
+    return g.valid() && zlib_compress_buf(reinterpret_cast<const uint8_t*>(g.samples.data()), g.samples.size() * sizeof(Sample), comp);
+}
+
+static bool write_ghost(const char* path, const RoomGhost& g, const std::vector<uint8_t>& comp) {
     FILE* f = std::fopen(path, "wb");
-    if (!f) return;
+    if (!f) return false;
     const uint32_t magic = 0x48475643u; /* 'CVGH' */
     const uint32_t ver   = 4u;
     const uint32_t sr    = ((uint32_t)g.key.stage << 24) | ((uint32_t)g.key.room << 16) |
@@ -321,14 +340,12 @@ static void save_ghost(const RoomGhost& g, bool is_best) {
     std::fwrite(&g.entry_run_lrt_ms, 4, 1, f);
     std::fwrite(&cnt,   4, 1, f);
     std::fwrite(&csz,   4, 1, f);
-    std::fwrite(comp.data(), 1, csz, f);
-    std::fclose(f);
+    const bool whole = std::fwrite(comp.data(), 1, csz, f) == csz;
+    return std::fclose(f) == 0 && whole;
 }
 
-static bool load_ghost(const RoomKey& k, bool is_best, RoomGhost& out) {
+static bool read_ghost(const char* path, const RoomKey& k, RoomGhost& out) {
     out = {};
-    char path[160];
-    make_ghost_path(path, sizeof path, k, is_best);
     FILE* f = std::fopen(path, "rb");
     if (!f) return false;
     uint32_t magic = 0, ver = 0, sr = 0, vis = 0, cnt = 0, csz = 0;
@@ -369,24 +386,24 @@ static bool load_ghost(const RoomKey& k, bool is_best, RoomGhost& out) {
     return true;
 }
 
-static void delete_ghost_files(const RoomKey& k) {
+static bool load_ghost(const RoomKey& k, bool is_best, RoomGhost& out) {
     char path[160];
-    make_ghost_path(path, sizeof path, k, true);
-    DeleteFileA(path);
-    make_ghost_path(path, sizeof path, k, false);
-    DeleteFileA(path);
+    make_ghost_path(path, sizeof path, k, is_best);
+    return read_ghost(path, k, out);
 }
 
-static void delete_all_ghost_files() {
+static void delete_all_ghost_files(const std::string& dir = "ghosts") {
     WIN32_FIND_DATAA fd{};
-    HANDLE h = FindFirstFileA("ghosts\\*.cvghost", &fd);
+    HANDLE h = FindFirstFileA((dir + "\\*").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) return;
     do {
-        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
-            char path[320];
-            std::snprintf(path, sizeof path, "ghosts\\%s", fd.cFileName);
-            DeleteFileA(path);
-        }
+        const std::string name = fd.cFileName, path = dir + "\\" + name;
+        const bool stretch = dir != "ghosts";
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (!stretch && name.rfind("t_", 0) == 0) { delete_all_ghost_files(path); RemoveDirectoryA(path.c_str()); }
+        } else if (name.size() > 8 && name.compare(name.size() - 8, 8, ".cvghost") == 0) DeleteFileA(path.c_str());
+        else if (stretch && (name == "best.txt" || name == "last.txt" || name == "now.txt" || name == "part.txt" || name == "parent.txt" || name == "from.txt")) DeleteFileA(path.c_str());
+        else if (name == "times.txt") DeleteFileA(path.c_str());   /* left by a test version */
     } while (FindNextFileA(h, &fd));
     FindClose(h);
 }
@@ -472,6 +489,12 @@ static void fill_quad2d(std::vector<rsx_ui_quad>& out, const float vx[4], const 
     }
 }
 
+/* Alpha of a colour times the ghost's opacity (100% leaves it as it is). */
+static inline uint32_t scale_alpha(uint32_t argb, float op) {
+    if (op >= 0.999f) return argb;
+    return ((uint32_t)std::lround((float)(argb >> 24) * op) << 24) | (argb & 0xFFFFFFu);
+}
+
 static void draw_limb_tube(std::vector<rsx_ui_quad>& out, const CameraProj& cam,
                            Vec3 a, Vec3 b, float ra, float rb, float thickness,
                            uint32_t argb, uint32_t width, uint32_t height,
@@ -504,7 +527,7 @@ static void draw_limb_tube(std::vector<rsx_ui_quad>& out, const CameraProj& cam,
 }
 
 static void draw_ghost_skeleton(std::vector<rsx_ui_quad>& out, const CameraProj& cam,
-                                const Sample& gs, float t_sec,
+                                const Sample& gs, float t_sec, float op,
                                 uint32_t width, uint32_t height) {
     Vec3 J[kGhostJointCount];
     for (int k = 0; k < kGhostJointCount; ++k) {
@@ -513,9 +536,9 @@ static void draw_ghost_skeleton(std::vector<rsx_ui_quad>& out, const CameraProj&
                  gs.z + (float)gs.j[k][2] * 0.01f };
     }
     const float scale_px = std::max(1.5f, (float)height / 580.0f);
-    const uint32_t col_bone = 0x2A78F4FFu; /* ultra-translucent inner skeleton (~26% effective) */
-    const uint32_t col_chev = 0x388AF8FFu; /* subtle translucent arrow */
-    const uint32_t col_fill = 0x1632D8FFu; /* ultra-misty ~9% hologram silhouette fill */
+    const uint32_t col_bone = scale_alpha(0x2A78F4FFu, op); /* ultra-translucent inner skeleton (~26% effective) */
+    const uint32_t col_chev = scale_alpha(0x388AF8FFu, op); /* subtle translucent arrow */
+    const uint32_t col_fill = scale_alpha(0x1632D8FFu, op); /* ultra-misty ~9% hologram silhouette fill */
 
     Vec3 mid_hip = { (J[10].x + J[14].x) * 0.5f, (J[10].y + J[14].y) * 0.5f, (J[10].z + J[14].z) * 0.5f };
     Vec3 mid_sh  = { (J[4].x  + J[7].x)  * 0.5f, (J[4].y  + J[7].y)  * 0.5f, (J[4].z  + J[7].z)  * 0.5f };
@@ -573,10 +596,10 @@ static void draw_ghost_skeleton(std::vector<rsx_ui_quad>& out, const CameraProj&
 }
 
 static void draw_ghost_figure(std::vector<rsx_ui_quad>& out, const CameraProj& cam,
-                              const Sample& gs, float speed, float t_sec,
+                              const Sample& gs, float speed, float t_sec, float op,
                               uint32_t width, uint32_t height) {
     if (gs.has_bones) {
-        draw_ghost_skeleton(out, cam, gs, t_sec, width, height);
+        draw_ghost_skeleton(out, cam, gs, t_sec, op, width, height);
         return;
     }
     const float c = std::cos(gs.yaw), s = std::sin(gs.yaw);
@@ -584,9 +607,9 @@ static void draw_ghost_figure(std::vector<rsx_ui_quad>& out, const CameraProj& c
         return { gs.x + lx * c + lz * s, gs.y + ly, gs.z - lx * s + lz * c };
     };
     const float scale_px = std::max(1.4f, (float)height / 600.0f);
-    const uint32_t col_main = 0x3A48ECFFu;
-    const uint32_t col_limb = 0x2E28D2F5u;
-    const uint32_t col_chev = 0x568AF8FFu;
+    const uint32_t col_main = scale_alpha(0x3A48ECFFu, op);
+    const uint32_t col_limb = scale_alpha(0x2E28D2F5u, op);
+    const uint32_t col_chev = scale_alpha(0x568AF8FFu, op);
     const float stride = std::min(1.0f, speed / 18.0f);
     const float phase = t_sec * 11.5f;
     const float swing = std::sin(phase) * 2.5f * stride;
@@ -601,89 +624,39 @@ static void draw_ghost_figure(std::vector<rsx_ui_quad>& out, const CameraProj& c
     push_line3d(out, cam, local( 0.25f, 16.8f + bob, 0), local(0, 16.55f + bob, 0), scale_px * 0.95f, col_chev, width, height);
 }
 
-/* Draw GTA-style route line:
- * - Behind current time (last 2.5s): SOLID continuous trail that burns away smoothly
- *   from the tail like a lit fuse (exact sub-sample interpolation at the tail tip).
- * - Ahead of current time: STATIC dashed line fixed to world distance (never slides,
- *   never fades out ahead of the ghost). */
-static void draw_route_line(std::vector<rsx_ui_quad>& out, const CameraProj& cam,
-                            const RoomGhost& g, float cur_t_ms, uint32_t rgb,
-                            bool recording_only, uint32_t width, uint32_t height) {
-    if (!g.valid()) return;
-    const float scale_px = std::max(1.5f, (float)height / 540.0f);
-    const auto& s = g.samples;
-    const float kFuseMs = 2500.0f; /* tail burns away 2.5s behind the ghost/player */
-    const float tail_t = cur_t_ms - kFuseMs;
+} // namespace cv_ghost
 
-    const uint32_t col_solid = (0x5Cu << 24) | (rgb & 0x00FFFFFFu); /* translucent trail matching ghost */
-    const uint32_t col_dash  = (0x44u << 24) | (rgb & 0x00FFFFFFu); /* subtle ahead dashes */
+#include "cv_ghost_visual.h"
+#include "cv_ghost_stretch.h"
+#include "cv_ghost_return.h"
+#include "cv_ghost_i18n.h"
 
-    float total_dist = 0.0f;
-    for (size_t i = 1; i < s.size(); ++i) {
-        const Sample& sa = s[i - 1];
-        const Sample& sb = s[i];
-        Vec3 pa = { sa.x, sa.y + 0.7f, sa.z };
-        Vec3 pb = { sb.x, sb.y + 0.7f, sb.z };
-        const float dx = pb.x - pa.x, dy = pb.y - pa.y, dz = pb.z - pa.z;
-        const float d = std::sqrt(dx*dx + dy*dy + dz*dz);
-        if (d < 0.05f || d > 40.0f) continue;
-
-        const float dist_a = total_dist;
-        total_dist += d;
-
-        /* Already burned away behind the fuse tail. */
-        if (sb.t_ms <= tail_t) continue;
-
-        /* Clip start of segment cleanly at exact fuse tail time (smooth burning effect). */
-        Vec3 a = pa;
-        float ta = sa.t_ms;
-        if (ta < tail_t && sb.t_ms > sa.t_ms) {
-            const float f = (tail_t - ta) / (sb.t_ms - ta);
-            a = { pa.x + dx * f, pa.y + dy * f, pa.z + dz * f };
-            ta = tail_t;
-        }
-
-        if (recording_only) {
-            /* Live recording: solid trail burning smoothly behind player. */
-            if (ta >= cur_t_ms) break;
-            push_line3d(out, cam, a, pb, scale_px * 1.15f, col_solid, width, height);
-            continue;
-        }
-
-        /* Playback: solid trail behind ghost, static world-locked dashes ahead of ghost. */
-        if (sb.t_ms <= cur_t_ms) {
-            push_line3d(out, cam, a, pb, scale_px * 1.15f, col_solid, width, height);
-        } else if (ta < cur_t_ms && sb.t_ms > ta) {
-            /* Segment straddles the ghost's exact current time: split into solid + dash. */
-            const float f = (cur_t_ms - ta) / (sb.t_ms - ta);
-            Vec3 mid = { a.x + (pb.x - a.x) * f, a.y + (pb.y - a.y) * f, a.z + (pb.z - a.z) * f };
-            push_line3d(out, cam, a, mid, scale_px * 1.15f, col_solid, width, height);
-            if (std::fmod(dist_a + d * f, 9.0f) < 5.0f) {
-                push_line3d(out, cam, mid, pb, scale_px * 0.95f, col_dash, width, height);
-            }
-        } else {
-            /* Purely ahead of ghost: static world-locked dashed route (no sliding animation). */
-            if (std::fmod(dist_a, 9.0f) < 5.0f) {
-                push_line3d(out, cam, a, pb, scale_px * 0.95f, col_dash, width, height);
-            }
-        }
-    }
-}
+namespace cv_ghost {
 
 struct State {
     bool initialized = false;
     bool enabled = false;
+    bool hidden = false;        /* F3 while it is on: nothing on screen, everything goes on behind */
     bool show_best = true;      /* true = Best PB, false = Last run */
-    bool practice_mode = false; /* false = Run mode (per-visit #1..#N), true = Practice mode (v0) */
+    bool practice_mode = false; /* false = the ghost never waits, from the save (or door) where it started on;
+                                 * true = it leaves with the player again in every room */
     bool show_panel = true;     /* used in Stage 2 mini-panel */
     int  panel_corner = 3;      /* 0=TL, 1=TR, 2=BL, 3=BR */
     int  panel_rows = 4;        /* 0, 2, 4, 6, 8 recent rooms in panel */
 
+    /* Look, chosen in the launcher and read again while the game runs. */
+    int   figure = FIG_LINES;
+    int   trail = TRAIL_THIN;
+    float opacity = 1.0f;       /* 0.1..1: the ghost and its path */
+
     int key_toggle = VK_F3;
     int key_best_last = VK_F4;
-    int key_rerec = VK_F11;     /* dedicated re-record current room key (also Shift + key_toggle) */
+    int key_power = VK_OEM_PLUS; /* really off: nothing shown, nothing recorded; the key of = and + */
+    bool k_power_prev = false;
+    int key_rerec = VK_F11;     /* record this room again; pressed twice: never mind */
     bool k_toggle_prev = false;
     bool k_bl_prev = false;
+    bool two_ghosts = false;    /* best and last are both here, and are not the same recording */
     bool k_rerec_prev = false;
     int  env_ghost_last = -1;
     int  env_clear_gen = 0;
@@ -693,7 +666,22 @@ struct State {
     uint8_t prev_stage = 0xFF, prev_room = 0xFF;
     uint32_t last_igt_frames = 0;
     bool in_room = false;
-    bool force_overwrite = false;
+    bool wait_door = false;     /* switched on (or changed) in the middle of a room: a pass from here would be a false time */
+    bool settled = false;       /* the recordings of this room were looked up */
+    bool rerec = false;         /* the pass of rerec_key replaces its recording when it reaches the door */
+    RoomKey rerec_key{};
+    /* A save being loaded: for a moment the old room goes on with the new room's number. */
+    bool     away = false;      /* the game is out of play: a change of character, the title, the ending */
+    double   away_ms = 0.0, rank_ms = -1.0;
+    bool     loading = false;
+    unsigned loads_seen = 0;
+    double   load_ms = 0.0, idle_ms = -1.0;   /* when it began; since when there is no control */
+    uint32_t load_actor = 0;
+    Stretch stretch;            /* since the save was loaded: what both ways of playing record */
+    uint32_t room_igt = 0;      /* the game's own clock at the door of this room */
+    uint16_t visit = 0;         /* 1..N: how many times this door was crossed in this stretch */
+    bool  started = false;      /* start_x/z hold where the player got control in this room */
+    float start_x = 0.0f, start_z = 0.0f;
 
     /* Load-Removed Time (LRT) matching cv_srt_data.cpp (CV_SRT_TIME + CV_SRT_DOOR_FLAG):
      * counts during gameplay, cutscenes & inventory; pauses ONLY on door/room loads & pause. */
@@ -711,12 +699,124 @@ struct State {
     RoomGhost rec;
     RoomGhost best_ghost;
     RoomGhost last_ghost;
+    bool lent = false;          /* room by room: best_ghost is from a run that went by this save, not a recording of it */
     std::vector<SplitHistoryEntry> history;
+
+    /* Route of the ghost being shown, and where the player is on it. */
+    std::vector<float> play_cum, rec_cum;
+    const Sample* play_data = nullptr;
+    size_t play_size = 0;
+    LiveDelta live;
+    float play_moves_ms = 0.0f; /* the ghost stood still until then */
+    bool  compare = false;      /* both have started walking: the difference can be shown */
+    float ghost_part = 0.0f, player_part = 0.0f;
+    /* Where the time over the ghost's head goes this frame (pixels). */
+    bool  tag_on = false;
+    float tag_x = 0.0f, tag_y = 0.0f;
 };
+
+/* Another ghost or another room: measure the route again. */
+static void forget_route(State& st) {
+    st.play_cum.clear(); st.play_data = nullptr; st.play_size = 0;
+    st.live = {}; st.ghost_part = st.player_part = 0.0f;
+    st.play_moves_ms = 0.0f; st.compare = false;
+}
 
 static State& state() {
     static State s;
     return s;
+}
+
+/* F11 on a stretch counts from its start: pressed after a door, it waits for the save to be loaded again. */
+static bool rerec_armed(const State& st) {
+    return !st.practice_mode && st.settled && st.rerec && same_key(st.rerec_key, st.stretch.start);
+}
+
+static bool rerecording(const State& st) {
+    if (!st.settled) return false;
+    if (st.practice_mode) return st.rerec && same_key(st.rerec_key, st.cur_key);
+    return st.stretch.replaces || (rerec_armed(st) && st.stretch.now.empty());
+}
+
+/* The ghost on screen. While recording again it still runs along: it is what there is to beat. */
+static const RoomGhost& shown_ghost(const State& st) {
+    return st.best_ghost.valid() && (st.show_best || !st.two_ghosts) ? st.best_ghost : st.last_ghost;
+}
+
+static const wchar_t* words(cv_ghost_i18n::Id id) {
+    const char* e = std::getenv("CV_GHOST_LANG");
+    if (!e) e = std::getenv("SRT_LANG");
+    return cv_ghost_i18n::get(cv_ghost_i18n::clamp_lang(e ? std::atoi(e) : 1), id);
+}
+
+/* A short notice in the player's language, for who hides the box. */
+static void say(cv_ghost_i18n::Id id) {
+    if (state().hidden) return;
+    wchar_t msg[128];
+    std::swprintf(msg, 128, L"Ghost  \u00B7  %ls", words(id));
+    perf_overlay_toast(msg, 1);
+}
+
+/* The recordings of the room just entered. Through a door the key says it all.
+ * After loading a save there is no door, so the spot where the player stands
+ * tells the recordings of different saves apart. */
+static void settle_start(State& st, float px, float py, float pz) {
+    st.lent = false;
+    RoomKey k = st.cur_key;
+    if (k.prev_stage == 0xFF && k.prev_room == 0xFF) {
+        static constexpr uint16_t kSpots[] = { 1, 0, 100, 101, 102, 103, 104, 105, 106, 107 };
+        int free_spot = -1; bool found = false;
+        for (const uint16_t v : kSpots) {
+            RoomGhost b;
+            k.visit = v;
+            if (!load_ghost(k, true, b)) { if (free_spot < 0) free_spot = v; continue; }
+            const float dx = b.samples.front().x - px, dz = b.samples.front().z - pz;
+            if (dx * dx + dz * dz > 144.0f) continue;
+            st.best_ghost = std::move(b); found = true;
+            break;
+        }
+        if (!found) k.visit = (uint16_t)(free_spot >= 0 ? free_spot : 107);
+        st.cur_key = k;
+        st.rec.key = k;
+        if (found) load_ghost(k, false, st.last_ghost);
+    } else if (st.practice_mode) {
+        load_ghost(k, true, st.best_ghost);
+        load_ghost(k, false, st.last_ghost);
+        /* Room by room: what a whole run recorded behind the same door serves too. */
+        if (k.visit == 0 && !st.best_ghost.valid()) {
+            for (uint16_t v = 1; v <= 9; ++v) {
+                RoomGhost b;
+                k.visit = v;
+                if (!load_ghost(k, true, b) || (st.best_ghost.valid() && b.duration_ms >= st.best_ghost.duration_ms)) continue;
+                st.best_ghost = std::move(b);
+                if (!st.last_ghost.valid()) load_ghost(k, false, st.last_ghost);
+            }
+        }
+    }
+    RoomKey here = st.cur_key;
+    here.visit = st.visit;
+    if (!st.stretch.open) {
+        /* The first room since the save (or the door after switching on): the stretch starts here. */
+        static bool gathered = false;
+        if (!gathered) { gathered = true; gather_runs(); }   /* what was being played when the game was closed */
+        open_stretch(st.stretch, st.cur_key);
+        st.run_lrt_ms = st.room_lrt_ms;
+        st.room_entry_lrt_ms = 0.0;
+        st.rec.entry_run_lrt_ms = 0.0f;
+        st.room_igt = vm_read32(CV_SRT_TIME);
+        if (st.cur_key.prev_stage == 0xFF && st.cur_key.prev_room == 0xFF) follow_run(st.stretch, st.room_igt, px, py, pz);
+        /* Room by room, the first time at this save. */
+        if (st.practice_mode && !st.best_ghost.valid() && !st.stretch.ref.empty() && same_key(st.stretch.ref[0].key, here)) st.lent = read_pass(st.stretch.ref[0], st.best_ghost);
+    }
+    if (!st.practice_mode) {
+        load_pass(st.stretch.ref, here, st.best_ghost);
+        load_pass(st.stretch.last, here, st.last_ghost);
+    }
+    st.two_ghosts = st.best_ghost.valid() && st.last_ghost.valid() &&
+        (st.practice_mode ? st.best_ghost.duration_ms != st.last_ghost.duration_ms || st.best_ghost.samples.size() != st.last_ghost.samples.size()
+                          : last_differs(st.stretch));
+    st.settled = true;
+    if (st.rerec && !same_key(st.rerec_key, st.practice_mode ? st.cur_key : st.stretch.start)) st.rerec = false;
 }
 
 static bool gameplay_active(uint32_t& out_actor) {
@@ -735,54 +835,74 @@ static bool gameplay_active(uint32_t& out_actor) {
     return true;
 }
 
-static void finish_and_save_room(State& st) {
-    if (!st.in_room || st.rec.samples.size() < 8) return;
+static void finish_and_save_room(State& st, uint8_t to_stage, uint8_t to_room) {
+    if (!st.in_room || st.wait_door || !st.settled || st.rec.samples.size() < 8) return;
     const float dur = (float)st.room_lrt_ms;
     if (dur < 450.0f) return;
     st.rec.duration_ms = dur;
     st.rec.entry_run_lrt_ms = (float)st.room_entry_lrt_ms;
     st.rec.key = st.cur_key;
-    st.last_ghost = st.rec;
-    save_ghost(st.last_ghost, false);
+    std::vector<uint8_t> packed;
+    if (!pack_ghost(st.rec, packed)) return;
+    char path[160];
 
-    const bool had_best = st.best_ghost.valid() && !st.force_overwrite;
-    const float old_best = had_best ? st.best_ghost.duration_ms : 0.0f;
-    const bool is_new_best = !had_best || dur < old_best;
+    /* The room by itself. */
+    const bool again = rerecording(st);
+    RoomGhost room_best;
+    if (st.practice_mode) room_best = std::move(st.best_ghost);
+    else load_ghost(st.cur_key, true, room_best);
+    const bool room_had = room_best.valid() && !st.lent && !(again && st.practice_mode), room_new = !room_had || dur < room_best.duration_ms;
+    make_ghost_path(path, sizeof path, st.cur_key, false);
+    write_ghost(path, st.rec, packed);
+    if (room_new) { make_ghost_path(path, sizeof path, st.cur_key, true); write_ghost(path, st.rec, packed); }
+
+    /* The same pass as part of the stretch. */
+    if (st.stretch.open) {
+        if (again && !st.practice_mode) st.stretch.replaces = true;
+        RoomKey pass = st.cur_key;
+        pass.visit = st.visit;
+        add_pass(st.stretch, pass, to_stage, to_room, st.room_igt, st.rec, packed);
+    }
+
+    /* What is told to the player: the room's time, or the time since the start when the ghost never waits. */
+    const RoomGhost& rival = st.practice_mode ? room_best : st.best_ghost;
+    const float start = st.practice_mode ? 0.0f : 1.0f;
+    const float mine = dur + start * st.rec.entry_run_lrt_ms;
+    const bool had_best = rival.valid();
+    const float old_best = had_best ? rival.duration_ms + start * rival.entry_run_lrt_ms : 0.0f;
+    const bool is_new_best = !had_best || mine < old_best;
 
     SplitHistoryEntry he{};
     he.key = st.cur_key;
-    he.time_ms = dur;
+    he.key.visit = st.practice_mode ? 0 : st.visit;
+    he.time_ms = mine;
+    he.room_ms = dur;
+    he.total_ms = dur + st.rec.entry_run_lrt_ms;
     he.has_best = had_best;
-    he.best_ms = is_new_best ? dur : old_best;
-    he.delta_ms = had_best ? (dur - old_best) : 0.0f;
-    he.is_new_best = is_new_best;
+    he.best_ms = is_new_best ? mine : old_best;
+    he.delta_ms = had_best ? (mine - old_best) : 0.0f;
+    he.is_new_best = st.practice_mode && is_new_best;   /* gold: a record of the room */
     st.history.push_back(he);
     if (st.history.size() > 12) st.history.erase(st.history.begin());
 
-    wchar_t msg[144];
-    if (is_new_best) {
-        st.best_ghost = st.rec;
-        save_ghost(st.best_ghost, true);
-        if (had_best) {
-            std::swprintf(msg, 144, L"Ghost RM-%02X%X0 #%u: %.2fs (BEST -%.2fs)",
-                          (unsigned)st.cur_key.stage, (unsigned)st.cur_key.room,
-                          (unsigned)st.cur_key.visit, dur / 1000.0f, (old_best - dur) / 1000.0f);
-        } else {
-            std::swprintf(msg, 144, L"Ghost RM-%02X%X0 #%u gravado: %.2fs",
-                          (unsigned)st.cur_key.stage, (unsigned)st.cur_key.room,
-                          (unsigned)st.cur_key.visit, dur / 1000.0f);
-        }
-        perf_overlay_toast(msg, 1);
-    } else {
-        std::swprintf(msg, 144, L"Ghost RM-%02X%X0 #%u: %.2fs (+%.2fs)",
-                      (unsigned)st.cur_key.stage, (unsigned)st.cur_key.room,
-                      (unsigned)st.cur_key.visit, dur / 1000.0f, (dur - old_best) / 1000.0f);
-        perf_overlay_toast(msg, 0);
-    }
-    st.force_overwrite = false;
+    wchar_t msg[144], visit[16] = L"";
+    if (he.key.visit > 1) std::swprintf(visit, 16, L" #%u", (unsigned)he.key.visit);
+    wchar_t diff[64] = L"";
+    if (again) std::swprintf(diff, 64, L"  \u00B7  %ls", words(cv_ghost_i18n::HUD_REREC_DONE));   /* F11 did its job, faster or not */
+    else if (had_best) std::swprintf(diff, 64, L"  (%ls%.2fs)", mine < old_best ? L"-" : L"+", std::fabs(mine - old_best) / 1000.0f);
+    std::swprintf(msg, 144, L"Ghost RM-%02X%X0%ls: %.2fs%ls", (unsigned)st.cur_key.stage, (unsigned)st.cur_key.room, visit, mine / 1000.0f, diff);
+    if (!st.hidden) perf_overlay_toast(msg, is_new_best || again ? 1 : 0);
+    if (again) st.rerec = false;
 }
 
 inline void reset_run_session(State& st) {
+    if (st.stretch.open) {
+        /* It ends here: what was played goes into the run it came from. */
+        RoomKey pass = st.cur_key;
+        pass.visit = st.visit;
+        if (st.in_room && st.settled && !st.wait_door) keep_part(st.stretch, pass, st.room_igt, std::move(st.rec));
+        gather_runs();
+    }
     st.visit_counts.clear();
     st.history.clear();
     st.prev_stage = 0xFF;
@@ -794,25 +914,59 @@ inline void reset_run_session(State& st) {
     st.room_entry_lrt_ms = 0.0;
     st.room_lrt_ms = 0.0;
     st.lrt_running = false;
-    st.force_overwrite = false;
+    st.wait_door = false;
+    st.settled = false;
+    st.started = false;
+    st.loading = false;
+    st.away = false;
+    st.rank_ms = -1.0;
+    st.stretch = {};
     st.best_ghost = {};
     st.last_ghost = {};
+    st.two_ghosts = false;
     st.rec = {};
+    st.rec_cum.clear();
+    forget_route(st);
+}
+
+/* Something changed in the middle of a room: count again from the next door. */
+inline void wait_next_door(State& st) {
+    reset_run_session(st);
+    st.wait_door = true;
+    st.loads_seen = g_cv_saves_loaded.load();
+    st.rerec = false;
+    st.last_igt_frames = 0;
+}
+
+static bool can_rerecord(const State& st) {
+    if (!st.in_room || st.away || st.wait_door || !st.settled) return false;
+    return st.practice_mode ? st.best_ghost.valid() || st.last_ghost.valid() : !st.stretch.ref.empty() || !st.stretch.last.empty();
 }
 
 inline HudSnapshot get_hud_snapshot() {
     const State& st = state();
     HudSnapshot h{};
-    h.active = st.enabled && st.in_room;
+    h.active = st.enabled && !st.hidden && st.in_room && !st.away && (st.settled || st.wait_door);
     h.show_best = st.show_best;
+    h.two_ghosts = st.two_ghosts;
     h.practice_mode = st.practice_mode;
     h.key = st.cur_key;
-    h.lrt_ms = (float)st.room_lrt_ms;
-    const RoomGhost& ref = (st.show_best && st.best_ghost.valid())
-        ? st.best_ghost
-        : (st.last_ghost.valid() ? st.last_ghost : st.best_ghost);
+    h.key.visit = st.practice_mode ? 0 : st.visit;
+    h.lrt_ms = (float)(st.practice_mode ? st.room_lrt_ms : st.run_lrt_ms);
+    h.wait_door = st.wait_door;
+    h.rerec = rerecording(st);
+    h.rerec_next = !h.rerec && rerec_armed(st);
+    h.can_rerec = can_rerecord(st);
+    const RoomGhost& ref = shown_ghost(st);
     h.has_ref = ref.valid();
-    h.ref_ms = h.has_ref ? ref.duration_ms : 0.0f;
+    h.ref_best = &ref == &st.best_ghost;
+    h.ref_ms = h.has_ref ? ref.duration_ms + (st.practice_mode ? 0.0f : ref.entry_run_lrt_ms) : 0.0f;
+    h.ref_room_ms = h.has_ref ? ref.duration_ms : 0.0f;
+    h.on_route = h.has_ref && st.live.valid;
+    h.has_delta = h.on_route && st.compare;
+    h.delta_ms = st.live.delta_ms;
+    h.player_part = st.player_part;
+    h.ghost_part = st.ghost_part;
     h.recent = st.history;
     return h;
 }
@@ -826,9 +980,11 @@ inline void poll_env_config(State& st, double t_now) {
         const int v = (e[0] == '1') ? 1 : 0;
         if (v != st.env_ghost_last) {
             st.env_ghost_last = v;
-            st.enabled = (v != 0);
-            reset_run_session(st);
-            st.cur_stage = 0xFF; st.cur_room = 0xFF;
+            if (st.enabled != (v != 0)) {   /* the launcher also echoes the game's own key: nothing to do then */
+                st.enabled = (v != 0);
+                st.hidden = false;
+                wait_next_door(st);
+            }
         }
     }
     if (const char* kt = std::getenv("CV_GHOST_KEY_TOGGLE")) {
@@ -840,8 +996,8 @@ inline void poll_env_config(State& st, double t_now) {
             st.env_clear_gen = gen;
             st.best_ghost = {};
             st.last_ghost = {};
-            reset_run_session(st);
-            st.cur_stage = 0xFF; st.cur_room = 0xFF;
+            st.stretch = {};
+            wait_next_door(st);
         }
     }
     if (!st.enabled) return;
@@ -849,8 +1005,7 @@ inline void poll_env_config(State& st, double t_now) {
         const bool p = (pm[0] == '1');
         if (p != st.practice_mode) {
             st.practice_mode = p;
-            reset_run_session(st);
-            st.cur_stage = 0xFF; st.cur_room = 0xFF;
+            wait_next_door(st);
         }
     }
     if (const char* sp = std::getenv("CV_GHOST_PANEL")) {
@@ -864,69 +1019,92 @@ inline void poll_env_config(State& st, double t_now) {
         const int r = std::atoi(pr);
         if (r >= 0 && r <= 10) st.panel_rows = r;
     }
+    if (const char* fg = std::getenv("CV_GHOST_FIGURE")) {
+        const int v = std::atoi(fg);
+        if (v >= 0 && v < FIG_COUNT) st.figure = v;
+    }
+    if (const char* tr = std::getenv("CV_GHOST_TRAIL")) {
+        const int v = std::atoi(tr);
+        if (v >= 0 && v < TRAIL_COUNT) st.trail = v;
+    }
+    if (const char* op = std::getenv("CV_GHOST_OPACITY")) {
+        if (*op) st.opacity = (float)std::clamp(std::atoi(op), 10, 100) / 100.0f;
+    }
     if (const char* km = std::getenv("CV_GHOST_KEY_MODE")) {
         if (*km) st.key_best_last = std::clamp(std::atoi(km), 0, 255);
     }
     if (const char* kr = std::getenv("CV_GHOST_KEY_REREC")) {
         if (*kr) st.key_rerec = std::clamp(std::atoi(kr), 0, 255);
     }
+    if (const char* kp = std::getenv("CV_GHOST_KEY_POWER")) {
+        if (*kp) st.key_power = std::clamp(std::atoi(kp), 0, 255);
+    }
 }
 
-inline void trigger_rerecord_room(State& st) {
-    if (!st.enabled || !st.in_room) return;
-    delete_ghost_files(st.cur_key);
-    st.best_ghost = {};
-    st.last_ghost = {};
-    st.force_overwrite = true;
-    wchar_t msg[128];
-    std::swprintf(msg, 128, L"Ghost RM-%02X%X0 #%u apagado (regravando)",
-                  (unsigned)st.cur_key.stage, (unsigned)st.cur_key.room,
-                  (unsigned)st.cur_key.visit);
-    perf_overlay_toast(msg, 1);
+/* F11: the old recording is only replaced when this pass reaches the door, so a
+ * key pressed by mistake costs nothing (press it again). */
+inline void toggle_rerecord(State& st) {
+    if (!can_rerecord(st)) return;
+    st.rerec = !rerecording(st) && !rerec_armed(st);
+    st.rerec_key = st.practice_mode ? st.cur_key : st.stretch.start;
+    if (!st.rerec && st.stretch.replaces) { st.stretch.replaces = false; write_now(st.stretch); }
+    say(st.rerec ? (st.practice_mode ? cv_ghost_i18n::HUD_RERECORDING : st.stretch.now.empty() ? cv_ghost_i18n::HUD_RERECORDING_ALL : cv_ghost_i18n::HUD_RERECORD_NEXT) : cv_ghost_i18n::HUD_REREC_OFF);
 }
 
 inline void tick_and_draw(uint32_t width, uint32_t height, std::vector<rsx_ui_quad>& out) {
     State& st = state();
+    st.tag_on = false;
     const double t_now = now_ms();
     poll_env_config(st, t_now);
 
-    /* Toggle Ghost on/off (even when disabled, so the player can activate in-game). */
-    const bool kt = (st.key_toggle > 0) && ((GetAsyncKeyState(st.key_toggle) & 0x8000) != 0);
-    if (kt && !st.k_toggle_prev) {
+    /* Keys count only while the game itself is in front: not while one is being chosen
+     * in the launcher or typed in another window. */
+    const HWND gw = (HWND)rsx_d3d12_window();
+    const bool in_front = !gw || GetForegroundWindow() == gw;
+    auto pressed = [in_front](int vk, bool& prev) {
+        const bool down = in_front && vk > 0 && (GetAsyncKeyState(vk) & 0x8000) != 0;
+        const bool now = down && !prev;
+        prev = down;
+        return now;
+    };
+    auto notice = [&st](cv_ghost_i18n::Id id, bool how_back) {
+        wchar_t msg[160], back[80] = L"";
+        if (how_back && st.key_power > 0) std::swprintf(back, 80, L"\x01%ls\x02%ls", cv_key_cap_label(st.key_power).c_str(), words(cv_ghost_i18n::HUD_KEY_ENABLE));
+        std::swprintf(msg, 160, L"Ghost  \u00B7  %ls%ls", words(id), back);
+        perf_overlay_toast(msg, how_back ? 0 : 1);
+    };
+
+    /* Really on and off: what was recorded stays, and it starts again with a save or a door. */
+    if (pressed(st.key_power, st.k_power_prev)) {
         st.enabled = !st.enabled;
-        reset_run_session(st);
-        st.cur_stage = 0xFF;
-        st.cur_room = 0xFF;
-        perf_overlay_toast(st.enabled ? L"Speedrun Ghost ON" : L"Speedrun Ghost OFF", st.enabled ? 1 : 0);
+        st.hidden = false;
+        wait_next_door(st);
+        g_cv_ghost_switched = st.enabled ? 1 : 0;
+        notice(st.enabled ? cv_ghost_i18n::HUD_TURNED_ON : cv_ghost_i18n::HUD_TURNED_OFF, !st.enabled);
     }
-    st.k_toggle_prev = kt;
+    /* Only hides and shows: the run being recorded is never lost. */
+    if (pressed(st.key_toggle, st.k_toggle_prev)) {
+        if (st.enabled) {
+            st.hidden = !st.hidden;
+            notice(st.hidden ? cv_ghost_i18n::HUD_HIDDEN : cv_ghost_i18n::HUD_SHOWN, false);
+        } else if (st.key_power > 0) notice(cv_ghost_i18n::HUD_TURNED_OFF, true);
+    }
 
     if (!st.enabled) return;
 
-    const bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+    /* Record this room again (default F11, remappable). */
+    if (pressed(st.key_rerec, st.k_rerec_prev) && !st.hidden) toggle_rerecord(st);
 
-    /* Dedicated re-record current room hotkey (default F11, remappable). */
-    const bool kr = (st.key_rerec > 0) && ((GetAsyncKeyState(st.key_rerec) & 0x8000) != 0);
-    if (kr && !st.k_rerec_prev) {
-        trigger_rerecord_room(st);
-    }
-    st.k_rerec_prev = kr;
-
-    /* Switch Best/Last or Run/Practice mode (Shift + mode key). */
-    const bool kbl = (st.key_best_last > 0) && ((GetAsyncKeyState(st.key_best_last) & 0x8000) != 0);
-    if (kbl && !st.k_bl_prev) {
-        if (shift) {
-            st.practice_mode = !st.practice_mode;
-            reset_run_session(st);
-            st.cur_stage = 0xFF;
-            st.cur_room = 0xFF;
-            perf_overlay_toast(st.practice_mode ? L"Ghost: Modo Treino (por porta)" : L"Ghost: Modo Run (por visita #1..#N)", 1);
-        } else {
+    /* Best time or last pass. */
+    if (pressed(st.key_best_last, st.k_bl_prev) && !st.hidden) {
+        /* With nothing to switch to, say why instead of pretending. */
+        if (st.two_ghosts) {
             st.show_best = !st.show_best;
-            perf_overlay_toast(st.show_best ? L"Ghost: Melhor tempo (Best)" : L"Ghost: Ultima passagem (Last)", 1);
-        }
+            say(st.show_best ? cv_ghost_i18n::HUD_VS_BEST : cv_ghost_i18n::HUD_VS_LAST);
+        } else if (st.best_ghost.valid()) {
+            say(st.last_ghost.valid() ? cv_ghost_i18n::HUD_LAST_IS_BEST : cv_ghost_i18n::HUD_LAST_NOT_HERE);
+        } else if (st.last_ghost.valid()) say(cv_ghost_i18n::HUD_VS_LAST);
     }
-    st.k_bl_prev = kbl;
 
     if (!vm_base) return;
 
@@ -935,21 +1113,72 @@ inline void tick_and_draw(uint32_t width, uint32_t height, std::vector<rsx_ui_qu
     static constexpr uint32_t kLiveRdx[4] = { 0x3D650u, 0x3C4FCu, 0x3A4D0u, 0x3E814u };
     const uint8_t ch = vm_read8(CV_SRT_CHARACTER);
     const bool in_live_game = (ch < 4u) && (vm_read32(CV_SRT_RDX) == kLiveRdx[ch]) && (int32_t(vm_read32(CV_SRT_HEALTH)) > 0);
-    if (!in_live_game) {
-        if (st.in_room || !st.history.empty() || st.run_lrt_ms > 0.0) {
+    /* The rank screen: the run is over. The last room has no door, so it ends where the player last had control. */
+    if (vm_read8(CV_SRT_SCREEN) == 4u && st.in_room) {
+        uint32_t who = 0;
+        if (st.rank_ms < 0.0) st.rank_ms = t_now;
+        if (t_now - st.rank_ms >= 500.0 && (!in_live_game || !gameplay_active(who))) {
+            if (st.rec.samples.size() >= 8) {
+                st.room_lrt_ms = st.rec.samples.back().t_ms;
+                finish_and_save_room(st, 0xFE, 0xFE);
+                st.rec = {};
+            }
             reset_run_session(st);
-            st.last_igt_frames = 0;
         }
+    } else st.rank_ms = -1.0;
+
+    if (!in_live_game) {
+        /* Out of play. The run waits: when Chris takes over from Claire the game's data may blink,
+         * and it must go on as the same run. Dying ends it. */
+        const bool dead = ch < 4u && vm_read32(CV_SRT_RDX) == kLiveRdx[ch];
+        if (!st.away && st.in_room && st.settled && !st.loading) { st.away = true; st.away_ms = t_now; }
+        else if (!st.away ? st.in_room || !st.history.empty() || st.run_lrt_ms > 0.0 : dead && t_now - st.away_ms > 1500.0) reset_run_session(st);
+        if (!st.in_room) { st.last_igt_frames = 0; st.wait_door = false; }   /* whatever starts next starts from its beginning */
+        if (!st.loading) { st.loading = true; st.idle_ms = t_now; }
+        st.load_ms = t_now;
+        st.load_actor = vm_read32(CV_SCENE_ACTOR);
+        if (!st.in_room) st.loads_seen = g_cv_saves_loaded.load();
         st.last_wall_ms = t_now;
         return;
+    }
+    if (st.away) {
+        /* Back: the same run if the game's own clock simply went on, a new start otherwise. */
+        const uint32_t now_igt = vm_read32(CV_SRT_TIME);
+        const double most = (t_now - st.away_ms) * 0.06 + 120.0;
+        if (g_cv_saves_loaded.load() == st.loads_seen && now_igt >= st.last_igt_frames && now_igt - st.last_igt_frames <= most) {
+            const double played = (now_igt - st.last_igt_frames) / 0.06;
+            if (!(vm_read8(CV_SRT_DOOR_FLAG) & 1u)) { st.room_lrt_ms += played; st.run_lrt_ms += played; }
+            st.away = false;
+            st.loading = false;
+            st.last_wall_ms = t_now;
+        } else {
+            const double since = st.load_ms, idle = st.idle_ms;
+            const uint32_t who = st.load_actor;
+            reset_run_session(st);
+            st.last_igt_frames = 0;
+            st.wait_door = false;
+            st.loading = true;
+            st.load_ms = since; st.idle_ms = idle; st.load_actor = who;
+            st.loads_seen = g_cv_saves_loaded.load();
+        }
     }
 
     /* Detect New Game / Load Save (IGT went backwards) to reset Run visit counters. */
     const uint32_t igt = vm_read32(CV_SRT_TIME);
     const bool door_loading = (vm_read8(CV_SRT_DOOR_FLAG) & 1u) != 0;
     const bool igt_advancing = (igt != st.last_igt_frames);
-    if (st.last_igt_frames > 180u && igt + 90u < st.last_igt_frames) {
+    const unsigned loads = g_cv_saves_loaded.load();
+    if (loads != st.loads_seen || (st.last_igt_frames > 180u && igt + 90u < st.last_igt_frames)) {
+        const bool known = st.loading;   /* the clock jumps back a moment after the load was asked for */
+        const double since = st.load_ms, idle = st.idle_ms;
+        const uint32_t who = st.load_actor;
         reset_run_session(st);
+        st.loading = true;
+        const bool same = known && loads == st.loads_seen;
+        st.load_ms = same ? since : t_now;
+        st.idle_ms = same ? idle : -1.0;
+        st.load_actor = same ? who : vm_read32(CV_SCENE_ACTOR);
+        st.loads_seen = loads;
     }
     st.last_igt_frames = igt;
 
@@ -959,39 +1188,47 @@ inline void tick_and_draw(uint32_t width, uint32_t height, std::vector<rsx_ui_qu
     const uint8_t room  = vm_read8(CV_SRT_ROOM + 1u);
     if (!door_loading && (!st.in_room || stage != st.cur_stage || room != st.cur_room)) {
         if (st.in_room && (stage != st.cur_stage || room != st.cur_room)) {
-            finish_and_save_room(st);
-            st.prev_stage = st.cur_stage;
-            st.prev_room  = st.cur_room;
+            finish_and_save_room(st, stage, room);
+            const bool waited = st.wait_door;
+            st.wait_door = false;
+            /* Only a room that was played has a door behind it; a save being loaded has none. */
+            const bool door = st.settled || waited;
+            st.prev_stage = door ? st.cur_stage : 0xFF;
+            st.prev_room  = door ? st.cur_room  : 0xFF;
         }
         st.cur_stage = stage;
         st.cur_room  = room;
         st.in_room   = true;
         st.room_entry_lrt_ms = st.run_lrt_ms;
+        st.room_igt = igt;
         st.room_lrt_ms = 0.0;
         st.last_wall_ms = t_now;
         st.lrt_running = true;
         st.last_sample_lrt_ms = -100.0;
-        st.force_overwrite = false;
+        st.settled = false;
+        st.started = false;
+        st.best_ghost = {};
+        st.last_ghost = {};
 
         RoomKey k{};
         k.stage = stage;
         k.room = room;
         k.prev_stage = st.prev_stage;
         k.prev_room  = st.prev_room;
-        if (st.practice_mode) {
-            k.visit = 0;
-        } else {
-            const uint32_t map_id = ((uint32_t)stage << 24) | ((uint32_t)room << 16) |
-                                    ((uint32_t)st.prev_stage << 8) | st.prev_room;
-            k.visit = ++st.visit_counts[map_id];
-        }
+        const uint32_t map_id = ((uint32_t)stage << 24) | ((uint32_t)room << 16) |
+                                ((uint32_t)st.prev_stage << 8) | st.prev_room;
+        if (!st.wait_door) st.visit = ++st.visit_counts[map_id];
         st.cur_key = k;
         st.rec = {};
         st.rec.key = k;
         st.rec.entry_run_lrt_ms = (float)st.room_entry_lrt_ms;
         st.rec.samples.reserve(512);
-        load_ghost(k, true, st.best_ghost);
-        load_ghost(k, false, st.last_ghost);
+        st.rec_cum.clear();
+        forget_route(st);
+        /* A save has no door: its recordings wait for the player's position. */
+        if (!st.wait_door && !(k.prev_stage == 0xFF && k.prev_room == 0xFF)) {
+            settle_start(st, 0.0f, 0.0f, 0.0f);
+        }
     }
 
     /* Advance room & global run LRT matching official SRT LRT: counts during gameplay,
@@ -1012,12 +1249,34 @@ inline void tick_and_draw(uint32_t width, uint32_t height, std::vector<rsx_ui_qu
 
     uint32_t actor = 0;
     const bool active = gameplay_active(actor);
-    if (!active || !st.in_room) return;
+    if (st.loading) {
+        /* The save is really in place once its player was built: another actor, the
+         * empty position (0,0,0) it is born with, or the long dark of the load;
+         * always coming out of a moment without control. */
+        if (!active) { if (st.idle_ms < 0.0) st.idle_ms = t_now; return; }
+        const bool born = read_f32(actor + 0x10u) == 0.0f && read_f32(actor + 0x18u) == 0.0f;
+        const bool ready = (st.idle_ms >= 0.0 && (actor != st.load_actor || t_now - st.idle_ms >= 900.0)) || t_now - st.load_ms > 8000.0;
+        st.idle_ms = -1.0;
+        if (born) { st.load_actor = 0; return; }
+        if (!ready) return;
+        st.loading = false;
+    }
+    if (!active || !st.in_room || st.wait_door) return;
 
     const float px = read_f32(actor + 0x10u);
     const float py = read_f32(actor + 0x14u);
     const float pz = read_f32(actor + 0x18u);
     if (!std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz)) return;
+
+    if (!st.settled) {
+        if (px == 0.0f && py == 0.0f && pz == 0.0f) return;   /* not placed yet */
+        st.room_lrt_ms = st.run_lrt_ms = st.room_entry_lrt_ms = 0.0;   /* the clock starts when the player has control, however long the load was */
+        st.last_sample_lrt_ms = -100.0;
+        settle_start(st, px, py, pz);
+        std::fprintf(stderr, "[GHOST] start room=%02X/%02X at (%.0f, %.0f) %s rooms=%zu\n", (unsigned)st.cur_key.stage, (unsigned)st.cur_key.room,
+                     px, pz, st.stretch.dir.c_str(), st.stretch.ref.size());
+    }
+    if (!st.started) { st.started = true; st.start_x = px; st.start_z = pz; }
 
     float yaw = 0.0f;
     const uint32_t root = vm_read32(actor + 0x340u);
@@ -1061,31 +1320,68 @@ inline void tick_and_draw(uint32_t width, uint32_t height, std::vector<rsx_ui_qu
         st.last_sample_lrt_ms = st.room_lrt_ms;
     }
 
-    CameraProj cam;
-    if (!read_camera(width, height, cam)) return;
-
-    const RoomGhost& play = (st.show_best && st.best_ghost.valid())
-        ? st.best_ghost
-        : (st.last_ghost.valid() ? st.last_ghost : st.best_ghost);
+    const RoomGhost& play = shown_ghost(st);
+    /* Room by room (practice_mode), the ghost starts with you at 0.00s on room entry.
+     * In the whole run, the ghost runs on GLOBAL run LRT (never waits at the door!):
+     * if you lost 5s earlier, the ghost is already 5s ahead in this room;
+     * if you gained 2s earlier, you enter first and the ghost emerges 2s behind you! */
+    float ghost_t = elapsed_ms, ghost_d = 0.0f;
     if (play.valid()) {
-        /* In Practice mode, ghost starts with you at 0.00s on room entry.
-         * In Full Run mode, ghost runs on GLOBAL run LRT (never waits at the door!):
-         * if you lost 5s earlier, the ghost is already 5s ahead in this room;
-         * if you gained 2s earlier, you enter first and the ghost emerges 2s behind you! */
-        const float ghost_t = st.practice_mode
-            ? elapsed_ms
-            : (float)(st.run_lrt_ms - (double)play.entry_run_lrt_ms);
-        draw_route_line(out, cam, play, ghost_t, 0x38E8FFu, false, width, height);
+        if (!st.practice_mode) ghost_t = (float)(st.run_lrt_ms - (double)play.entry_run_lrt_ms);
+        if (st.play_data != play.samples.data() || st.play_size != play.samples.size()) {
+            forget_route(st);
+            st.play_data = play.samples.data(); st.play_size = play.samples.size();
+            build_route(play.samples, st.play_cum);
+            const Sample& s0 = play.samples.front();
+            for (const Sample& s : play.samples) {
+                st.play_moves_ms = s.t_ms;
+                if ((s.x - s0.x) * (s.x - s0.x) + (s.z - s0.z) * (s.z - s0.z) > 4.0f) break;
+            }
+        }
+        track_delta(st.live, play.samples, st.play_cum, elapsed_ms, ghost_t, px, py, pz);
+        /* While either stands where it started, the difference is only how long the other waited there. */
+        if (!st.compare) {
+            const float mx = px - st.start_x, mz = pz - st.start_z;
+            const bool together = st.practice_mode || play.entry_run_lrt_ms <= 0.0f;   /* later rooms: they arrive apart */
+            st.compare = !together || (mx * mx + mz * mz > 9.0f && (ghost_t < 0.0f || ghost_t >= st.play_moves_ms));
+        }
+        ghost_d = route_distance(play.samples, st.play_cum, ghost_t);
+        const float total = st.play_cum.empty() ? 0.0f : st.play_cum.back();
+        st.ghost_part = total > 0.1f ? ghost_d / total : 0.0f;
+        st.player_part = total > 0.1f ? st.live.player_d / total : 0.0f;
+    }
+
+    CameraProj cam;
+    if (st.hidden || !read_camera(width, height, cam)) return;
+
+    if (play.valid()) {
+        draw_route(out, cam, play.samples, st.play_cum, route_distance(play.samples, st.play_cum, ghost_t - kTailMs), ghost_d, st.live.player_d, st.trail, st.opacity, kTrail, true, width, height);
         if (ghost_t >= 0.0f && ghost_t <= play.duration_ms + 300.0f) {
             Sample gs{};
             float gspeed = 0.0f;
             if (sample_ghost_at(play, ghost_t, gs, gspeed)) {
-                draw_ghost_figure(out, cam, gs, gspeed, ghost_t * 0.001f, width, height);
+                const bool classic = st.figure == FIG_CLASSIC || !gs.has_bones;
+                if (classic) draw_ghost_figure(out, cam, gs, gspeed, ghost_t * 0.001f, st.opacity, width, height);
+                else draw_ghost_body(out, cam, gs, st.figure, st.opacity, width, height);
+                /* Over the head: the arrow (the classic figure has its own) and the time difference. */
+                Vec3 head = { gs.x, gs.y + 15.0f, gs.z };
+                if (gs.has_bones) head = { gs.x + gs.j[3][0] * 0.01f, gs.y + gs.j[3][1] * 0.01f, gs.z + gs.j[3][2] * 0.01f };
+                float hx, hy, hd;
+                const float bob = std::sin(ghost_t * 0.0045f) * 0.10f;
+                if (project_pt3d(cam, { head.x, head.y + (classic ? 2.75f : 2.25f) + bob, head.z }, width, height, hx, hy, hd) &&
+                    hd > 1.0f && hx > 0.0f && hx < (float)width && hy > -0.5f * (float)height && hy < (float)height) {
+                    const float unit = (float)height / 1080.0f;
+                    if (!classic) { draw_arrow(out, hx, hy, st.opacity, height); hy -= 10.0f * unit; }
+                    st.tag_on = st.live.valid && st.compare; st.tag_x = hx; st.tag_y = hy - 9.0f * unit;
+                }
             }
         }
-    } else if (st.rec.samples.size() >= 2) {
+    }
+    if ((!play.valid() || rerecording(st)) && st.rec.samples.size() >= 2) {
+        /* First time in this room, or recording it again: the green line behind the player. */
         st.rec.duration_ms = elapsed_ms + 200.0f;
-        draw_route_line(out, cam, st.rec, elapsed_ms, 0x38FF88u, true, width, height);
+        build_route(st.rec.samples, st.rec_cum);
+        draw_route(out, cam, st.rec.samples, st.rec_cum, route_distance(st.rec.samples, st.rec_cum, elapsed_ms - kTailMs), st.rec_cum.back(), 0.0f, st.trail, st.opacity, kRecording, false, width, height);
     }
 }
 
@@ -1097,15 +1393,14 @@ inline void cv_ghost_set_enabled(int on) {
     auto& st = cv_ghost::state();
     st.initialized = true;
     st.enabled = (on != 0);
-    cv_ghost::reset_run_session(st);
-    st.cur_stage = 0xFF; st.cur_room = 0xFF;
+    st.hidden = false;
+    cv_ghost::wait_next_door(st);
 }
 inline int  cv_ghost_get_enabled(void) { return cv_ghost::state().enabled ? 1 : 0; }
 inline void cv_ghost_set_practice(int on) {
     auto& st = cv_ghost::state();
     st.practice_mode = (on != 0);
-    cv_ghost::reset_run_session(st);
-    st.cur_stage = 0xFF; st.cur_room = 0xFF;
+    cv_ghost::wait_next_door(st);
 }
 inline void cv_ghost_set_panel(int on, int corner) {
     auto& st = cv_ghost::state();
@@ -1117,6 +1412,7 @@ inline void cv_ghost_clear_all(void) {
     cv_ghost::delete_all_ghost_files();
     st.best_ghost = {};
     st.last_ghost = {};
+    st.stretch = {};
     cv_ghost::reset_run_session(st);
 }
 }

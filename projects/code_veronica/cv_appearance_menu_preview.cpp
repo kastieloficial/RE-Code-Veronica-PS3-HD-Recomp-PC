@@ -45,7 +45,7 @@ bool AppearancePreview::load_locked(unsigned index){
   error_=std::string(catalog[index].name)+": "+error;
   std::fprintf(stderr,"[appearance] %s\n",error_.c_str());return false;
  }
- if(index<2){std::string hair_error;add_preview_ponytail(asset,model,hair_error);}   // Claire's ponytail; the preview works without it
+ if(index<2){std::string hair_error;const size_t body=model.triangles.size();if(add_preview_ponytail(asset,model,hair_error)){model.hair_first=body;model.hair_end=model.triangles.size();}}   // Claire's ponytail; the preview works without it
  if(catalog[index].hands){
   std::vector<Resource> hands;
   if(!load_archive_resources(directory_/(std::string(catalog[index].hands)+".arc"),hands,error)||!add_preview_hands(asset,hands,model,error)){
@@ -90,11 +90,13 @@ bool AppearancePreview::load_runs(const std::string& key){
 }
 bool AppearancePreview::build_runs_for(const std::string& key,unsigned sel,int sk,int csk,std::vector<StaticRun>& out_runs){
  PreviewModel model;std::string error;
- {
-  std::lock_guard<std::mutex> lock(asset_mu_);
-  if(key[0]=='e'){if(!load_locked(sel))return false;model=models_[sel];}
-  else if(key.rfind("s0_",0)==0){if(!load_locked(0)||!skins::make_preview(sk,models_[0],model,error,0)){std::fprintf(stderr,"[appearance] skin preview: %s\n",error.c_str());return false;}}
-  else {if(!load_locked(2)||!skins::make_preview(csk,models_[2],model,error,1)){std::fprintf(stderr,"[appearance] Chris skin preview: %s\n",error.c_str());return false;}}
+ const bool claire=key.rfind("s0_",0)==0;const unsigned body=key[0]=='e'?sel:claire?0u:2u;
+ {std::lock_guard<std::mutex> lock(asset_mu_);if(!load_locked(body))return false;model=models_[body];}
+ {   // outside asset_mu_: choosing an appearance must not wait for a picture that is still being drawn
+  const PreviewModel base=model;
+  if(key[0]=='e'){}
+  else if(claire){if(!skins::make_preview(sk,base,model,error,0)){std::fprintf(stderr,"[appearance] skin preview: %s\n",error.c_str());return false;}}
+  else {if(!skins::make_preview(csk,base,model,error,1)){std::fprintf(stderr,"[appearance] Chris skin preview: %s\n",error.c_str());return false;}}
  }
  std::vector<StaticRun> runs;if(!render_static(model,.45f,runs))return false;
  std::error_code ec;std::filesystem::create_directories(cache_root_/"previews",ec);
@@ -138,7 +140,8 @@ void AppearancePreview::append(std::vector<rsx_ui_quad>& out,float x,float y,flo
     bg_busy_.store(true,std::memory_order_release);
     bg_thread_=std::thread([this,want_key,want_sel,want_sk,want_csk](){
      std::vector<StaticRun> built;
-     const bool ok=build_runs_for(want_key,want_sel,want_sk,want_csk,built);
+     bool ok=false;try{ok=build_runs_for(want_key,want_sel,want_sk,want_csk,built);}   // no picture for that one; the game goes on
+     catch(const std::exception& e){std::fprintf(stderr,"[appearance] picture not made: %s\n",e.what());}
      {
       std::lock_guard<std::mutex> lock(bg_mu_);
       bg_done_key_=want_key;bg_done_ok_=ok;bg_done_runs_=std::move(built);bg_has_result_=true;

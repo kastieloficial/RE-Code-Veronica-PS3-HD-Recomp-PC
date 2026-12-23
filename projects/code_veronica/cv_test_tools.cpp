@@ -45,6 +45,7 @@ extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
 extern "C" void* rsx_d3d12_window(void);
 extern "C" void perf_overlay_toast(const wchar_t*,int);   // the notice in the game's corner
 extern "C" void cv_event_log_note(const char*);           // appends a note to event-log.txt when CV_EVENT_LOG=1
+extern "C" void cv_appearance_title_frame(ppu_context*,bool);
 // JP/US: the same functions as EU, matched by their normalized lifted bodies;
 // they differ only in global addresses, with the same state and save-object
 // offsets (CONTINUAR-MAPAS-E-SAVES.md).
@@ -1153,6 +1154,7 @@ void TEST_FRAME(ppu_context* ctx) {
     archives_context=cv_title_flow::context_of(gameplay,title,cutscene);title_ready=title;
     title_probe();
     cv_save_library_frame(ctx,gameplay,title,cutscene);
+    cv_appearance_title_frame(ctx,title);
     cv_quick::frame(ctx);
     if(!cv_quick::consumes_stick())cv_manual_reload_frame(ctx);
     cv_items::frame();   // the F6 item menu's one write, between game frames

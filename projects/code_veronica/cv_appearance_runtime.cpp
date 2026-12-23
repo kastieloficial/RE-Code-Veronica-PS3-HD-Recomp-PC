@@ -3,6 +3,7 @@
 #include "cv_appearance_runtime.h"
 #include "cv_appearance_catalog.h"
 #include "cv_appearance_skins.h"
+#include "cv_appearance_prepare.h"
 #include "cv_items.h"
 #define NOMINMAX
 #include <windows.h>
@@ -516,7 +517,8 @@ bool right_resource(Call& call,uint32_t sys){
   if(!end)continue;
   std::string name(s,static_cast<const char*>(end));
   const auto slash=name.find_last_of("/\\");if(slash!=std::string::npos)name.erase(0,slash+1);
-  if(name==catalog[desired].archive||name==std::string(catalog[desired].archive)+".arc")return true;
+  const std::string expected=appearance_resource_name(desired);
+  if(name==expected||name==expected+".arc")return true;
  }return false;
 }
 bool realize(Call& call,uint32_t list){
@@ -637,6 +639,7 @@ bool busy(){return loading;}
 const char* status(){return message.c_str();}
 unsigned playing_character(){uint32_t sys=0,actor=0;return player(sys,actor)?character:4;}
 unsigned choice_of(unsigned slot){return slot<4?choice[slot]:0;}
+unsigned own_choice(unsigned slot){return slot<4?kOwnAppearance[slot]:0;}
 void forget_variant(unsigned choice){
  if(!is_skin_slot(choice))return;
  if(active&&current==choice)restore();
@@ -653,7 +656,7 @@ void restore_all(ppu_context*){
 // slot: 0 Claire, 1 Chris, 2 Steve, 3 Wesker (the menu offers the first three).
 // The playing character's slot is applied live; another slot is only stored
 // (and its asset prepared) for when that character enters.
-bool request(ppu_context* ctx,unsigned slot,unsigned selection,const PlayerAsset* asset){
+static bool request_choice(ppu_context* ctx,unsigned slot,unsigned selection,const PlayerAsset* asset,bool for_load){
  std::fprintf(stderr,"[appearance] request slot=%u choice=%u asset=%u loading=%u current=%u\n",slot,selection,unsigned(asset!=nullptr),unsigned(loading),current);
  if(slot>3||selection>=appearance_count||loading){note("request refused (loading or bad slot)",slot,selection,unsigned(loading));return false;}
  uint32_t sys=0,actor=0;const bool present=player(sys,actor);   // may switch to the character now playing
@@ -677,7 +680,7 @@ bool request(ppu_context* ctx,unsigned slot,unsigned selection,const PlayerAsset
  }
  if(!prepared){note("prepare failed",slot,selection,asset?asset->model.size():0);failed=true;message="Incompatible model; original appearance retained";return false;}
  failed=false;
- if(!present){
+ if(!present||for_load){
   message="Selected; applies when gameplay starts";
   std::fprintf(stderr,"[appearance] selection queued until a player is loaded sys=%08X actor=%08X\n",sys,actor);
   return true;
@@ -685,7 +688,10 @@ bool request(ppu_context* ctx,unsigned slot,unsigned selection,const PlayerAsset
  if(visual().ready){install(ctx,actor);return true;}
  message="Loading appearance...";frame(ctx,true);return !failed;
 }
+bool request(ppu_context* ctx,unsigned slot,unsigned selection,const PlayerAsset* asset){return request_choice(ctx,slot,selection,asset,false);}
+bool request_for_load(ppu_context* ctx,unsigned slot,unsigned selection,const PlayerAsset* asset){return request_choice(ctx,slot,selection,asset,true);}
 void frame(ppu_context* ctx,bool in_menu){
+ skins::prepare_early();
  // Nothing to do while every character wears their own body and nothing is
  // installed; as soon as any choice differs (or something is active) go on.
  bool any=active||loading;
@@ -763,10 +769,12 @@ void frame(ppu_context* ctx,bool in_menu){
 // private. This avoids editing game tables or sharing one cached archive name.
 void resolved_path(uint32_t file,uint32_t destination){
  if(!custom_path_scope||desired<original_appearance_count||file!=14||!mapped(destination,0xd0))return;
- const char* name=catalog[desired].archive;
- const size_t length=std::strlen(name);if(length>=0x40)return;
+ // A skin's archive is asked for by the skin's own name: the game would hand back the archive already in memory
+ // if two skins that share a slot used the same one. button_icons.cpp (overlay) serves the file from the cache.
+ const std::string name=appearance_resource_name(desired);
+ const size_t length=name.size();if(length>=0x40)return;
  std::memset(vm_base+destination+0x40,0,0x40);
- std::memcpy(vm_base+destination+0x40,name,length);
+ std::memcpy(vm_base+destination+0x40,name.data(),length);
 }
 // Restore before the regular room/player loader replaces its display models.
 void before_player_load(){

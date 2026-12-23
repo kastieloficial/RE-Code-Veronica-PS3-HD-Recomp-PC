@@ -242,7 +242,7 @@ All of them are off by default and enabled in the launcher:
 
 In the game's own **OPTION** menu, the **RECOMP SETTINGS** page changes resolution, anti-aliasing, display mode, brightness, contrast, saturation and sharpening (FSR RCAS) without opening the launcher, with **Reset colors** to go back to the defaults.
 
-At the top of the same page, **APPEARANCE** lets you **play as another character model**: press left/right to choose and see it in a rotating **360° preview**. There are 33 options: Claire (original and alternate outfit), Chris, Steve, Wesker, 26 zombie variants and two forms of Alexia (first form and human). The chosen look is also applied when you play as Chris, Steve or Wesker. It only changes how the character looks; the story, the controls and your save stay the same.
+At the top of the same page (or directly from the **Appearance / Skins** shortcut on the title screen), **APPEARANCE** lets you **play as another character model or custom skin**: press left/right to choose and see it in a rotating **360° preview**. Available characters include Claire (original and alternate outfit), Chris, Steve, Wesker, Alexia (first form and human), Alfred (normal and injured), Rodrigo, plus **9 included skins** (including Christmas, Halloween, Secret Agent, Kill Bill, Pinstripe and Tuxedo outfits). The chosen look is also applied when you play as Chris or Steve, and is saved per F7 Save State. It only changes how the character looks; the story, the controls and your save stay the same.
 
 ### Controls
 

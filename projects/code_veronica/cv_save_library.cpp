@@ -4,6 +4,8 @@
 #include "ppu_recomp.h"
 #include "cv_version.h"
 #include "cv_save_rooms.h"
+#include "cv_save_outfit.h"
+#include "cv_ghost_load.h"
 #include "cv_launcher_controls.h"
 #include "cv_test_tools.h"
 #include "cv_test_tools_i18n.h"
@@ -71,7 +73,7 @@ constexpr unsigned tw=320,th=180;
 
 constexpr UINT WM_DONE=WM_APP+432;
 struct Record {fs::path path;uint64_t time=0;unsigned stage=0,room=0,variant=0,character=0,seconds=0;int legacy=-1;};
-struct Data {std::array<uint8_t,slot_size> slot{};std::array<uint8_t,common_size> common{};uint32_t option=0;};
+struct Data {std::array<uint8_t,slot_size> slot{};std::array<uint8_t,common_size> common{};uint32_t option=0;cv_save_outfit::Block outfit{};};   // outfit: all zeros when the save has none
 struct Pending {bool save=false;fs::path replace;Data data;};
 std::mutex queue_lock,photo_lock;std::condition_variable photo_ready;Pending queued;bool have_request=false;
 std::atomic<bool> busy{false},available{false};std::atomic<HWND> notification{nullptr};
@@ -106,6 +108,7 @@ bool read(const Record& r,Data& d,std::vector<uint32_t>* image=nullptr){
  std::vector<uint8_t> b(expected);f.seekg(0);f.read((char*)b.data(),b.size());if(!f||!header(b.data()))return false;
  const uint32_t check=le(b.data()+48);std::fill(b.begin()+48,b.begin()+52,0);if(crc(b.data(),b.size())!=check)return false;
  std::memcpy(d.slot.data(),b.data()+head_size,slot_size);std::memcpy(d.common.data(),b.data()+head_size+slot_size,common_size);d.option=le(b.data()+head_size+slot_size+common_size);
+ std::memcpy(d.outfit.data(),b.data()+cv_save_outfit::file_offset,d.outfit.size());
  if(image){image->resize(tw*th);std::memcpy(image->data(),b.data()+head_size+slot_size+common_size+4,tw*th*4);}return valid_slot(d);
 }
 bool read_thumbnail_only(const Record& r,std::vector<uint32_t>& image){
@@ -163,6 +166,8 @@ bool write_save(const Data& d,const fs::path& replace,uintptr_t id){
  auto r=metadata(d);std::vector<uint8_t> b(head_size+slot_size+common_size+4+pixels.size()*4);
  std::memcpy(b.data(),"CVSAVE1",8);put(b,8,1);put(b,12,head_size);std::memcpy(b.data()+16,CV_TITLE_ID,std::strlen(CV_TITLE_ID));put(b,28,uint32_t(r.time));put(b,32,uint32_t(r.time>>32));
  put(b,40,slot_size+common_size+4);put(b,44,tw*th*4);b[52]=uint8_t(r.character);b[53]=uint8_t(r.stage);b[54]=uint8_t(r.room);b[55]=uint8_t(r.variant);put(b,56,r.seconds);
+ static_assert(cv_save_outfit::file_offset>=60&&cv_save_outfit::file_offset+cv_save_outfit::block_size<=head_size);
+ std::memcpy(b.data()+cv_save_outfit::file_offset,d.outfit.data(),d.outfit.size());
  std::memcpy(b.data()+head_size,d.slot.data(),slot_size);std::memcpy(b.data()+head_size+slot_size,d.common.data(),common_size);put(b,head_size+slot_size+common_size,d.option);
  std::memcpy(b.data()+head_size+slot_size+common_size+4,pixels.data(),pixels.size()*4);put(b,48,crc(b.data(),b.size()));
  std::error_code ec;fs::create_directories(library(),ec);if(ec)return false;
@@ -176,6 +181,11 @@ bool write_save(const Data& d,const fs::path& replace,uintptr_t id){
 struct Call {ppu_context c;ppu_context* previous;void(*tail)(void*);Call(ppu_context* p):c(*p),previous(g_active_ctx),tail(g_trampoline_fn){c.gpr[1]-=0x2000;vm_write64(c.gpr[1],p->gpr[1]);c.gpr[2]=CV_TOC;g_active_ctx=&c;g_trampoline_fn=nullptr;}
  ~Call(){g_active_ctx=previous;g_trampoline_fn=tail;}void run(void(*fn)(ppu_context*),uint32_t a=0,uint32_t b=0){c.gpr[3]=a;c.gpr[4]=b;fn(&c);while(g_trampoline_fn){auto next=g_trampoline_fn;g_trampoline_fn=nullptr;next(&c);}}};
 bool restore(ppu_context* ctx,const Data& d){
+ g_cv_saves_loaded.fetch_add(1);   // before anything changes: the ghost must not take the jump for a door
+ // First the outfits recorded in the save (nothing changes when it has none). A problem there never stops the load.
+ if(cv_save_outfit::apply)try{cv_save_outfit::apply(ctx,d.outfit);}
+ catch(const std::exception& e){std::fprintf(stderr,"[SAVE-LIBRARY] outfit not restored: %s\n",e.what());}
+ catch(...){std::fprintf(stderr,"[SAVE-LIBRARY] outfit not restored\n");}
  Call call(ctx);
  // System options belong to the active profile. The native load helper that
  // updates DATA0's achievement flag requires a live mutex/header; no fake
@@ -553,7 +563,11 @@ void cv_save_library_frame(ppu_context* ctx,bool gameplay,bool title,bool cutsce
    }
   }
  }
- Pending p;{std::lock_guard<std::mutex> lock(queue_lock);if(!have_request)return;p=std::move(queued);have_request=false;}
+ Pending p;{std::lock_guard<std::mutex> lock(queue_lock);if(!have_request)return;
+  // A body still being loaded cannot be replaced: a load of a save waits for it, a few seconds at most.
+  static unsigned waited=0;
+  if(!queued.save&&cv_save_outfit::busy&&cv_save_outfit::busy()&&waited<360){++waited;return;}
+  waited=0;p=std::move(queued);have_request=false;}
  if(now==tf::CTX_NONE){busy=false;publish(tr(ui::UNAVAILABLE),false);return;}
  if(!mapped(state+0x8c,slot_size)||!mapped(state+0x34,common_size)){busy=false;publish(tr(ui::UNAVAILABLE),false);return;}
  // A load works in game and at the title menu (the same native slot copy and restart tasks); a save only in game.
@@ -562,6 +576,7 @@ void cv_save_library_frame(ppu_context* ctx,bool gameplay,bool title,bool cutsce
  if(!capture(p.data)){busy=false;publish(tr(ui::UNAVAILABLE),false);return;}
  const uint32_t original=vm_read32(SAVE_DATA_PTR);if(mapped(original,0x7cc0))p.data.option=vm_read32(original+0x7bac);
  if(!valid_slot(p.data)){busy=false;publish(tr(ui::UNAVAILABLE),false);return;}
+ if(cv_save_outfit::capture)p.data.outfit=cv_save_outfit::capture();
  const uintptr_t id=++sequence;{std::lock_guard<std::mutex> lock(photo_lock);photo_id=0;photo.clear();}
  rsx_d3d12_request_thumbnail(thumbnail,reinterpret_cast<void*>(id));
  try{std::thread([p=std::move(p),id](){bool ok=false;try{ok=write_save(p.data,p.replace,id);}catch(...){ok=false;}
