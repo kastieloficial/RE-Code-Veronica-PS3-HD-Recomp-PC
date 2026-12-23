@@ -35,6 +35,7 @@ extern "C" {
 }
 
 extern "C" void* rsx_d3d12_window(void);
+extern "C" int   cv_focus_pause_active(void);
 std::wstring cv_key_cap_label(int vk);
 
 namespace cv_ghost {
@@ -689,6 +690,7 @@ struct State {
     double room_entry_lrt_ms = 0.0; /* run_lrt_ms when player entered the current room */
     double room_lrt_ms = 0.0;       /* LRT elapsed inside the current room */
     double last_wall_ms = 0.0;
+    double last_igt_change_ms = 0.0;
     bool   lrt_running = false;
     double last_sample_lrt_ms = -100.0;
 
@@ -1167,6 +1169,8 @@ inline void tick_and_draw(uint32_t width, uint32_t height, std::vector<rsx_ui_qu
     const uint32_t igt = vm_read32(CV_SRT_TIME);
     const bool door_loading = (vm_read8(CV_SRT_DOOR_FLAG) & 1u) != 0;
     const bool igt_advancing = (igt != st.last_igt_frames);
+    if (igt_advancing) st.last_igt_change_ms = t_now;
+    const bool port_paused = (cv_focus_pause_active() != 0);
     const unsigned loads = g_cv_saves_loaded.load();
     if (loads != st.loads_seen || (st.last_igt_frames > 180u && igt + 90u < st.last_igt_frames)) {
         const bool known = st.loading;   /* the clock jumps back a moment after the load was asked for */
@@ -1203,7 +1207,8 @@ inline void tick_and_draw(uint32_t width, uint32_t height, std::vector<rsx_ui_qu
         st.room_igt = igt;
         st.room_lrt_ms = 0.0;
         st.last_wall_ms = t_now;
-        st.lrt_running = true;
+        st.last_igt_change_ms = t_now;
+        st.lrt_running = !port_paused;
         st.last_sample_lrt_ms = -100.0;
         st.settled = false;
         st.started = false;
@@ -1232,8 +1237,11 @@ inline void tick_and_draw(uint32_t width, uint32_t height, std::vector<rsx_ui_qu
     }
 
     /* Advance room & global run LRT matching official SRT LRT: counts during gameplay,
-     * cutscenes & inventory; pauses ONLY on door/room loading (CV_SRT_DOOR_FLAG & 1) or pause. */
-    if (st.in_room && !door_loading && (igt_advancing || st.lrt_running)) {
+     * cutscenes & inventory; pauses on door/room loading (CV_SRT_DOOR_FLAG & 1), port pause
+     * (F1 / focus-pause / modal), or in-game pause (IGT stalled > 150 ms). */
+    const bool igt_stalled = !igt_advancing && (t_now - st.last_igt_change_ms) > 150.0;
+    const bool paused = port_paused || igt_stalled;
+    if (st.in_room && !door_loading && !paused && (igt_advancing || st.lrt_running)) {
         if (st.lrt_running) {
             const double dt = t_now - st.last_wall_ms;
             if (dt > 0.0 && dt < 100.0) {
