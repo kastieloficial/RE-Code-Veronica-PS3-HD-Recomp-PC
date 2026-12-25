@@ -1,6 +1,6 @@
 # Portuguese (Brazil) localization
 
-European NPEB00553 and American NPUB30467 only. Original is the default.
+European NPEB00553 and American NPUB30467. Original is the default. The Japanese version (NPJB00135) only has the pictures of its title and OPTION menus (`ptbr-textures/NPJB00135/`, three images, made from the European ones); its story and files stay in Japanese.
 
 The `.cvp` files contain bounded COPY/literal differences, not complete room archives. The runtime verifies SHA-256 of the base and result and reconstructs a private temporary cache. Original game files are never overwritten. `sysmes.msb` contains translated text records. `ptbr-textures/` contains the approved text images and font; inventory atlas replacements are excluded.
 

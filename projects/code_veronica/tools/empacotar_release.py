@@ -101,7 +101,7 @@ def main():
     ready=root/'skins-incluidas'
     if args.distribution and ready.is_dir():
         for p in sorted(ready.rglob('*')):
-            if p.is_file() and p.suffix.lower() in ('.ini','.png','.obj','.mtl'):
+            if p.is_file() and p.suffix.lower() in ('.ini','.png','.jpg','.obj','.mtl'):
                 rel=p.relative_to(ready).as_posix()
                 if p.name.lower()=='skin.ini':rel=rel[:-len(p.name)]+'skin.cvskin'
                 sources['assets/skins-incluidas/'+rel]=p

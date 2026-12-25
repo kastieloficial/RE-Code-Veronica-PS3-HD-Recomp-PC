@@ -36,5 +36,7 @@ bool hides_hair(unsigned choice);
 // pieces (reduced to a few hundred triangles each, so the menu stays light).
 // Short text that changes whenever the skin's files change (names the skin's cached still preview).
 std::string preview_key(int index,unsigned character=0);
+// The skin's ready-made photo for the menu (`previa.jpg` in its folder), or an empty path.
+std::filesystem::path picture_file(int index,unsigned character=0);
 bool make_preview(int index,const PreviewModel& base,PreviewModel& out,std::string& error,unsigned character=0);
 }}

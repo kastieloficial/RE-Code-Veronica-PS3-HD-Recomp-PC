@@ -198,8 +198,17 @@ extern int s_coh_armed;
 extern unsigned char s_coh_bitmap[];
 extern uint32_t ppu_hle_inject_base;
 }
+/* PPU_VM_LEAN: the diagnostics these globals switch on are not available in lifted code; three loads and a branch less per access. */
+#if defined(PPU_VM_LEAN) && PPU_VM_LEAN
+#define PPU_LOW(a) 1
+#else
+#define PPU_LOW(a) ((a) >= 0x10000u)
+#endif
 static inline int ppu_vm_plain(void)
 {
+#if defined(PPU_VM_LEAN) && PPU_VM_LEAN
+    return 1;
+#endif
     return __builtin_expect((g_vm_diag | (int)g_barrier_sync_watch | (int)ppu_vm_size) == 0, 1);
 }
 static inline int ppu_vm_raw_spu(uint32_t a)
@@ -219,7 +228,7 @@ static inline int ppu_vm_store_plain(uint32_t a)
 static inline uint8_t ppu_ld8(uint64_t a64)
 {
     uint32_t a = (uint32_t)a64;
-    if (ppu_vm_plain() && a >= 0x10000u) return vm_base[a];
+    if (ppu_vm_plain() && PPU_LOW(a)) return vm_base[a];
     return (vm_read8)(a64);
 }
 static inline uint16_t ppu_ld16(uint64_t a64)
@@ -231,7 +240,7 @@ static inline uint16_t ppu_ld16(uint64_t a64)
 static inline uint32_t ppu_ld32(uint64_t a64)
 {
     uint32_t a = (uint32_t)a64;
-    if (ppu_vm_plain() && a >= 0x10000u && a < 0xE0000000u && a != ppu_hle_inject_base + 0x2008u) {
+    if (ppu_vm_plain() && PPU_LOW(a) && a < 0xE0000000u && a != ppu_hle_inject_base + 0x2008u) {
         uint32_t v; memcpy(&v, vm_base + a, 4); return __builtin_bswap32(v);
     }
     return (vm_read32)(a64);
@@ -239,7 +248,7 @@ static inline uint32_t ppu_ld32(uint64_t a64)
 static inline uint64_t ppu_ld64(uint64_t a64)
 {
     uint32_t a = (uint32_t)a64;
-    if (ppu_vm_plain() && a >= 0x10000u) { uint64_t v; memcpy(&v, vm_base + a, 8); return __builtin_bswap64(v); }
+    if (ppu_vm_plain() && PPU_LOW(a)) { uint64_t v; memcpy(&v, vm_base + a, 8); return __builtin_bswap64(v); }
     return (vm_read64)(a64);
 }
 static inline void ppu_st8(uint64_t a64, uint8_t v)

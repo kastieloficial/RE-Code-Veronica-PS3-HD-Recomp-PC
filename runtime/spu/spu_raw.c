@@ -26,6 +26,7 @@
  * instead of inventing a second one.
  */
 
+#include "../../libs/video/rsx_getenv_cache.h"   /* getenv() answers once per call site: these paths run thousands of times a second */
 #include "spu_raw.h"
 #include "spu_context.h"
 #include "spu_workload.h"

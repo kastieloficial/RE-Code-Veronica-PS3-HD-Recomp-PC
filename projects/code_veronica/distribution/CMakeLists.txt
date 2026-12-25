@@ -26,6 +26,10 @@ if(EXISTS "${CMAKE_BINARY_DIR}/reuse.cmake")
             if(PPU_VM_INLINE)
                 set_property(SOURCE "${source}" TARGET_DIRECTORY MyGameRecomp
                     APPEND PROPERTY COMPILE_DEFINITIONS PPU_VM_INLINE=1)
+                if(PPU_VM_LEAN)
+                    set_property(SOURCE "${source}" TARGET_DIRECTORY MyGameRecomp
+                        APPEND PROPERTY COMPILE_DEFINITIONS PPU_VM_LEAN=1)
+                endif()
             endif()
         endif()
     endforeach()

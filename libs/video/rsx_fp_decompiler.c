@@ -1302,7 +1302,7 @@ int rsx_fp_extract_consts(const u8* ucode, u32 max_bytes, float* out, int max_ou
  * on their values, so including them in the pipeline key made it change every
  * time the title re-patched a constant -- which is exactly what thrashed the
  * cache. */
-u32 rsx_fp_code_hash(const u8* ucode, u32 max_bytes)
+static u32 fp_code_hash_fnv(const u8* ucode, u32 max_bytes)
 {
     u32 h = 2166136261u;
     if (!ucode) return h;
@@ -1320,6 +1320,39 @@ u32 rsx_fp_code_hash(const u8* ucode, u32 max_bytes)
         if (has_k) off += 16;            /* skip the constant, do not hash it */
         if (w0 & FP_END) break;
     }
+    return h;
+}
+
+/* The FNV value is persisted (pipelines.list), so it cannot change; but walking
+ * it a byte at a time for every draw was ~4% of the FIFO thread. Identify the
+ * program with two independent 64-bit mixes over the same instruction words and
+ * the same end, and remember the FNV value of the programs already seen. */
+u32 rsx_fp_code_hash(const u8* ucode, u32 max_bytes)
+{
+    typedef struct { unsigned long long a, b; u32 h; u32 used; } fp_hash_memo;
+    static __declspec(thread) fp_hash_memo memo[1024];
+    if (!ucode) return fp_code_hash_fnv(ucode, max_bytes);
+    unsigned long long a = 0x9E3779B97F4A7C15ull, b = 0xC2B2AE3D27D4EB4Full;
+    u32 off = 0;
+    while (off + 16 <= max_bytes) {
+        unsigned long long q0, q1;
+        memcpy(&q0, ucode + off, 8); memcpy(&q1, ucode + off + 8, 8);
+        const u32 w0 = rsx_fp_read_word(ucode + off + 0);
+        const u32 w1 = rsx_fp_read_word(ucode + off + 4);
+        const u32 w2 = rsx_fp_read_word(ucode + off + 8);
+        const u32 w3 = rsx_fp_read_word(ucode + off + 12);
+        a = (a ^ q0) * 0xFF51AFD7ED558CCDull; a ^= a >> 32;
+        a = (a ^ q1) * 0xC4CEB9FE1A85EC53ull; a ^= a >> 29;
+        b = (b + q1) * 0x9FB21C651E98DF25ull; b ^= b >> 31;
+        b = (b + q0) * 0xD6E8FEB86659FD93ull; b ^= b >> 33;
+        off += 16;
+        if (fp_instruction_has_constant(w1, w2, w3)) off += 16;
+        if (w0 & FP_END) break;
+    }
+    fp_hash_memo* m = &memo[(a >> 20) & 1023u];
+    if (m->used && m->a == a && m->b == b) return m->h;
+    const u32 h = fp_code_hash_fnv(ucode, max_bytes);
+    m->a = a; m->b = b; m->h = h; m->used = 1;
     return h;
 }
 

@@ -118,6 +118,10 @@ s32 cellMsgDialogOpen2(CellMsgDialogType type, const char* msgString,
 {
     printf("[cellMsgDialog] Open2(type=0x%08X, msg='%s')\n",
            type, guest_str(msgString));
+    if (strstr(guest_str(msgString), "installation is corrupted")) {
+        extern void ps3_fs_explain_corrupt(void);
+        ps3_fs_explain_corrupt();
+    }
     if (getenv("CV_PROGRESS_DIAG") && g_active_ctx)
         ppu_dump_guest_stack(g_active_ctx, "msg-dialog");
     if (getenv("CV_ARC_DUMP") && g_active_ctx &&

@@ -6,6 +6,7 @@
 #include "cv_ghost.h"
 #include "cv_ghost_i18n.h"
 #include "cv_keycap_style.h"
+#include "cv_port_ui.h"
 #include "cv_ui_raster.h"
 #include <memory>
 #include <string>
@@ -43,8 +44,8 @@ struct Glyphs {
         Bitmap image(side, side, PixelFormat32bppARGB);
         Graphics g(&image);
         g.SetTextRenderingHint(TextRenderingHintAntiAlias);
-        FontFamily family(L"Bahnschrift"), fallback(L"Segoe UI");
-        Font font(family.GetLastStatus() == Ok ? &family : &fallback, px, FontStyleBold, UnitPixel);
+        const auto face = cv_port_ui::font(1, cv_port_ui::Role::BODY600, px * 1.1f);   /* the menus' own letters */
+        const Font& font = *face;
         StringFormat format(StringFormat::GenericTypographic());
         SolidBrush white(Color(255, 255, 255, 255));
         RectF box;
@@ -92,7 +93,7 @@ inline void time_text(wchar_t (&t)[32], float ms) {
     else std::swprintf(t, 32, L"%.2f", sec);
 }
 
-constexpr uint32_t kWhite = 0xF2F2F2u, kGreen = 0x56D484u, kRed = 0xF0564Eu, kCream = 0xE2DACCu;
+constexpr uint32_t kWhite = 0xF2F2F2u, kGreen = 0x8FD18Au, kRed = 0xFF6B6Bu, kCream = 0xE6ECF8u;
 struct Difference { wchar_t text[32]; uint32_t rgb; };
 /* + and red: the ghost is ahead. - and green: the player is. White: level. */
 inline Difference difference(float ms) {
@@ -153,27 +154,50 @@ inline void draw_static(Graphics& g, const cv_ghost::State& st, const cv_ghost::
     int back = 88;   /* the background only: the texts stay readable */
     if (const char* e = std::getenv("CV_GHOST_PANEL_OPACITY"); e && *e) back = std::clamp(std::atoi(e), 0, 100);
     else if (const char* e = std::getenv("SRT_OPACITY")) back = std::clamp(std::atoi(e), 0, 100);
-    const char* border = std::getenv("SRT_BORDER");
+    const char* border = std::getenv("CV_GHOST_PANEL_BORDER");   /* its own switch; the SRT's for an older launcher */
+    if (!border || !*border) border = std::getenv("SRT_BORDER");
     const float op = float(back) / 100.f;
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
     {
-        GraphicsPath box; cv_keycap::rounded(box, .5f, .5f, pw - 1.f, ph - 1.f, 7.f);
-        SolidBrush bg(Color(BYTE(std::lround(255.f * op)), 13, 14, 17));
-        g.FillPath(&bg, &box);
-        if (!border || std::atoi(border) != 0) { Pen edge(Color(255, 62, 64, 72), 1.f); g.DrawPath(&edge, &box); }
+        /* The look of the port's menus: navy, a header band, a gold frame. Every gradient runs down: rows stay one rectangle each. */
+        const BYTE alpha = BYTE(std::lround(245.f * op));
+        g.SetSmoothingMode(SmoothingModeNone);
+        LinearGradientBrush body(RectF(0, -1.f, pw, ph + 2.f), Color(alpha, 16, 23, 45), Color(alpha, 7, 10, 20), LinearGradientModeVertical);
+        g.FillRectangle(&body, RectF(0, 0, pw, ph));
+        LinearGradientBrush band(RectF(0, -1.f, pw, 33.f), Color(alpha, 26, 36, 68), Color(alpha, 13, 20, 40), LinearGradientModeVertical);
+        g.SetCompositingMode(CompositingModeSourceCopy);
+        g.FillRectangle(&band, RectF(0, 0, pw, 31.f));
+        g.SetCompositingMode(CompositingModeSourceOver);
+        if (!border || std::atoi(border) != 0) {
+            LinearGradientBrush ring(RectF(0, -1.f, pw, ph + 2.f), Color(255, 246, 231, 168), Color(255, 110, 80, 20), LinearGradientModeVertical);
+            const Color stops[3] = { Color(255, 246, 231, 168), Color(255, 201, 161, 62), Color(255, 110, 80, 20) };
+            const REAL at[3] = { 0.f, .45f, 1.f };
+            ring.SetInterpolationColors(stops, at, 3);
+            const float t = 1.4f;
+            g.FillRectangle(&ring, RectF(0, 0, pw, t)); g.FillRectangle(&ring, RectF(0, ph - t, pw, t));
+            g.FillRectangle(&ring, RectF(0, 0, t, ph)); g.FillRectangle(&ring, RectF(pw - t, 0, t, ph));
+        }
+        SolidBrush under(Color(255, 110, 80, 20));
+        g.FillRectangle(&under, RectF(1.4f, 31.f, pw - 2.8f, 1.f));
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
     }
-    FontFamily ui(L"Segoe UI"), num(L"Bahnschrift");
-    Font bold(&ui, 11.5f, FontStyleBold, UnitPixel), text(&ui, 11.f, FontStyleRegular, UnitPixel);
-    Font row_num(num.GetLastStatus() == Ok ? &num : &ui, 12.5f, FontStyleBold, UnitPixel);
-    const Color dim(255, 160, 154, 146), cream(255, 226, 218, 204), cyan(255, 80, 214, 240), gold(255, 214, 174, 84),
-                green(255, 86, 212, 132), red(255, 240, 86, 78);
+    using cv_port_ui::Role;
+    const float grow = cv_port_ui::native_fonts(lang) ? 1.14f : 1.f;   /* the menus' letters are narrow: a little larger */
+    auto make = [&](float px, bool heavy) { return cv_port_ui::font(lang, heavy ? Role::BODY600 : Role::BODY500, px * grow); };
+    const auto bold_p = make(11.5f, true), text_p = make(11.f, false);
+    const auto row_num_p = cv_port_ui::font(1, Role::BODY600, 14.f), room_p = cv_port_ui::font(1, Role::BODY600, 13.5f);
+    const Font &bold = *bold_p, &text = *text_p, &row_num = *row_num_p, &room_font = *room_p;
+    const bool shade = op < .35f;   /* hardly any background: the letters carry their own shadow */
+    const Color dim = shade ? Color(255, 198, 205, 223) : Color(255, 159, 168, 192);
+    const Color cream(255, 230, 236, 248), gold(255, 255, 216, 106), green(255, 143, 209, 138), red(255, 255, 107, 107);
     StringFormat left(StringFormat::GenericTypographic()), right(StringFormat::GenericTypographic());
     left.SetFormatFlags(StringFormatFlagsNoWrap); right.SetFormatFlags(StringFormatFlagsNoWrap);
     left.SetTrimming(StringTrimmingEllipsisCharacter); right.SetTrimming(StringTrimmingEllipsisCharacter);
     left.SetLineAlignment(StringAlignmentCenter); right.SetLineAlignment(StringAlignmentCenter);
     right.SetAlignment(StringAlignmentFar);
     auto put = [&](const wchar_t* t, const Font& f, float x, float y, float w, bool to_right, Color c) {
+        if (shade) { SolidBrush dark(Color(BYTE(c.GetA() * 4 / 5), 0, 0, 0)); for (float o : { -.8f, .8f }) g.DrawString(t, -1, &f, RectF(x + o, y - 8.2f, w, 18.f), to_right ? &right : &left, &dark); }
         SolidBrush ink(c); g.DrawString(t, -1, &f, RectF(x, y - 9.f, w, 18.f), to_right ? &right : &left, &ink);
     };
     /* Two fonts side by side stand on the same line: `base` is where the digits rest. How far
@@ -204,59 +228,67 @@ inline void draw_static(Graphics& g, const cv_ghost::State& st, const cv_ghost::
     auto stand = [&](const wchar_t* t, const Font& f, float x, float base, float w, bool to_right, Color c) {
         StringFormat at(to_right ? &right : &left);
         at.SetLineAlignment(StringAlignmentNear);
-        SolidBrush ink(c); g.DrawString(t, -1, &f, RectF(x, (std::round(base * u) - float(up_of(f))) / u, w, f.GetSize() * 2.f), &at, &ink);
+        const float y = (std::round(base * u) - float(up_of(f))) / u;
+        if (shade) { SolidBrush dark(Color(BYTE(c.GetA() * 4 / 5), 0, 0, 0)); for (float o : { -.8f, .8f }) g.DrawString(t, -1, &f, RectF(x + o, y + .8f, w, f.GetSize() * 2.f), &at, &dark); }
+        SolidBrush ink(c); g.DrawString(t, -1, &f, RectF(x, y, w, f.GetSize() * 2.f), &at, &ink);
     };
-    auto rule = [&](float y) { Pen p(Color(255, 44, 46, 53), 1.f); g.DrawLine(&p, PointF(12.f, y), PointF(pw - 12.f, y)); };
+    auto rule = [&](float y) { Pen p(Color(170, 110, 80, 20), 1.f); g.DrawLine(&p, PointF(12.f, y), PointF(pw - 12.f, y)); };
 
     /* A long heading in another language gets smaller instead of being cut. */
     auto heading = [&](const wchar_t* t, float size, float x, float y, float w, bool to_right, Color c) {
         for (float px = size;; px -= .5f) {
-            Font f(&ui, px, FontStyleRegular, UnitPixel);
+            const auto f_p = make(px, false); const Font& f = *f_p;
             RectF m; g.MeasureString(t, -1, &f, PointF(0, 0), &left, &m);
             if (m.Width <= w || px <= 7.5f) { put(t, f, x, y, w, to_right, c); return std::min(m.Width, w); }
         }
     };
     /* What the big clock counts, over it. */
-    if (!s.wait_door) heading(gi::get(lang, s.practice_mode ? gi::HUD_COL_ROOM_TIME : gi::HUD_COL_TIME), 10.5f, 16.f, 38.5f, 130.f, false, dim);
+    if (!s.wait_door) heading(gi::get(lang, s.practice_mode ? gi::HUD_COL_ROOM_TIME : gi::HUD_COL_TIME), 10.5f, 16.f, 43.5f, 130.f, false, dim);
 
-    wchar_t head[96], visit[16] = L"";
-    if (s.key.visit > 1) std::swprintf(visit, 16, L" #%u", unsigned(s.key.visit));
-    std::swprintf(head, 96, L"%ls %02X%X0%ls", gi::get(lang, gi::HUD_COL_ROOM), unsigned(s.key.stage), unsigned(s.key.room), visit);
-    put(head, bold, 16.f, 18.f, 110.f, false, dim);
+    /* The room in a gold plate, as the menus' badges. */
+    {
+        wchar_t code[16], visit[16] = L"";
+        cv_ghost::room_name(code, s.key);
+        if (s.key.visit > 1) std::swprintf(visit, 16, L"#%u", unsigned(s.key.visit));
+        RectF m; g.MeasureString(gi::get(lang, gi::HUD_COL_ROOM), -1, &bold, PointF(0, 0), &left, &m);
+        const float label_w = std::min(m.Width, 60.f);
+        put(gi::get(lang, gi::HUD_COL_ROOM), bold, 16.f, 16.f, label_w + 4.f, false, cream);
+        g.MeasureString(code, -1, &room_font, PointF(0, 0), &left, &m);
+        const float x = 16.f + label_w + 7.f, w = m.Width + 11.f;
+        LinearGradientBrush plate(RectF(x, 7.f, w, 18.f), Color(255, 255, 240, 180), Color(255, 190, 143, 50), LinearGradientModeVertical);
+        GraphicsPath badge; cv_keycap::rounded(badge, x, 8.f, w, 16.f, 1.5f);
+        g.FillPath(&plate, &badge);
+        StringFormat mid(&left); mid.SetAlignment(StringAlignmentCenter);
+        SolidBrush ink(Color(255, 26, 18, 6));
+        g.DrawString(code, -1, &room_font, RectF(x, 7.4f, w + 1.f, 18.f), &mid, &ink);
+        if (visit[0]) put(visit, text, x + w + 5.f, 16.f, 34.f, false, dim);
+    }
     /* What goes on, with the red light of a recorder while something is being recorded for the ghost.
      * With a ghost it goes to the corner; without one, to the place of the bar. */
     const bool recording = !s.wait_door && !s.rerec_next && (s.rerec || !s.has_ref);
     if (recording || s.wait_door || s.rerec_next) {
         const wchar_t* status = gi::get(lang, s.wait_door ? gi::HUD_WAIT_DOOR : s.rerec_next ? gi::HUD_RERECORD_NEXT
                                             : !s.rerec ? gi::HUD_REC_FIRST : s.practice_mode ? gi::HUD_RERECORDING : gi::HUD_RERECORDING_ALL);
-        const Color ink = s.wait_door ? cream : s.rerec_next ? gold : green;
+        const Color ink = s.rerec_next ? gold : cream;
         const float light = recording ? 12.f : 0.f;
-        float x = 16.f, y = s.wait_door ? 64.f : 83.f;
-        if (s.has_ref) {
-            y = 18.f;
-            x = pw - 16.f - heading(status, 11.f, 112.f + light, y, pw - 128.f - light, true, ink) - light;
-        } else heading(status, 11.f, x + light, y, pw - 28.f - light, false, ink);
+        float x = 16.f, y = s.wait_door ? 64.f : 16.f;
+        if (!s.wait_door) x = pw - 14.f - heading(status, 11.f, 132.f + light, y, pw - 146.f - light, true, ink) - light;
+        else heading(status, 11.f, x + light, y, pw - 28.f - light, false, ink);
         if (recording) { SolidBrush b(red); g.FillEllipse(&b, RectF(x, y - 3.5f, 7.f, 7.f)); }
     }
 
-    /* The time to beat, right after its name. */
+    /* The time to beat: in the header; beside the clock while something is recorded for the first time. */
     if (!s.wait_door) {
-        Font big(&ui, 13.f, FontStyleRegular, UnitPixel), big_num(num.GetLastStatus() == Ok ? &num : &ui, 17.f, FontStyleBold, UnitPixel);
-        wchar_t t[32] = L"\u2014";
-        if (s.has_ref) time_text(t, s.ref_ms);
-        std::wstring name = gi::get(lang, s.has_ref && !s.ref_best ? gi::HUD_LAST : gi::HUD_BEST);
-        name += lang == 4 ? L"\u00A0:" : L":";   /* French puts a space before it */
-        if (lang == 9) name = L"\u202B" + name + L"\u202C";
-        const Color c = s.has_ref ? gold : dim;
-        RectF m; float x = 16.f;
-        if (lang == 9) {   /* Arabic reads from the right */
-            g.MeasureString(t, -1, &big_num, PointF(0, 0), &left, &m);
-            stand(t, big_num, x, 109.f, m.Width + 4.f, false, c); x += m.Width + 6.f;
-            stand(name.c_str(), big, x, 109.f, 150.f, false, cream);
-        } else {
-            g.MeasureString(name.c_str(), -1, &big, PointF(0, 0), &left, &m);
-            stand(name.c_str(), big, x, 109.f, m.Width + 4.f, false, cream); x += m.Width + 4.f;
-            stand(t, big_num, x, 109.f, pw - 16.f - x, false, c);
+        const wchar_t* name = gi::get(lang, s.has_ref && !s.ref_best ? gi::HUD_LAST : gi::HUD_BEST);
+        if (!s.has_ref) {
+            heading(name, 10.5f, 190.f, 58.f, pw - 206.f, true, dim);
+            put(L"\u2014", row_num, 190.f, 74.f, pw - 206.f, true, gold);
+        } else if (!recording && !s.rerec_next) {
+            const auto big_p = cv_port_ui::font(1, Role::BODY600, 15.f);
+            wchar_t t[32]; time_text(t, s.ref_ms);
+            RectF m; g.MeasureString(t, -1, big_p.get(), PointF(0, 0), &left, &m);
+            put(t, *big_p, pw - 18.f - m.Width, 16.f, m.Width + 4.f, false, gold);
+            heading(name, 10.5f, 142.f, 16.f, pw - 166.f - m.Width, true, dim);
         }
     }
 
@@ -264,16 +296,16 @@ inline void draw_static(Graphics& g, const cv_ghost::State& st, const cv_ghost::
     auto key_cap = [&](const std::wstring& key, float x, float y, float h, float size, BYTE ink_a, bool draw) {
         RectF m; float w = 0.f;
         for (;; size -= .5f) {
-            Font f(&ui, size, FontStyleBold, UnitPixel);
+            const auto f_p = make(size, true); const Font& f = *f_p;
             g.MeasureString(key.c_str(), -1, &f, PointF(0, 0), &left, &m);
             w = std::clamp(m.Width + 10.f, h + 2.f, 62.f);
             if (m.Width <= w - 6.f || size <= 7.f) break;
         }
         if (!draw) return w;
-        Font cap(&ui, size, FontStyleBold, UnitPixel);
+        const auto cap_p = make(size, true); const Font& cap = *cap_p;
         GraphicsPath under, face;
         cv_keycap::rounded(under, x, y, w, h, 3.5f); cv_keycap::rounded(face, x + 1.f, y + 1.f, w - 2.f, h - 3.2f, 2.6f);
-        SolidBrush dark(Color(ink_a, 88, 98, 112)), light(Color(ink_a, 234, 238, 243)), ink(Color(255, 28, 34, 42));
+        SolidBrush dark(Color(ink_a, 98, 106, 124)), light(Color(ink_a, 234, 238, 246)), ink(Color(255, 28, 34, 42));
         g.FillPath(&dark, &under); g.FillPath(&light, &face);
         StringFormat mid(StringFormat::GenericTypographic());
         mid.SetAlignment(StringAlignmentCenter); mid.SetLineAlignment(StringAlignmentCenter); mid.SetFormatFlags(StringFormatFlagsNoWrap);
@@ -292,12 +324,12 @@ inline void draw_static(Graphics& g, const cv_ghost::State& st, const cv_ghost::
         x += 6.f;
         float px = 11.5f;   /* a long word in another language gets smaller instead of being cut */
         for (; px > 8.5f; px -= .5f) {
-            Font f(&ui, px, FontStyleRegular, UnitPixel); RectF m;
+            const auto f_p = make(px, false); const Font& f = *f_p; RectF m;
             g.MeasureString(list[i].label, -1, &f, PointF(0, 0), &left, &m);
             if (m.Width <= end - x) break;
         }
-        Font f(&ui, px, FontStyleRegular, UnitPixel);
-        put(list[i].label, f, x, y + h * .5f - .5f, end - x + 2.f, false, Color(ink_a, 226, 218, 204));
+        const auto f_p = make(px, false); const Font& f = *f_p;
+        put(list[i].label, f, x, y + h * .5f - .5f, end - x + 2.f, false, Color(ink_a, 230, 236, 248));
     }
 
     /* While recording: from where to where, and when it counts. Else when the best changes by itself, and how to record again. */
@@ -338,7 +370,7 @@ inline void draw_static(Graphics& g, const cv_ghost::State& st, const cv_ghost::
                 return 0.f;
             };
             for (float px = 10.5f;; px -= .5f) {
-                Font f(&ui, px, FontStyleRegular, UnitPixel);
+                const auto f_p = make(px, false); const Font& f = *f_p;
                 RectF a, b;
                 g.MeasureString(one.c_str(), -1, &f, PointF(0, 0), &left, &a); g.MeasureString(two.c_str(), -1, &f, PointF(0, 0), &left, &b);
                 a.Width = one.empty() ? 0.f : ink_end(one, f, a.Width);
@@ -365,31 +397,33 @@ inline void draw_static(Graphics& g, const cv_ghost::State& st, const cv_ghost::
         for (int i = 0; i < hist_rows; ++i) {
             const auto& e = s.recent[start + size_t(i)];
             const float y = y0 + 37.5f + float(i) * 21.f;
-            wchar_t name[32], t[32];
-            if (e.key.visit > 1) std::swprintf(name, 32, L"%02X%X0 #%u", unsigned(e.key.stage), unsigned(e.key.room), unsigned(e.key.visit));
-            else std::swprintf(name, 32, L"%02X%X0", unsigned(e.key.stage), unsigned(e.key.room));
-            stand(name, text, 16.f, y, 62.f, false, cream);
+            wchar_t name[32], code[16], t[32];
+            cv_ghost::room_name(code, e.key);
+            if (e.key.visit > 1) std::swprintf(name, 32, L"%ls #%u", code, unsigned(e.key.visit));
+            else std::wcscpy(name, code);
+            stand(name, row_num, 16.f, y, 88.f, false, cream);
             time_text(t, e.room_ms);
             stand(t, row_num, 78.f, y, 76.f, true, cream);
             if (e.has_best) {
                 const Difference d = difference(e.delta_ms);
                 stand(d.text, row_num, 150.f, y, 58.f, true, e.is_new_best ? gold : d.rgb == kGreen ? green : d.rgb == kRed ? red : cream);
-            } else stand(L"NEW", bold, 150.f, y, 58.f, true, gold);
+            } else stand(gi::new_row(lang), bold, 150.f, y, 58.f, true, gold);
             time_text(t, e.total_ms);
             stand(t, row_num, 212.f, y, pw - 228.f, true, dim);
         }
         if (show_cur) {
             const float y = y0 + 37.5f + float(hist_rows) * 21.f;
             const float row_top = y - 14.5f;
-            SolidBrush hi_bg(Color(84, 34, 108, 198));
-            SolidBrush hi_bar(Color(255, 80, 214, 240));
+            SolidBrush hi_bg(Color(56, 255, 216, 106));
+            SolidBrush hi_bar(Color(255, 255, 216, 106));
             g.FillRectangle(&hi_bg, RectF(6.f, row_top, pw - 12.f, 20.f));
             g.FillRectangle(&hi_bar, RectF(6.f, row_top, 2.5f, 20.f));
-            const Color bright(255, 246, 248, 252);
-            wchar_t name[32], t[32];
-            if (s.key.visit > 1) std::swprintf(name, 32, L"%02X%X0 #%u", unsigned(s.key.stage), unsigned(s.key.room), unsigned(s.key.visit));
-            else std::swprintf(name, 32, L"%02X%X0", unsigned(s.key.stage), unsigned(s.key.room));
-            stand(name, bold, 16.f, y, 62.f, false, bright);
+            const Color bright(255, 255, 243, 200);
+            wchar_t name[32], code[16], t[32];
+            cv_ghost::room_name(code, s.key);
+            if (s.key.visit > 1) std::swprintf(name, 32, L"%ls #%u", code, unsigned(s.key.visit));
+            else std::wcscpy(name, code);
+            stand(name, row_num, 16.f, y, 88.f, false, bright);
             if (s.has_ref) {
                 time_text(t, s.ref_room_ms);
                 stand(t, row_num, 78.f, y, 76.f, true, cream);
@@ -404,15 +438,15 @@ inline void draw_static(Graphics& g, const cv_ghost::State& st, const cv_ghost::
 }
 
 /* Who is winning, over the difference. */
-inline void draw_side(Gdiplus::Graphics& g, const wchar_t* name, float w, uint32_t rgb, bool bold) {
+inline void draw_side(Gdiplus::Graphics& g, const wchar_t* name, float w, uint32_t rgb, bool bold, int lang) {
     using namespace Gdiplus;
     g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
-    FontFamily ui(L"Segoe UI");
     StringFormat f(StringFormat::GenericTypographic());
     f.SetFormatFlags(StringFormatFlagsNoWrap); f.SetAlignment(StringAlignmentFar); f.SetLineAlignment(StringAlignmentCenter);
     SolidBrush ink(Color(255, BYTE(rgb >> 16), BYTE(rgb >> 8), BYTE(rgb)));
     for (float px = 10.5f;; px -= .5f) {
-        Font font(&ui, px, bold ? FontStyleBold : FontStyleRegular, UnitPixel);
+        const auto font_p = cv_port_ui::font(lang, bold ? cv_port_ui::Role::BODY600 : cv_port_ui::Role::BODY500, px * (cv_port_ui::native_fonts(lang) ? 1.14f : 1.f));
+        const Font& font = *font_p;
         RectF m; g.MeasureString(name, -1, &font, PointF(0, 0), &f, &m);
         if (m.Width > w - 4.f && px > 7.5f) continue;
         g.DrawString(name, -1, &font, RectF(0, 0, w, 18.f), &f, &ink);
@@ -484,12 +518,12 @@ inline void box_quads(uint32_t width, uint32_t height, std::vector<rsx_ui_quad>&
     static std::vector<rsx_ui_quad> still, side[2];   /* and the name of the difference: ahead, behind */
     static std::string drawn;
     {
-        const char *eo = std::getenv("SRT_OPACITY"), *eb = std::getenv("SRT_BORDER"), *ep = std::getenv("CV_GHOST_PANEL_OPACITY");
+        const char *eo = std::getenv("SRT_OPACITY"), *eb = std::getenv("CV_GHOST_PANEL_BORDER") ? std::getenv("CV_GHOST_PANEL_BORDER") : std::getenv("SRT_BORDER"), *ep = std::getenv("CV_GHOST_PANEL_OPACITY");
         const auto& last = snap.recent.empty() ? cv_ghost::SplitHistoryEntry{} : snap.recent.back();
         char now[256];
-        std::snprintf(now, sizeof now, "%u %u %d %d %d%d%d%d%d%d%d%d %u %u %u %.2f %d %d %d %d %s %s %u%u%u %.3f %u %s %.3f",
+        std::snprintf(now, sizeof now, "%u %u %d %d %d%d%d%d%d%d%d%d %u %u.%u %u %.2f %d %d %d %d %s %s %u%u%u %.3f %u %s %.3f",
                       width, height, lang, rows, snap.two_ghosts, snap.practice_mode, snap.has_ref, snap.ref_best, snap.wait_door, snap.rerec, snap.rerec_next, snap.can_rerec,
-                      unsigned(snap.key.stage), unsigned(snap.key.room), unsigned(snap.key.visit), snap.ref_ms,
+                      unsigned(snap.key.stage), unsigned(snap.key.room), unsigned(snap.key.variant), unsigned(snap.key.visit), snap.ref_ms,
                       st.key_toggle, st.key_best_last, st.key_rerec, st.key_power, eo ? eo : "", eb ? eb : "",
                       unsigned(last.key.stage), unsigned(last.key.room), unsigned(last.key.visit), last.time_ms, unsigned(snap.recent.size()), ep ? ep : "", u);
         if (drawn != now) {
@@ -501,13 +535,13 @@ inline void box_quads(uint32_t width, uint32_t height, std::vector<rsx_ui_quad>&
             g.ScaleTransform(u, u);
             draw_static(g, st, snap, lang, rows, ph);
             g.Flush();
-            cv_ui_raster::raster(image, still, size_t(std::clamp(9000.f * u * u, 6000.f, 18000.f)));
+            cv_ui_raster::raster(image, still, size_t(std::clamp(9500.f * u * u, 6500.f, 19000.f)));
             for (int i = 0; i < 2; ++i) {
                 Bitmap name(int(std::ceil(146.f * u)), int(std::ceil(18.f * u)), PixelFormat32bppARGB);
                 Graphics gs(&name);
                 gs.Clear(Color(0, 0, 0, 0));
                 gs.ScaleTransform(u, u);
-                draw_side(gs, gi::get(lang, i ? gi::HUD_BEHIND : gi::HUD_AHEAD), 146.f, i ? kRed : kGreen, lang != 3 && lang != 10 && lang != 11);   /* small bold kanji and hangul smear */
+                draw_side(gs, gi::get(lang, i ? gi::HUD_BEHIND : gi::HUD_AHEAD), 146.f, i ? kRed : kGreen, lang != 3 && lang != 10 && lang != 11, lang);   /* small bold kanji and hangul smear */
                 gs.Flush();
                 side[i].clear();
                 cv_ui_raster::raster(name, side[i], 2500);
@@ -567,25 +601,31 @@ inline void box_quads(uint32_t width, uint32_t height, std::vector<rsx_ui_quad>&
     };
     wchar_t t[32]; time_text(t, snap.lrt_ms);
     if (snap.wait_door) return;
-    clock.put(out, t, cur_px + 15.f * u, cur_py + 61.f * u, kCream, 1.f);
+    int back = 88;
+    if (const char* e = std::getenv("CV_GHOST_PANEL_OPACITY"); e && *e) back = std::atoi(e);
+    else if (const char* e = std::getenv("SRT_OPACITY")) back = std::atoi(e);
+    const bool shade = back < 35;   /* hardly any background: a shadow under the numbers */
+    if (shade) clock.put(out, t, cur_px + 16.f * u, cur_py + 68.f * u, 0x000000u, .8f);
+    clock.put(out, t, cur_px + 15.f * u, cur_py + 66.5f * u, kCream, 1.f);
     if (!snap.has_ref) return;
     const float len = gi::PANEL_W - 32.f;
-    rect(16.f, 83.f, len, 4.f, 0x2C2E35u);
+    rect(16.f, 87.f, len, 3.5f, 0x2A3146u);
     if (snap.has_delta) {
         const Difference d = shown_difference(true, snap.delta_ms);
-        diff.put(out, d.text, cur_px + (gi::PANEL_W - 15.f) * u - diff.width(d.text), cur_py + 61.f * u + clock.half - diff.half, d.rgb, 1.f);
-        rect(0.f, 12.f, 3.f, 75.f, d.rgb);
+        const float dx = cur_px + (gi::PANEL_W - 15.f) * u - diff.width(d.text), dy = cur_py + 66.5f * u + clock.half - diff.half;
+        if (shade) diff.put(out, d.text, dx + u, dy + 1.5f * u, 0x000000u, .8f);
+        diff.put(out, d.text, dx, dy, d.rgb, 1.f);
         if (d.rgb != kWhite)
-            for (auto q : side[d.rgb == kRed]) { q.x += cur_px + std::round((gi::PANEL_W - 162.f) * u); q.y += cur_py + std::round(29.5f * u); out.push_back(q); }
+            for (auto q : side[d.rgb == kRed]) { q.x += cur_px + std::round((gi::PANEL_W - 162.f) * u); q.y += cur_py + std::round(34.5f * u); out.push_back(q); }
     }
-    if (snap.on_route) rect(16.f, 83.f, len * std::clamp(snap.player_part, 0.f, 1.f), 4.f, 0xC8C0B2u);
-    rect(16.f + len * std::clamp(snap.ghost_part, 0.f, 1.f) - 2.f, 80.f, 4.f, 10.f, 0x50D6F0u);
+    if (snap.on_route) rect(16.f, 87.f, len * std::clamp(snap.player_part, 0.f, 1.f), 3.5f, 0xE3B84Eu);
+    rect(16.f + len * std::clamp(snap.ghost_part, 0.f, 1.f) - 1.5f, 83.5f, 3.f, 10.f, 0xE6ECF8u);
     /* LiveSplit-style live +delay on the highlighted current split once past the ghost's door time. */
     if (show_cur && snap.lrt_ms > snap.ref_ms + 50.f) {
         static Glyphs row_diff;
         row_diff.build(12.5f * u, 110);
         const Difference d = difference(snap.lrt_ms - snap.ref_ms);
-        const float ry = gi::PANEL_TIMES + 37.5f + float(hist_rows) * 21.f - 4.5f;
+        const float ry = gi::PANEL_TIMES + 37.5f + float(hist_rows) * 21.f - 5.3f;
         row_diff.put(out, d.text, cur_px + 208.f * u - row_diff.width(d.text), cur_py + ry * u, d.rgb, 1.f);
     }
 }

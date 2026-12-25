@@ -25,8 +25,8 @@ void perf_overlay_frame(void);
  * NULL / 0 when it is off. Valid until the next call. */
 const rsx_ui_quad* perf_overlay_quads(uint32_t w, uint32_t h, uint32_t* count);
 /* A short notice in the bottom-right corner (about two seconds), drawn
- * whether or not the overlay is on: a green dot when on is set, a grey ring
- * otherwise. Any thread. */
+ * whether or not the overlay is on: on: 1 a green tick, 0 a grey
+ * "off" sign, 2 a camera, 3 a clock, -1 a red cross (it failed). Any thread. */
 void perf_overlay_toast(const wchar_t* text, int on);
 #ifdef __cplusplus
 }

@@ -1,3 +1,9 @@
+NEW IN v3.0.0
+Much higher frame rate (2 to 2.6 times v2.9.5 in the scenes measured at 1080p), with the same picture and less CPU work.
+Launcher, RECOMP SETTINGS, skins screen and Speedrun Ghost panel redesigned. Frozen enemies cheat. Included skins at half the size.
+Fixed: inventory stuck after the briefcase document, short freezes, black screen in some rooms and movies cut at the end.
+In the Japanese version, the title and OPTION menus can be shown in Brazilian Portuguese. Full list in CHANGELOG.md.
+
 NEW IN v1.5.0
 Native 60 FPS smoothing now supports EU/US/JP automatically when you select 60 FPS. Inventory opening, tabs, inspection and files are smoother; backgrounds remain stable when equipping and unequipping. FSR 3.1 Frame Generation can run alongside this smoothing, with output up to 120 displayed FPS in compatible scenes.
 Fixed European door-animation skipping. Recomp Settings is visible and reorganized; the appearance preview is lighter. Depth of field remains optional with a help description. Confirmation/input and play-time handling are improved.

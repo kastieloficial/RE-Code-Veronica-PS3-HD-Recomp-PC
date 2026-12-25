@@ -68,6 +68,7 @@ struct Sample {
 struct RoomKey {
     uint8_t stage = 0xFF, room = 0xFF;
     uint8_t prev_stage = 0xFF, prev_room = 0xFF;
+    uint8_t variant = 0; /* only for the name on screen: never compared nor saved */
     uint16_t visit = 0; /* rooms: 0, or a starting spot (see settle_start); stretches: 1..N = visit since the start */
 
     bool operator<(const RoomKey& o) const {
@@ -78,6 +79,11 @@ struct RoomKey {
         return visit < o.visit;
     }
 };
+
+/* The room as the F7 maps write it: area, room in decimal, variant (RM_0100). */
+inline void room_name(wchar_t (&t)[16], const RoomKey& k) {
+    std::swprintf(t, 16, L"RM_%u%02u%u", (unsigned)k.stage, (unsigned)k.room, (unsigned)k.variant);
+}
 
 struct RoomGhost {
     RoomKey key{};
@@ -323,7 +329,15 @@ static bool pack_ghost(const RoomGhost& g, std::vector<uint8_t>& comp) {
     return g.valid() && zlib_compress_buf(reinterpret_cast<const uint8_t*>(g.samples.data()), g.samples.size() * sizeof(Sample), comp);
 }
 
+/* These files are read and written by the thread that draws: a slow or sleeping disk stops the picture. Logged when it does. */
+struct SlowDisk {
+    const char* what; const char* path; ULONGLONG t0 = GetTickCount64();
+    SlowDisk(const char* w, const char* p) : what(w), path(p) {}
+    ~SlowDisk() { const ULONGLONG ms = GetTickCount64() - t0; if (ms >= 50) std::fprintf(stderr, "[GHOST] slow disk: %s took %llu ms (%s)\n", what, (unsigned long long)ms, path); }
+};
+
 static bool write_ghost(const char* path, const RoomGhost& g, const std::vector<uint8_t>& comp) {
+    const SlowDisk timing("write", path);
     FILE* f = std::fopen(path, "wb");
     if (!f) return false;
     const uint32_t magic = 0x48475643u; /* 'CVGH' */
@@ -346,6 +360,7 @@ static bool write_ghost(const char* path, const RoomGhost& g, const std::vector<
 }
 
 static bool read_ghost(const char* path, const RoomKey& k, RoomGhost& out) {
+    const SlowDisk timing("read", path);
     out = {};
     FILE* f = std::fopen(path, "rb");
     if (!f) return false;
@@ -892,8 +907,9 @@ static void finish_and_save_room(State& st, uint8_t to_stage, uint8_t to_room) {
     wchar_t diff[64] = L"";
     if (again) std::swprintf(diff, 64, L"  \u00B7  %ls", words(cv_ghost_i18n::HUD_REREC_DONE));   /* F11 did its job, faster or not */
     else if (had_best) std::swprintf(diff, 64, L"  (%ls%.2fs)", mine < old_best ? L"-" : L"+", std::fabs(mine - old_best) / 1000.0f);
-    std::swprintf(msg, 144, L"Ghost RM-%02X%X0%ls: %.2fs%ls", (unsigned)st.cur_key.stage, (unsigned)st.cur_key.room, visit, mine / 1000.0f, diff);
-    if (!st.hidden) perf_overlay_toast(msg, is_new_best || again ? 1 : 0);
+    wchar_t room_text[16]; room_name(room_text, st.cur_key);
+    std::swprintf(msg, 144, L"Ghost  \u00B7  %ls%ls: %.2fs%ls", room_text, visit, mine / 1000.0f, diff);
+    if (!st.hidden) perf_overlay_toast(msg, is_new_best || again ? 1 : 3);
     if (again) st.rerec = false;
 }
 
@@ -1218,6 +1234,7 @@ inline void tick_and_draw(uint32_t width, uint32_t height, std::vector<rsx_ui_qu
         RoomKey k{};
         k.stage = stage;
         k.room = room;
+        k.variant = (uint8_t)(vm_read8(CV_SRT_ROOM + 2u) & 15u);
         k.prev_stage = st.prev_stage;
         k.prev_room  = st.prev_room;
         const uint32_t map_id = ((uint32_t)stage << 24) | ((uint32_t)room << 16) |

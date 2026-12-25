@@ -1040,7 +1040,7 @@ LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp) {
             // Closed with items queued: the game, running again, puts them in
             // on its next frame; say so in its corner, then stop looking.
             const auto done=cv_items::outcomes(view.serial);
-            if(!done.empty()){bool ok;perf_overlay_toast(summary(view.language,done,ok).c_str(),ok);}
+            if(!done.empty()){bool ok;{const auto words=summary(view.language,done,ok);perf_overlay_toast(words.c_str(),ok?1:-1);}}
             if(!cv_items::pending()||GetTickCount64()>=closed_at+5000)KillTimer(h,1);
             return 0;
         }

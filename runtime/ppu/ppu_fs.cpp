@@ -13,6 +13,7 @@
  * Context-aware HLE: guest pointers (path, buffers, out params) are read/written
  * through vm_base in big-endian.
  */
+#include "../../libs/video/rsx_getenv_cache.h"   /* getenv() answers once per call site: these paths run thousands of times a second */
 #include "ppu_recomp.h"      /* ppu_context */
 #include "../../libs/filesystem/edat.h"
 #include "../../libs/filesystem/vfs_overlay.h"
@@ -158,6 +159,8 @@ static void host_path(char* out, size_t cap, const char* guest)
 #define FS_MAX 256
 static FILE* g_files[FS_MAX];
 static uint8_t g_fd_usm[FS_MAX];
+#include <intrin.h>
+static char    g_fd_host[FS_MAX][512];   /* and the file on this PC */
 static char    g_fd_path[FS_MAX][192];   /* guest path per fd (diagnostics) */   /* 1 if this fd is an open .usm movie (read tracker) */
 static DIR*  g_dirs[FS_MAX];
 static char  g_dir_path[FS_MAX][1024];   /* host path per open dir (for readdir stat) */
@@ -243,6 +246,7 @@ static void cellFsOpen(ppu_context* ctx)
      * streaming layer opens a file and never reads it (You Don't Know Jack's
      * movies) is diagnosed from the opener: its sibling read path is the one
      * that is not running. */
+    if (fd >= 0 && fd < FS_MAX) snprintf(g_fd_host[fd], sizeof g_fd_host[fd], "%s", hpath);
     if (fd >= 0 && fd < FS_MAX) { strncpy(g_fd_path[fd], gpath, sizeof g_fd_path[fd]-1); g_fd_path[fd][sizeof g_fd_path[fd]-1]=0; }
     { char who[64] = "?";
       if (getenv("FS_CALLER")) { ppu_guest_caller(who, sizeof who);
@@ -393,6 +397,37 @@ static inline void fs_prefault(uint32_t buf, uint64_t len)
     p[len - 1] = p[len - 1];
 }
 
+/* The last reads, so a title that refuses a file ("installation is corrupted":
+ * its own checksum of the block failed) can be told what differs: the file is
+ * read again and compared with what guest memory holds now. */
+struct FsReadNote { char path[192]; char host[512]; long pos; uint32_t buf, n; };
+static FsReadNote g_read_notes[64];
+static volatile long g_read_note_n;
+extern "C" void ps3_fs_explain_corrupt(void)
+{
+    static uint8_t now[0x20000];
+    const long last = g_read_note_n;
+    for (long k = last > 64 ? last - 64 : 0; k < last; k++) {
+        const FsReadNote r = g_read_notes[k & 63];
+        fprintf(stderr, "[fs-check] #%ld '%s' at 0x%lX, 0x%X bytes -> 0x%08X", k, strrchr(r.path, '/') ? strrchr(r.path, '/') + 1 : r.path, r.pos, r.n, r.buf);
+        FILE* f = fopen(r.host, "rb");
+        if (!f) { fprintf(stderr, ": cannot reopen\n"); continue; }
+        uint32_t bad = 0, first = 0, end = 0;
+        fseek(f, r.pos, SEEK_SET);
+        for (uint32_t o = 0; o < r.n;) {
+            const size_t got = fread(now, 1, r.n - o < sizeof now ? r.n - o : sizeof now, f);
+            if (!got) break;
+            for (size_t i = 0; i < got; i++) if (now[i] != vm_base[r.buf + o + i]) { if (!bad) first = o + (uint32_t)i; bad++; end = o + (uint32_t)i; }
+            o += (uint32_t)got;
+        }
+        fclose(f);
+        fprintf(stderr, bad ? ": %u bytes differ, 0x%08X..0x%08X:" : ": same", bad, r.buf + first, r.buf + end);
+        if (bad) for (int i = 0; i < 48; i++) fprintf(stderr, "%s%02X", i % 4 ? "" : " ", vm_base[r.buf + (first & ~15u) + i]);
+        fprintf(stderr, "\n");
+    }
+    fflush(stderr);
+}
+
 static void cellFsRead(ppu_context* ctx)
 {
     int fd          = (int)(uint32_t)ctx->gpr[3];
@@ -405,6 +440,11 @@ static void cellFsRead(ppu_context* ctx)
     if (ppu_vm_size && (uint64_t)buf + nbytes > ppu_vm_size) nbytes = ppu_vm_size - buf;
     fs_prefault(buf, nbytes);
     size_t n = fread(vm_base + buf, 1, (size_t)nbytes, g_files[fd]);   /* raw bytes, no swap */
+    if (n) {
+        FsReadNote& r = g_read_notes[(_InterlockedIncrement(&g_read_note_n) - 1) & 63];
+        snprintf(r.path, sizeof r.path, "%s", g_fd_path[fd]); snprintf(r.host, sizeof r.host, "%s", g_fd_host[fd]);
+        r.pos = ftell(g_files[fd]) - (long)n; r.buf = buf; r.n = (uint32_t)n;
+    }
     if (n && g_fd_path[fd][0]) ps3_audio_track_read(g_fd_path[fd], buf, (uint64_t)n);   /* sound/ files: voice or music */
     /* PS3_FSLOG_EOF=<fd>,<bytes>: report end-of-file past <bytes> on one descriptor.
      * The intro cinematic is 28 seconds and this port renders it at a few frames

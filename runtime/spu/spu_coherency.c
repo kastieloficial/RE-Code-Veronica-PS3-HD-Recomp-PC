@@ -10,6 +10,7 @@
  * on every PPU store.
  */
 
+#include "../../libs/video/rsx_getenv_cache.h"   /* getenv() answers once per call site: these paths run thousands of times a second */
 #include <stdlib.h>
 #include "spu_coherency.h"
 

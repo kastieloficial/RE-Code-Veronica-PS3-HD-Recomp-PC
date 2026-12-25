@@ -6,6 +6,7 @@ extern "C" {
 /* All calls belong to the render thread. Disabled mode allocates nothing.
  * begin is called only after the host graphics fence has completed. */
 int rsx_fsr31_requested(void);
+int rsx_fsr31_overlap(void);   /* 1 = a real frame may be recorded while the GPU draws the one before */
 int rsx_fsr31_swapchain(void* device,void* queue,void* factory,void* hwnd,void* desc,void** output);
 void rsx_fsr31_wait(void);
 void rsx_fsr31_capture_next(void);

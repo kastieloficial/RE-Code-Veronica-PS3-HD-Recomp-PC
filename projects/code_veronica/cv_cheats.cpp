@@ -18,6 +18,16 @@ extern "C" void cv_cheats_set(bool health,bool ammo,bool one_hit) {
     const unsigned before=cv_cheats_flags.exchange(next,std::memory_order_relaxed);
     if(before!=next)std::fprintf(stderr,"[CHEATS %s] health=%u ammo=%u one_hit=%u\n",CV_TITLE_ID,unsigned(health),unsigned(ammo),unsigned(one_hit));
 }
+static std::atomic<int> freeze_armed{0},freeze_live{0};
+extern "C" void cv_freeze_arm(bool armed) {   // only a change of the switch resets what the shortcut chose
+    if(freeze_armed.exchange(armed)==int(armed))return;
+    freeze_live=armed;std::fprintf(stderr,"[CHEATS %s] frozen_enemies=%d\n",CV_TITLE_ID,int(armed));
+}
+extern "C" int cv_freeze_toggle() {
+    if(!freeze_armed)return -1;
+    const int on=!freeze_live;freeze_live=on;std::fprintf(stderr,"[CHEATS %s] frozen_enemies=%d (key)\n",CV_TITLE_ID,on);return on;
+}
+extern "C" int cv_freeze_on() {return freeze_live.load(std::memory_order_relaxed);}
 namespace {
 int character() {
     if(!vm_base)return -1;

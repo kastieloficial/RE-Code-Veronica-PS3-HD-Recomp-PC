@@ -22,6 +22,7 @@ API(void,av_packet_free,(AVPacket**));
 API(void,av_packet_unref,(AVPacket*));
 API(int,av_new_packet,(AVPacket*,int));
 API(int,avcodec_send_packet,(AVCodecContext*,const AVPacket*));
+API(void,avcodec_flush_buffers,(AVCodecContext*));
 API(int,avcodec_receive_frame,(AVCodecContext*,AVFrame*));
 API(AVFrame*,av_frame_alloc,(void));
 API(void,av_frame_free,(AVFrame**));
@@ -38,7 +39,7 @@ static BOOL CALLBACK load_ffmpeg(PINIT_ONCE init,PVOID param,PVOID* out)
  HMODULE a=LoadLibraryW(L"avutil-59.dll"),c=LoadLibraryW(L"avcodec-61.dll"),s=LoadLibraryW(L"swscale-8.dll");
  if(!a||!c||!s){fprintf(stderr,"[cellVdec] FFmpeg DLL load failed: %lu\n",GetLastError());return TRUE;}
 #define LOAD(lib,name) f_##name=(void*)GetProcAddress(lib,#name); if(!f_##name)return TRUE
- LOAD(c,avcodec_version);LOAD(c,avcodec_find_decoder);LOAD(c,avcodec_alloc_context3);LOAD(c,avcodec_open2);LOAD(c,avcodec_free_context);
+ LOAD(c,avcodec_flush_buffers);LOAD(c,avcodec_version);LOAD(c,avcodec_find_decoder);LOAD(c,avcodec_alloc_context3);LOAD(c,avcodec_open2);LOAD(c,avcodec_free_context);
  LOAD(c,av_parser_init);LOAD(c,av_parser_close);LOAD(c,av_parser_parse2);LOAD(c,av_packet_alloc);LOAD(c,av_packet_free);LOAD(c,av_packet_unref);LOAD(c,av_new_packet);LOAD(c,avcodec_send_packet);LOAD(c,avcodec_receive_frame);
  LOAD(a,av_frame_alloc);LOAD(a,av_frame_free);LOAD(a,av_frame_unref);
  LOAD(s,sws_getContext);LOAD(s,sws_freeContext);LOAD(s,sws_scale);
@@ -46,10 +47,14 @@ static BOOL CALLBACK load_ffmpeg(PINIT_ONCE init,PVOID param,PVOID* out)
  loaded=(f_avcodec_version()>>16)==61;return TRUE;
 }
 #define Q 64
+/* Once the movie's last unit is in, nothing waits for room any more: the rest is decoded at once and stays here until the player takes it. */
+#define QCAP 512
+#define ACAP 256
+volatile LONG g_cv_movie_pictures;   /* pictures handed to the player: the present limiter follows the movie's rhythm */
 /* Read once: getenv walks the environment, and these sit on per-picture paths. */
 static int env_flag(const char* name,int* cache){if(*cache<0)*cache=getenv(name)?1:0;return *cache;}
 static int s_av_trace=-1,s_pace_trace=-1,s_capture=-1;
-struct CvVideoDecoder {AVCodecContext* ctx;AVCodecParserContext* parser;AVFrame* frames[Q];u64 pts[Q],user[Q];u8 itemSeen[Q];unsigned read,write;u64 nextPts;int continuous,timelineStarted;volatile LONG stopping;SRWLOCK lock;CONDITION_VARIABLE space;struct SwsContext* scaler;int scaler_w,scaler_h,scaler_fmt;u32 scaler_out;u64 shown,firstPts;ULONGLONG started,lastLog;};
+struct CvVideoDecoder {AVCodecContext* ctx;AVCodecParserContext* parser;AVFrame* frames[QCAP];u64 pts[QCAP],user[QCAP];u8 itemSeen[QCAP];unsigned read,write;volatile LONG ending;u64 nextPts;int continuous,timelineStarted;volatile LONG stopping;SRWLOCK lock;CONDITION_VARIABLE space;struct SwsContext* scaler;int scaler_w,scaler_h,scaler_fmt;u32 scaler_out;u64 shown,firstPts;ULONGLONG started,lastLog;};
 CvVideoDecoder* cv_video_open(u32 codec)
 {
  InitOnceExecuteOnce(&once,load_ffmpeg,NULL,NULL);if(!loaded)return NULL;
@@ -64,20 +69,31 @@ CvVideoDecoder* cv_video_open(u32 codec)
  fprintf(stderr,"[cellVdec] FFmpeg decoder opened codec=%u\n",codec);return d;
 }
 void cv_video_close(CvVideoDecoder* d)
-{if(!d)return;for(unsigned i=0;i<Q;i++)if(d->frames[i])f_av_frame_free(&d->frames[i]);if(d->scaler)f_sws_freeContext(d->scaler);if(d->parser)f_av_parser_close(d->parser);if(d->ctx)f_avcodec_free_context(&d->ctx);free(d);}
+{if(!d)return;for(unsigned i=0;i<QCAP;i++)if(d->frames[i])f_av_frame_free(&d->frames[i]);if(d->scaler)f_sws_freeContext(d->scaler);if(d->parser)f_av_parser_close(d->parser);if(d->ctx)f_avcodec_free_context(&d->ctx);free(d);}
 void cv_video_stop(CvVideoDecoder* d)
 {if(!d)return;InterlockedExchange(&d->stopping,1);AcquireSRWLockExclusive(&d->lock);WakeAllConditionVariable(&d->space);ReleaseSRWLockExclusive(&d->lock);}
+/* The last unit was given: decode without waiting for room (the worker calls cv_video_finish after it). */
+void cv_video_ending(CvVideoDecoder* d)
+{if(!d)return;InterlockedExchange(&d->ending,1);AcquireSRWLockExclusive(&d->lock);WakeAllConditionVariable(&d->space);ReleaseSRWLockExclusive(&d->lock);}
 void cv_video_reset_pacing(CvVideoDecoder* d)
-{if(!d)return;InterlockedExchange(&d->stopping,0);AcquireSRWLockExclusive(&d->lock);d->shown=0;d->started=0;d->timelineStarted=0;d->nextPts=0;d->lastLog=0;ReleaseSRWLockExclusive(&d->lock);}
+{if(!d)return;
+ if(InterlockedExchange(&d->ending,0)){   /* a finished movie: the next one starts from a clean decoder */
+  enum AVCodecID id=d->ctx->codec_id;
+  f_avcodec_flush_buffers(d->ctx);f_av_parser_close(d->parser);d->parser=f_av_parser_init(id);
+  AcquireSRWLockExclusive(&d->lock);
+  while(d->read!=d->write){unsigned i=d->read++%QCAP;f_av_frame_free(&d->frames[i]);}
+  ReleaseSRWLockExclusive(&d->lock);
+ }
+InterlockedExchange(&d->stopping,0);AcquireSRWLockExclusive(&d->lock);d->shown=0;d->started=0;d->timelineStarted=0;d->nextPts=0;d->lastLog=0;ReleaseSRWLockExclusive(&d->lock);}
 static int receive(CvVideoDecoder* d,u64 pts,u64 user,void (*notify)(void*),void* opaque)
 {
  int count=0;
  for(;;){AVFrame* f=f_av_frame_alloc();if(!f)return -1;int ret=f_avcodec_receive_frame(d->ctx,f);
  if(ret<0){f_av_frame_free(&f);return count;}
  AcquireSRWLockExclusive(&d->lock);
- while(d->write-d->read>=Q&&!InterlockedCompareExchange(&d->stopping,0,0))SleepConditionVariableSRW(&d->space,&d->lock,INFINITE,0);
+ while(d->write-d->read>=(d->ending?QCAP:Q)&&!InterlockedCompareExchange(&d->stopping,0,0))SleepConditionVariableSRW(&d->space,&d->lock,INFINITE,0);
  if(InterlockedCompareExchange(&d->stopping,0,0)){ReleaseSRWLockExclusive(&d->lock);f_av_frame_free(&f);return -1;}
- unsigned slot=d->write++%Q;d->frames[slot]=f;d->itemSeen[slot]=0;d->pts[slot]=d->continuous||f->best_effort_timestamp==AV_NOPTS_VALUE?d->nextPts:(u64)f->best_effort_timestamp;
+ unsigned slot=d->write++%QCAP;d->frames[slot]=f;d->itemSeen[slot]=0;d->pts[slot]=d->continuous||f->best_effort_timestamp==AV_NOPTS_VALUE?d->nextPts:(u64)f->best_effort_timestamp;
  d->nextPts=d->pts[slot]+(d->ctx->framerate.num ? (90000ull*d->ctx->framerate.den/d->ctx->framerate.num):3003);d->user[slot]=user;
  ReleaseSRWLockExclusive(&d->lock);count++;
  if(env_flag("CV_AV_TRACE",&s_av_trace))fprintf(stderr,"[cellVdec] REAL_PICTURE %dx%d pts=%llu\n",f->width,f->height,(unsigned long long)d->pts[slot]);
@@ -104,15 +120,29 @@ int cv_video_decode(CvVideoDecoder* d,const u8* data,u32 size,u64 pts,u64 user,v
  }
  free(copy);return pictures;
 }
+/* After the movie's last unit: the picture still held by the parser and the ones the decoder keeps for reordering. */
+int cv_video_finish(CvVideoDecoder* d,u64 user,void (*notify)(void*),void* opaque)
+{
+ static const u8 none[AV_INPUT_BUFFER_PADDING_SIZE]={0};
+ u8* packet_data=NULL;int packet_size=0,ret=0;
+ f_av_parser_parse2(d->parser,d->ctx,&packet_data,&packet_size,none,0,AV_NOPTS_VALUE,AV_NOPTS_VALUE,0);
+ if(packet_size>0){AVPacket* pkt=f_av_packet_alloc();
+  if(pkt&&f_av_new_packet(pkt,packet_size)>=0){memcpy(pkt->data,packet_data,packet_size);pkt->pts=d->parser->pts;pkt->dts=d->parser->dts;
+   if(f_avcodec_send_packet(d->ctx,pkt)>=0)ret=receive(d,AV_NOPTS_VALUE,user,notify,opaque);}
+  if(pkt)f_av_packet_free(&pkt);
+ }
+ if(ret>=0&&f_avcodec_send_packet(d->ctx,NULL)>=0){const int more=receive(d,AV_NOPTS_VALUE,user,notify,opaque);if(more>0)ret+=more;}
+ return ret;
+}
 /* Metadata is consumed independently of the picture queue. A player may
  * fetch several items before requesting any output pixels. */
 int cv_video_peek(CvVideoDecoder* d,u16* w,u16* h,u64* pts,u64* user,u32* frameRate,u32* pictureType)
 {
  AcquireSRWLockExclusive(&d->lock);
  unsigned n=d->read;
- while(n!=d->write&&d->itemSeen[n%Q])n++;
+ while(n!=d->write&&d->itemSeen[n%QCAP])n++;
  if(n==d->write){ReleaseSRWLockExclusive(&d->lock);return 0;}
- unsigned i=n%Q;d->itemSeen[i]=1;
+ unsigned i=n%QCAP;d->itemSeen[i]=1;
  *w=(u16)d->frames[i]->width;*h=(u16)d->frames[i]->height;*pts=d->pts[i];*user=d->user[i];
  *pictureType=(u32)d->frames[i]->pict_type;
  int num=d->ctx->framerate.num,den=d->ctx->framerate.den;
@@ -124,7 +154,7 @@ int cv_video_picture(CvVideoDecoder* d,u32 format,u8 alpha,u8* dst)
 {
  if(format>3)return -1;
  AcquireSRWLockExclusive(&d->lock);if(d->read==d->write){ReleaseSRWLockExclusive(&d->lock);return 0;}
- unsigned i=d->read++%Q;
+ unsigned i=d->read++%QCAP;InterlockedIncrement(&g_cv_movie_pictures);
  if(env_flag("CV_VIDEO_PACE_TRACE",&s_pace_trace)){
    ULONGLONG now=GetTickCount64();if(!d->started){d->started=now;d->firstPts=d->pts[i];}
    d->shown++;
@@ -158,7 +188,7 @@ struct CvAudioDecoder {
  AVCodecContext* ctx;
  u8* pending; size_t size;
  u64 nextPts;int continuous,timelineStarted;
- CvPcmFrame frames[64]; unsigned read,write;
+ CvPcmFrame frames[ACAP]; unsigned read,write;volatile LONG ending;
  SRWLOCK lock; CONDITION_VARIABLE space;
  volatile LONG stopping;
 };
@@ -170,12 +200,21 @@ CvAudioDecoder* cv_audio_open(void)
 }
 void cv_audio_stop(CvAudioDecoder* d)
 {if(!d)return;InterlockedExchange(&d->stopping,1);AcquireSRWLockExclusive(&d->lock);WakeAllConditionVariable(&d->space);ReleaseSRWLockExclusive(&d->lock);}
+void cv_audio_ending(CvAudioDecoder* d)
+{if(!d)return;InterlockedExchange(&d->ending,1);AcquireSRWLockExclusive(&d->lock);WakeAllConditionVariable(&d->space);ReleaseSRWLockExclusive(&d->lock);}
 void cv_audio_reset(CvAudioDecoder* d)
-{if(!d)return;InterlockedExchange(&d->stopping,0);}
+{if(!d)return;
+ if(InterlockedExchange(&d->ending,0)){   /* a finished movie: nothing of it goes into the next one */
+  AcquireSRWLockExclusive(&d->lock);
+  while(d->read!=d->write){unsigned i=d->read++%ACAP;f_av_frame_free(&d->frames[i].frame);}
+  ReleaseSRWLockExclusive(&d->lock);
+  d->size=0;d->timelineStarted=0;d->nextPts=0;if(d->ctx)f_avcodec_flush_buffers(d->ctx);
+ }
+ InterlockedExchange(&d->stopping,0);}
 void cv_audio_close(CvAudioDecoder* d)
 {
  if(!d)return;
- for(unsigned i=0;i<64;i++)if(d->frames[i].frame)f_av_frame_free(&d->frames[i].frame);
+ for(unsigned i=0;i<ACAP;i++)if(d->frames[i].frame)f_av_frame_free(&d->frames[i].frame);
  if(d->ctx)f_avcodec_free_context(&d->ctx);free(d->pending);free(d);
 }
 int cv_audio_decode(CvAudioDecoder* d,const u8* data,u32 size,u64 pts,u64 user,void (*notify)(void*),void* arg)
@@ -213,9 +252,9 @@ int cv_audio_decode(CvAudioDecoder* d,const u8* data,u32 size,u64 pts,u64 user,v
    AcquireSRWLockExclusive(&d->lock);
    /* A full queue waits for the game to consume PCM; a skipped movie never
     * will, so cv_audio_stop must be able to end the wait. */
-   while(d->write-d->read>=64&&!InterlockedCompareExchange(&d->stopping,0,0))SleepConditionVariableSRW(&d->space,&d->lock,INFINITE,0);
+   while(d->write-d->read>=(d->ending?ACAP:Q)&&!InterlockedCompareExchange(&d->stopping,0,0))SleepConditionVariableSRW(&d->space,&d->lock,INFINITE,0);
    if(InterlockedCompareExchange(&d->stopping,0,0)){ReleaseSRWLockExclusive(&d->lock);f_av_frame_free(&f);return -1;}
-   unsigned i=d->write++%64;d->frames[i].frame=f;
+   unsigned i=d->write++%ACAP;d->frames[i].frame=f;
    d->frames[i].info=(CvPcmInfo){f->nb_samples,f->ch_layout.nb_channels,rate,bytes,d->nextPts,user};
    d->nextPts+=(90000ull*f->nb_samples)/rate;
    ReleaseSRWLockExclusive(&d->lock);
@@ -229,14 +268,14 @@ int cv_audio_decode(CvAudioDecoder* d,const u8* data,u32 size,u64 pts,u64 user,v
 int cv_audio_peek(CvAudioDecoder* d,CvPcmInfo* info)
 {
  AcquireSRWLockShared(&d->lock);int has=d->read!=d->write;
- if(has)*info=d->frames[d->read%64].info;
+ if(has)*info=d->frames[d->read%ACAP].info;
  ReleaseSRWLockShared(&d->lock);return has;
 }
 int cv_audio_pcm(CvAudioDecoder* d,u32 bw,u8* dst,int consume)
 {
  AcquireSRWLockExclusive(&d->lock);
  if(d->read==d->write){ReleaseSRWLockExclusive(&d->lock);return 0;}
- unsigned i=d->read%64;AVFrame* f=d->frames[i].frame;
+ unsigned i=d->read%ACAP;AVFrame* f=d->frames[i].frame;
  if(dst){
   unsigned word=bw&127;if(word!=2&&word!=3&&word!=4){ReleaseSRWLockExclusive(&d->lock);return -1;}
   const int volume=ps3_audio_gain_percent(2);   /* movies are spoken: Voices */

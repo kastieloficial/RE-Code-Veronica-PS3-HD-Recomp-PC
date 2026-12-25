@@ -225,7 +225,7 @@ void cv_title_return_toggle(int language,int opening_input) {
     if(cv_title_return_visible()){cv_title_return_close();return;}
     const rules::Verdict verdict=rules::evaluate(read_state());
     if(!rules::allowed(verdict)) {
-        perf_overlay_toast(text(language,tr::BLOCKED),0);
+        perf_overlay_toast(text(language,tr::BLOCKED),-1);
         std::fprintf(stderr,"[TITLE-RETURN] not available now (%s)\n",verdict_name(verdict));
         return;
     }
@@ -277,7 +277,7 @@ void cv_title_return_frame(ppu_context* ctx) {
     switch(machine.step(requested,rules::allowed(verdict),tasks)) {
     case rules::Step::IDLE:return;
     case rules::Step::ABORT:
-        if(requested){perf_overlay_toast(text(request_language.load(),tr::BLOCKED),0);std::fprintf(stderr,"[TITLE-RETURN] refused on the game thread (%s)\n",verdict_name(verdict));}
+        if(requested){perf_overlay_toast(text(request_language.load(),tr::BLOCKED),-1);std::fprintf(stderr,"[TITLE-RETURN] refused on the game thread (%s)\n",verdict_name(verdict));}
         else {
             // Do not leave the request raised: the program's own shutdown watcher would take it.
             if(vm_read32(RESET_REQUEST)==1)vm_write32(RESET_REQUEST,0);
@@ -288,7 +288,7 @@ void cv_title_return_frame(ppu_context* ctx) {
         from_inventory=verdict==rules::Verdict::INVENTORY_SCREEN;
         const uint32_t f50=vm_read32(state+0x50);
         if(!rules::can_arm(tasks,now.blocked)) {
-            machine.finish();perf_overlay_toast(text(request_language.load(),tr::BLOCKED),0);
+            machine.finish();perf_overlay_toast(text(request_language.load(),tr::BLOCKED),-1);
             std::fprintf(stderr,"[TITLE-RETURN] cannot start: %s (+50=%08X +64=%08X +68=%08X)\n",gate_verdict(f50,tasks,now.blocked),f50,tasks,now.blocked);
             return;}
         log_state(from_inventory?"started (from the inventory screen)":"started");

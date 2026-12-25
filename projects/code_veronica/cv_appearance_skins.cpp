@@ -306,6 +306,10 @@ bool make_preview(int k,const PreviewModel& base,PreviewModel& out,std::string& 
  for(auto triangle:parts.triangles){triangle.texture+=first;out.triangles.push_back(triangle);}
  return true;
 }
+fs::path picture_file(int k,unsigned character)try{
+ std::lock_guard<std::mutex> guard(lock);const int index=nth(character,k);if(index<0)return {};
+ std::error_code ec;auto file=list[size_t(index)].dir/"previa.jpg";return fs::is_regular_file(file,ec)?file:fs::path();
+}catch(const std::exception&){return {};}
 std::string preview_key(int k,unsigned character)try{
  Skin skin;
  {std::lock_guard<std::mutex> guard(lock);const int index=nth(character,k);if(index<0)return {};skin=list[size_t(index)];}

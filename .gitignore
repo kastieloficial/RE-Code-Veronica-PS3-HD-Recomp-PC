@@ -187,3 +187,6 @@ projects/code_veronica/docs/mockup-voltar-titulo/
 projects/code_veronica/docs/mockup-inventario/
 # CJ bonus appearance: fan-made mesh/textures only (CC BY), embedded in the port.
 !projects/code_veronica/assets/cj/cj_mod.bin
+
+# The pieces of the ready-made skins are 3D models (OBJ), not compiled objects.
+!projects/code_veronica/skins-incluidas/**/*.obj

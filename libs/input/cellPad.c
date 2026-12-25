@@ -154,6 +154,7 @@ static int s_map_btn[PA_COUNT][PAD_BTN_SLOTS], s_map_key[PA_COUNT][PAD_KEY_SLOTS
  * controller's PAD_KIND_*, or PAD_INPUT_KEYBOARD. Button icons follow it. */
 static volatile int s_last_input = PAD_KIND_NONE;
 int pad_last_input(void) { return s_last_input; }
+void pad_used_keyboard(void) { s_last_input = PAD_INPUT_KEYBOARD; }
 static volatile int s_map_live;   /* set by cellpad_set_map: ignore the env */
 static void pad_map_load(void)
 {
@@ -188,6 +189,17 @@ static void pad_map_load(void)
             if (*e == ',') e++;
         }
     }
+}
+
+int pad_map_button(int action, int slot)
+{
+    pad_map_load();
+    return action >= 0 && action < PA_COUNT && slot >= 0 && slot < PAD_BTN_SLOTS ? s_map_btn[action][slot] : -1;
+}
+int pad_map_key(int action, int slot)
+{
+    pad_map_load();
+    return action >= 0 && action < PA_COUNT && slot >= 0 && slot < PAD_KEY_SLOTS ? s_map_key[action][slot] : 0;
 }
 
 /* A launcher's options menu, while the game runs: new mapping (applies on the

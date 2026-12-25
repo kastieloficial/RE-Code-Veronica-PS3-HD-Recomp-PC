@@ -1,3 +1,9 @@
+NOVIDADES DA v3.0.0
+Muito mais FPS (de 2 a 2,6 vezes o da v2.9.5 nas cenas medidas em 1080p), com a mesma imagem e menos trabalho do processador.
+Launcher, RECOMP SETTINGS, tela de skins e painel do Speedrun Ghost redesenhados. Cheat Inimigos parados. Skins inclusas com metade do tamanho.
+Corrigidos: inventário preso depois do documento da maleta, travadas curtas, tela preta em algumas salas e filmes cortados no final.
+Na versão japonesa, os menus do título e OPTION podem aparecer em português. Lista completa no CHANGELOG.md.
+
 NOVIDADES DA v1.5.0
 Suavização nativa a 60 FPS para EU/US/JP, ativada automaticamente ao escolher 60 FPS. Inventário, abas, inspeção e arquivos mais fluidos; fundos estáveis ao equipar e desequipar. A geração de quadros FSR 3.1 funciona junto da suavização, podendo chegar a 120 FPS apresentados nas cenas compatíveis.
 Corrigida a opção de pular portas na europeia. Configurações do Recomp visíveis e reorganizadas; prévia de aparência mais leve. Profundidade de campo opcional com explicação. Melhorias de comandos/confirmação e do tempo de jogo.

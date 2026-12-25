@@ -26,6 +26,8 @@ public:
  }
  void append(std::vector<rsx_ui_quad>& out,float x,float y,float w,float h);
  bool is_static() const {return use_static_;}
+ // The ready-made picture (previa.jpg) of the chosen skin, or an empty path: then append() draws the model.
+ const std::filesystem::path& photo();
  const std::string& error() const {return error_;}
  unsigned selection() const {return selected_;}
  const PlayerAsset* asset(unsigned index) {
@@ -52,6 +54,7 @@ private:
  std::string bg_done_key_;
  std::vector<StaticRun> bg_done_runs_;
  bool bg_done_ok_=false,bg_has_result_=false;
+ std::filesystem::path photo_;int photo_selected_=-1,photo_skin_=-2,photo_chris_=-2;
  std::string current_key() const;bool load_runs(const std::string& key);
  bool build_runs_for(const std::string& key,unsigned sel,int sk,int csk,std::vector<StaticRun>& out_runs);
  bool ready_=false;float px_=0,py_=0,pw_=0,ph_=0;

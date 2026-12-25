@@ -6,6 +6,7 @@
  * Here we use host atomics which are functionally equivalent.
  */
 
+#include "../video/rsx_getenv_cache.h"   /* getenv() answers once per call site: these paths run thousands of times a second */
 #include "cellSync.h"
 #include <stdint.h>
 #include "../../runtime/ppu/ppu_memory.h"   /* vm_base (guest mem) */

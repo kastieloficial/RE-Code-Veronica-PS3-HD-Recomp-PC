@@ -159,7 +159,7 @@ void thumbnail(void* user,const uint32_t* rgba,unsigned w,unsigned h){
  for(unsigned y=0;y<dh;y++)for(unsigned x=0;x<dw;x++){uint32_t c=rgba[size_t(std::min(h-1,unsigned(y/scale)))*w+std::min(w-1,unsigned(x/scale))];photo[size_t(y+(th-dh)/2)*tw+x+(tw-dw)/2]=0xff000000u|((c&255)<<16)|(c&0xff00)|((c>>16)&255);}
  photo_id=uintptr_t(user);photo_ready.notify_all();
 }
-void publish(const wchar_t* msg,bool ok){perf_overlay_toast(msg,ok);if(HWND h=notification.load())PostMessageW(h,WM_DONE,ok,0);}
+void publish(const wchar_t* msg,bool ok){perf_overlay_toast(msg,ok?1:-1);if(HWND h=notification.load())PostMessageW(h,WM_DONE,ok,0);}
 bool write_save(const Data& d,const fs::path& replace,uintptr_t id){
  std::vector<uint32_t> pixels(tw*th,0xff191616);
  {std::unique_lock<std::mutex> lock(photo_lock);photo_ready.wait_for(lock,std::chrono::seconds(3),[&]{return photo_id==id;});if(photo_id==id)pixels=photo;}

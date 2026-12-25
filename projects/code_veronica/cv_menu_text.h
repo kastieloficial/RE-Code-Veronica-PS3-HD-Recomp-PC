@@ -4,9 +4,9 @@
 namespace cv_menu_text {
 struct Cell {float x,y,w;uint32_t corners;};
 struct Raster {float width=0;std::vector<Cell> cells;};
-inline const Raster& raster(const std::string& value){
+inline const Raster& raster(const std::string& value,int font_language=-1){   // font_language: for a text that is not in the menu's language
     static std::map<std::pair<int,std::string>,Raster> cache;
-    int lang=cv_enhanced_language();auto key=std::make_pair(lang,value);auto found=cache.find(key);if(found!=cache.end())return found->second;
+    int lang=font_language>=0?font_language:cv_enhanced_language();auto key=std::make_pair(lang,value);auto found=cache.find(key);if(found!=cache.end())return found->second;
     static struct Init{ULONG_PTR token{};Init(){Gdiplus::GdiplusStartupInput i;Gdiplus::GdiplusStartup(&token,&i,nullptr);}~Init(){Gdiplus::GdiplusShutdown(token);}} init;
     int n=MultiByteToWideChar(CP_UTF8,0,value.data(),int(value.size()),nullptr,0);std::wstring wide(n,0);if(n)MultiByteToWideChar(CP_UTF8,0,value.data(),int(value.size()),wide.data(),n);
     Gdiplus::Bitmap bitmap(1800,52,PixelFormat32bppARGB);Gdiplus::Graphics gr(&bitmap);gr.Clear(Gdiplus::Color(0,0,0,0));gr.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
@@ -28,8 +28,8 @@ inline const Raster& raster(const std::string& value){
 }
 struct TextBatch {
  std::vector<rsx_ui_quad> quads;
- void text(const std::string& value,float x,float y,uint32_t color,float scale=1,bool centered=false,float max_width=576){
-  const auto& r=raster(value);if(r.width*scale>max_width)scale=max_width/r.width;if(centered)x-=r.width*scale/2;
+ void text(const std::string& value,float x,float y,uint32_t color,float scale=1,bool centered=false,float max_width=576,int font_language=-1){
+  const auto& r=raster(value,font_language);if(r.width*scale>max_width)scale=max_width/r.width;if(centered)x-=r.width*scale/2;
   for(int pass=0;pass<2;pass++)for(const auto& c:r.cells)quads.push_back({x+(c.x+(pass?0:2))*scale,y+(c.y+(pass?0:2))*scale,c.w*scale,scale,pass?color:(color&0xFF000000u),c.corners});
  }
  void submit(const ppu_context*){rsx_d3d12_set_ui_quads(quads.data(),uint32_t(quads.size()));}

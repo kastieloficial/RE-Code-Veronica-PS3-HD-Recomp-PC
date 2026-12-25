@@ -34,7 +34,7 @@ typedef struct {
     u32 itemBase, itemSlots, itemIndex, frameRate, pictureType;
     SRWLOCK commandLock;
     HANDLE commandEvent, idleEvent, worker;
-    volatile LONG stopping, seqEnding;
+    volatile LONG stopping, seqEnding, finishing;
     VdecCommand commands[4];
     unsigned commandRead, commandWrite;
     u32 auCount;        /* total AUs decoded */
@@ -43,6 +43,7 @@ typedef struct {
 } VdecSlot;
 
 static VdecSlot s_vdec[MAX_VDEC];
+extern int cellDmux_movie_ended(void);
 
 /* Read once: getenv walks the environment, and these sit on per-picture paths. */
 static int vdec_trace(void)
@@ -90,8 +91,15 @@ static DWORD WINAPI vdec_worker(LPVOID argument)
             AcquireSRWLockExclusive(&v->commandLock);
             if(v->commandRead!=v->commandWrite && !InterlockedCompareExchange(&v->stopping,0,0) && !InterlockedCompareExchange(&v->seqEnding,0,0))
                 command=v->commands[v->commandRead++%4];
-            if(!command.data) SetEvent(v->idleEvent);
+            const int finish=!command.data&&v->finishing&&!InterlockedCompareExchange(&v->stopping,0,0);
+            if(!command.data&&!finish) SetEvent(v->idleEvent);
             ReleaseSRWLockExclusive(&v->commandLock);
+            if(finish){   /* the end of the movie: every picture out, then SEQDONE, as the SDK does */
+                InterlockedExchange(&v->finishing,0);
+                cv_video_finish(v->decoder,0,vdec_picture_ready,(void*)(uintptr_t)h);
+                if(!InterlockedCompareExchange(&v->stopping,0,0))vdec_notify(h,CELL_VDEC_MSG_TYPE_SEQDONE,CELL_OK);
+                continue;
+            }
             if(!command.data)break;
             CellVdecAuInfo au = command.info;
             int pictures=cv_video_decode(v->decoder,command.data,au.size,au.pts,au.userData,vdec_picture_ready,(void*)(uintptr_t)h);
@@ -216,6 +224,8 @@ s32 cellVdecStartSeq(CellVdecHandle handle)
     if (handle >= MAX_VDEC || !s_vdec[handle].in_use)
         return (s32)CELL_VDEC_ERROR_ARG;
 
+    if (GetCurrentThreadId() != GetThreadId(s_vdec[handle].worker))
+        WaitForSingleObject(s_vdec[handle].idleEvent, 2000);
     InterlockedExchange(&s_vdec[handle].seqEnding, 0);
     cv_video_reset_pacing(s_vdec[handle].decoder);
     s_vdec[handle].seqStarted = 1;
@@ -230,6 +240,16 @@ s32 cellVdecEndSeq(CellVdecHandle handle)
         return (s32)CELL_VDEC_ERROR_ARG;
 
     VdecSlot* v = &s_vdec[handle];
+    if (cellDmux_movie_ended()) {
+        AcquireSRWLockExclusive(&v->commandLock);
+        ResetEvent(v->idleEvent);
+        InterlockedExchange(&v->finishing, 1);
+        ReleaseSRWLockExclusive(&v->commandLock);
+        cv_video_ending(v->decoder);
+        SetEvent(v->commandEvent);
+        v->seqStarted = 0;
+        return CELL_OK;
+    }
     InterlockedExchange(&v->seqEnding, 1);
     AcquireSRWLockExclusive(&v->commandLock);
     while (v->commandRead != v->commandWrite) {

@@ -19,7 +19,7 @@ import argparse, struct, sys
 from pathlib import Path
 
 MAGIC, VERSION = 0x4C505643, 1
-PL_MAX_VS, PL_MAX_FP = 2048, 8192   # the renderer's limits
+PL_MAX_VS, PL_MAX_FP = 2048, 12288   # the renderer's limits
 
 def fnv(data: bytes) -> int:
     h = 2166136261

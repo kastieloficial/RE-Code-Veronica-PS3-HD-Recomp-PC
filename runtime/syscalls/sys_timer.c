@@ -2,6 +2,7 @@
  * ps3recomp - Timer and time syscalls (implementation)
  */
 
+#include "../../libs/video/rsx_getenv_cache.h"   /* getenv() answers once per call site: these paths run thousands of times a second */
 #include "sys_timer.h"
 #include "sys_event.h"
 #include "../memory/vm.h"
@@ -356,9 +357,27 @@ int64_t sys_timer_usleep(ppu_context* ctx)
          * Busy-wait to a precise QPC deadline, yielding inside the spin
          * (SwitchToThread) so a sibling host thread the guest may be waiting on
          * still gets the core. Mirrors RPCS3's "Usleep Only" TSC busy-tail. */
+        /* While a movie plays there is nothing to hurry for (30 pictures a second), but the main thread asked about 190,000 times a
+         * second whether the frame's jobs were done and held a whole core: after a few questions it naps 200 us between them. */
+        { extern int cellVdec_is_playing(void);
+          static __declspec(thread) unsigned s_asked;
+          if (usec != 30 || !cellVdec_is_playing()) s_asked = 0;
+          else if (++s_asked > 8) {
+              HANDLE nap = usleep_hr_timer();
+              LARGE_INTEGER due; due.QuadPart = -2000;
+              if (nap && SetWaitableTimer(nap, &due, 0, NULL, NULL, FALSE)) WaitForSingleObject(nap, INFINITE);
+              else Sleep(1);
+              { LARGE_INTEGER _tl1; QueryPerformanceCounter(&_tl1); ensure_qpc_init();
+                usleep_account((unsigned long long)((_tl1.QuadPart - _tl0.QuadPart) * 1000000 / s_qpc_freq.QuadPart)); }
+              return CELL_OK;
+          } }
         ensure_qpc_init();
         LARGE_INTEGER qpc_start, qpc_now;
         QueryPerformanceCounter(&qpc_start);
+        /* CV_POLL30_US=<n> shortens the game's 30 us polling sleep (the frame job wait) */
+        { static int p30 = -1;
+          if (p30 < 0) { const char* e = getenv("CV_POLL30_US"); p30 = e ? atoi(e) : 3; }
+          if (p30 > 0 && usec == 30) usec = (uint64_t)p30; }
         const int64_t qpc_deadline = qpc_start.QuadPart +
             (int64_t)((usec * (uint64_t)s_qpc_freq.QuadPart) / 1000000ULL);
         do {

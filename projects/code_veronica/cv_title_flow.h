@@ -34,6 +34,9 @@ constexpr bool title_menu_ready(const Snapshot& s) {
     return s.mapped && (a & TASK_MENU) && !(a & (TASK_ROOM | TASK_SAVE | TASK_SETUP)) && !(s.flags74 & FLAG74_FADE)
         && title_state_past_intro(s.title_state);
 }
+// The title's state once past the intro: 0xC waits at PRESS START (where the demo starts by itself), 0xF is the list (LOAD GAME, NEW
+// GAME ...) ready to be chosen from; 0xD and 0xE are an item being opened and the way back. Seen in the Japanese version, 24/12/2026.
+constexpr bool title_list_open(uint32_t title_state) { return title_state == 0xF; }
 constexpr int context_of(bool gameplay_ready, bool title_ready, bool cutscene_ready = false) {
     return gameplay_ready ? CTX_GAMEPLAY : title_ready ? CTX_TITLE : cutscene_ready ? CTX_CUTSCENE : CTX_NONE;
 }

@@ -243,6 +243,7 @@ typedef struct rsx_state {
     u32 surface_format;
     u32 surface_color_offset[RSX_MAX_RENDER_TARGETS];
     u32 surface_color_pitch[RSX_MAX_RENDER_TARGETS];
+    u32 surface_color_dma[RSX_MAX_RENDER_TARGETS];   /* 0xFEED0001: main memory; 0xFEED0000 or never set: video memory */
     u32 surface_zeta_offset;
     u32 surface_zeta_pitch;
     u32 surface_clip_x, surface_clip_y;

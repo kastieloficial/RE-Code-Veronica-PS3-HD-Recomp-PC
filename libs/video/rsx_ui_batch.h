@@ -22,6 +22,10 @@ void rsx_d3d12_set_ui_retained(int active);
  * uploaded again only when its generation changes. */
 /* g_rsx_trophy_hook (the achievement card) uses the same struct differently: it returns an array of 1 or 2 sprites of one atlas, drawn
  * in order (the card, then its progress line); sprite[0].after holds the count, and each sprite honours its own u0..v1 and argb alpha. */
+/* One picture inside the game's UI batch (the gold RECOMP SETTINGS menu, the title's Skins button). The batch's first quad says
+ * where: argb is RSX_UI_PICTURE (alpha 0, so on its own it draws nothing) and corner_a how many quads of the batch, this one
+ * included, go under the picture; the rest go over it. The image comes from g_rsx_ui_picture_hook (all NULL: let go of the last one). */
+#define RSX_UI_PICTURE 0x00504943u
 typedef struct rsx_ui_sprite { float x,y,w,h,u0,v0,u1,v1; uint32_t argb; uint32_t after; } rsx_ui_sprite;
 #ifdef __cplusplus
 }

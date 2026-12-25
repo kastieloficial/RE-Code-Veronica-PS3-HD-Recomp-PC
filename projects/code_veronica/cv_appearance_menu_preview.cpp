@@ -10,6 +10,13 @@
 #include <cstdlib>
 #include <exception>
 namespace cv_appearance {
+const std::filesystem::path& AppearancePreview::photo(){
+ if(photo_selected_!=int(selected_)||photo_skin_!=skin_||photo_chris_!=chris_skin_){
+  photo_selected_=int(selected_);photo_skin_=skin_;photo_chris_=chris_skin_;
+  photo_=selected_==0&&skin_>=0?skins::picture_file(skin_,0):selected_==2&&chris_skin_>=0?skins::picture_file(chris_skin_,1):std::filesystem::path();
+ }
+ return photo_;
+}
 bool AppearancePreview::open(const std::filesystem::path& directory) {
  if(ready_&&directory_==directory)return true;
  if(bg_thread_.joinable())bg_thread_.join();

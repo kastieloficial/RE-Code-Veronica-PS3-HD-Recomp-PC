@@ -5,6 +5,7 @@
  * spu_<mnemonic> helpers the lifter emits, so interpreted and lifted code are
  * bit-identical. Uncommon opcodes trap loudly (never silently wrong).
  */
+#include "../../libs/video/rsx_getenv_cache.h"   /* getenv() answers once per call site: these paths run thousands of times a second */
 #include "spu_interp.h"
 #include "spu_helpers.h"
 #include <stdio.h>

@@ -61,6 +61,24 @@ def modern_controls(source,region):
     if changed:source='extern "C" void cv_modern_turn();\nextern "C" unsigned cv_controls_input(unsigned);\nextern "C" unsigned cv_controls_previous(unsigned);\n'+source
     return source
 
+def enemy_hold(source):
+    # The one loop that runs every actor's own code each frame: "Frozen enemies" (cv_cheats.h) skips that call for one enemy.
+    call="if (/* cond: bcctrl */ 1) { ps3_indirect_call(ctx); DRAIN_TRAMPOLINE(ctx); }"
+    load="        ctx->gpr[3] = ctx->gpr[30] | 0x0;\n        ctx->gpr[4] = vm_read32((ctx->gpr[28] + ctx->gpr[4]));\n        ctx->gpr[4] = vm_read32(ctx->gpr[4] + 0x0);\n        ctx->ctr = (uint32_t)ctx->gpr[4];\n        "
+    count=0
+    for m in reversed(list(re.finditer(r"\| 0x2288;\n",source))):
+        start=source.rfind("\nvoid ",0,m.start());end=source.find("\nvoid ",m.start())
+        if end<0:end=len(source)
+        body=source[start:end]
+        if "cv_enemy_hold(" in body or body.count(call)!=1 or body.count(load+call)!=1 or "(0x578)" not in body:continue
+        player=re.search(r"ctx->gpr\[3\] = \(int64_t\)\(int32_t\)\(\(uint32_t\)(0x[0-9A-F]+) << 16\);.*?ctx->gpr\[5\] = vm_read32\(ctx->gpr\[3\] \+ (-?0x[0-9A-F]+)\);",body,re.S)
+        if not player:raise SystemExit("Actor loop: player pointer not found")
+        address=(int(player[1],16)<<16)+int(player[2],16)
+        body=body.replace(load+call,load+f"if (!cv_enemy_hold(uint32_t(ctx->gpr[30]), 0x{address:08X}u)) {{ ps3_indirect_call(ctx); DRAIN_TRAMPOLINE(ctx); }}")
+        source=source[:start]+body+source[end:];count+=1
+    if count:source='extern "C" int cv_enemy_hold(unsigned,unsigned);\n'+source
+    return source,count
+
 def play_time(source,region):
     timer={"eu":"001D027C","us":"001CE45C","jp":"001CE5DC"}[region]
     pair=("        ctx->lr = 0x00028A88; func_001D027C(ctx); DRAIN_TRAMPOLINE(ctx);\n"
@@ -176,6 +194,7 @@ def main(finalize=None):
         source = source.replace(_zloc[0] + ":\n", hook_code, 1)
         source = 'struct ppu_context;\nextern "C" int cv_native_spu_inflate(ppu_context*);\n' + source
     source,_=play_time(source,args.region)
+    source,_=enemy_hold(source)
     source=modern_controls(source,args.region)
     enqueue="void func_00015AFC(ppu_context* ctx) {"
     if enqueue in source:

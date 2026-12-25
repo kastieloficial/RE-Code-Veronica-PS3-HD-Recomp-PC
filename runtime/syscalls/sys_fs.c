@@ -2,6 +2,7 @@
  * ps3recomp - Filesystem syscalls (implementation)
  */
 
+#include "../../libs/video/rsx_getenv_cache.h"   /* getenv() answers once per call site: these paths run thousands of times a second */
 #include "sys_fs.h"
 #include "../../libs/filesystem/edat.h"
 #include "../../libs/filesystem/vfs_overlay.h"
@@ -394,7 +395,7 @@ int64_t sys_fs_open(ppu_context* ctx)
     char host_path[1024];
     sys_fs_translate_path(ps3_path, host_path, sizeof(host_path));
 
-    { extern char* getenv(const char*); if (getenv("FLOW_TITLEOPEN") && ps3_path && strstr(ps3_path, "Titles")) {
+    { if (getenv("FLOW_TITLEOPEN") && ps3_path && strstr(ps3_path, "Titles")) {
         size_t _l = strlen(ps3_path);
         fprintf(stderr, "[TITLEOPEN] path='%s' (len=%zu, ends_slash=%d) guest_lr=0x%08X\n",
                 ps3_path, _l, (_l && ps3_path[_l-1]=='/')?1:0, (uint32_t)ctx->lr); fflush(stderr);
@@ -408,7 +409,7 @@ int64_t sys_fs_open(ppu_context* ctx)
     /* DIAGNOSTIC (FLOW_TITLEFIX): the game builds the title path with an EMPTY filename
      * (a stale-lift string-construction bug) -> opens the dir. Redirect a bare
      * ".../Data/Titles/" open to the language file so we can confirm the render path. */
-    { extern char* getenv(const char*); if (getenv("FLOW_TITLEFIX")) {
+    { if (getenv("FLOW_TITLEFIX")) {
         size_t hl = strlen(host_path);
         if (hl >= 8 && (strcmp(host_path + hl - 8, "Titles\\") == 0 || strcmp(host_path + hl - 8, "Titles/") == 0
                         || strcmp(host_path + hl - 7, "Titles\\") == 0 || strcmp(host_path + hl - 7, "Titles/") == 0)) {
@@ -611,7 +612,7 @@ int64_t sys_fs_read(ppu_context* ctx)
 
     /* FLOW_FSDBG: the lv2 path is what PhyreEngine titles actually use (they do
      * not go through the cellFs HLE), so PS3_FSLOG in ppu_fs.cpp never fires. */
-    { extern char* getenv(const char*);
+    { 
       if (getenv("FLOW_FSDBG")) {
         const unsigned char* b = (const unsigned char*)buf;
         fprintf(stderr, "[FSDBG] read fd=%d '%s' pos=%ld want=%llu got=%zu"

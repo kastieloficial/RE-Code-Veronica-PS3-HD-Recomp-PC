@@ -28,7 +28,10 @@ struct State {
  ComPtr<IDXGIFactory> factory;IDXGISwapChain4* swap_output{};
  ComPtr<ID3D12RootSignature> root;ComPtr<ID3D12PipelineState> shaders[5];
  ComPtr<ID3D12DescriptorHeap> heap;
- ComPtr<ID3D12Resource> luma,previous,motion,depth,hudless,candidates,previous_color,present_color;
+ ComPtr<ID3D12Resource> luma,previous,candidates,previous_color;
+ /* What the generated frame reads. Two sets, used in turn: a real frame never
+  * writes the inputs of the generation that may still run for the one before. */
+ ComPtr<ID3D12Resource> motion[2],depth[2],hudless[2],present_color[2];unsigned set{};
  unsigned width{},height{},qw{},qh{},lw{},lh{},inc{},scene{};uint64_t id{},real{},resets{};
  bool failed{},have_previous{},have_depth{},have_color{},reset{},ready{};
  double previous_time{},report_time{};std::atomic<uint64_t> generated{0},generated_total{0};std::atomic<unsigned> callback_error{0};
@@ -115,8 +118,8 @@ D3D12_RESOURCE_STATES api_state(uint32_t state){
  if(state&FFX_API_RESOURCE_STATE_RENDER_TARGET)r|=D3D12_RESOURCE_STATE_RENDER_TARGET;
  return (D3D12_RESOURCE_STATES)r;
 }
-D3D12_CPU_DESCRIPTOR_HANDLE cpu(unsigned i){auto h=s.heap->GetCPUDescriptorHandleForHeapStart();h.ptr+=size_t(i)*s.inc;return h;}
-D3D12_GPU_DESCRIPTOR_HANDLE gpu(unsigned i){auto h=s.heap->GetGPUDescriptorHandleForHeapStart();h.ptr+=size_t(i)*s.inc;return h;}
+D3D12_CPU_DESCRIPTOR_HANDLE cpu(unsigned i){auto h=s.heap->GetCPUDescriptorHandleForHeapStart();h.ptr+=size_t(s.set*14+i)*s.inc;return h;}
+D3D12_GPU_DESCRIPTOR_HANDLE gpu(unsigned i){auto h=s.heap->GetGPUDescriptorHandleForHeapStart();h.ptr+=size_t(s.set*14+i)*s.inc;return h;}
 void srv(unsigned i,ID3D12Resource* r,DXGI_FORMAT fmt){D3D12_SHADER_RESOURCE_VIEW_DESC d{};d.Format=fmt;d.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;d.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;d.Texture2D.MipLevels=1;s.device->CreateShaderResourceView(r,&d,cpu(i));}
 void uav(unsigned i,ID3D12Resource* r,DXGI_FORMAT fmt){D3D12_UNORDERED_ACCESS_VIEW_DESC d{};d.Format=fmt;d.ViewDimension=D3D12_UAV_DIMENSION_TEXTURE2D;s.device->CreateUnorderedAccessView(r,nullptr,&d,cpu(i));}
 /* Engine-independent backward image motion. The original game exposes no
@@ -233,7 +236,7 @@ bool pipelines(){
   if(rc){fprintf(stderr,"[FSR-FG] input shader: %.500s\n",errors?errors:"");free(dxil);free(errors);return false;}
   D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};pd.pRootSignature=s.root.Get();pd.CS={dxil,bytes};auto hr=s.device->CreateComputePipelineState(&pd,IID_PPV_ARGS(&s.shaders[i]));free(dxil);free(errors);if(FAILED(hr))return false;
  }
- D3D12_DESCRIPTOR_HEAP_DESC hd{};hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;hd.NumDescriptors=14;hd.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+ D3D12_DESCRIPTOR_HEAP_DESC hd{};hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;hd.NumDescriptors=28;hd.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
  s.inc=s.device->GetDescriptorHandleIncrementSize(hd.Type);return SUCCEEDED(s.device->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&s.heap)));
 }
 void compute(ID3D12GraphicsCommandList* cl,unsigned phase,unsigned sw,unsigned sh){
@@ -246,7 +249,7 @@ ffxReturnCode_t generate(ffxDispatchDescFrameGeneration* params,void*){
  auto rc=s.dispatch(&s.fg,&params->header);
  if(profiled)Prof::mark(profiled,Prof::GEN1);
  if(!rc&&params->numGeneratedFrames){
-  FsrCapture::before(params,s.device,s.hudless.Get(),s.motion.Get(),s.depth.Get());
+  FsrCapture::before(params,s.device,s.hudless[s.set].Get(),s.motion[s.set].Get(),s.depth[s.set].Get());
   auto cl=(ID3D12GraphicsCommandList*)params->commandList;
   auto out=(ID3D12Resource*)params->outputs[0].resource;
   if(guard_on()&&out&&out->GetDesc().Format==DXGI_FORMAT_R8G8B8A8_UNORM){
@@ -262,15 +265,15 @@ ffxReturnCode_t generate(ffxDispatchDescFrameGeneration* params,void*){
   }
   Prof::mark(cl,Prof::GUARD1);
   FsrCapture::after(params);
-  barrier(cl,s.hudless.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_SOURCE);barrier(cl,s.previous_color.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST);
-  cl->CopyResource(s.previous_color.Get(),s.hudless.Get());barrier(cl,s.previous_color.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);barrier(cl,s.hudless.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+  barrier(cl,s.hudless[s.set].Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_SOURCE);barrier(cl,s.previous_color.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST);
+  cl->CopyResource(s.previous_color.Get(),s.hudless[s.set].Get());barrier(cl,s.previous_color.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);barrier(cl,s.hudless[s.set].Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
  }
  if(!rc){s.generated.fetch_add(params->numGeneratedFrames,std::memory_order_relaxed);s.generated_total.fetch_add(params->numGeneratedFrames,std::memory_order_relaxed);}else s.callback_error.store(rc);return rc;
 }
 void disable(){if(!s.fg)return;ffxConfigureDescFrameGeneration c{};c.header.type=FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION;c.swapChain=s.chain;c.frameID=s.id;s.configure(&s.fg,&c.header);}
 void destroy_frame(){
  rsx_fsr31_wait();disable();if(s.fg)s.destroy(&s.fg,nullptr);s.fg=nullptr;
- s.hudless.Reset();s.luma.Reset();s.previous.Reset();s.motion.Reset();s.depth.Reset();s.candidates.Reset();s.previous_color.Reset();s.present_color.Reset();s.ready=false;s.have_previous=false;
+ for(int i=0;i<2;i++){s.hudless[i].Reset();s.motion[i].Reset();s.depth[i].Reset();s.present_color[i].Reset();}s.luma.Reset();s.previous.Reset();s.candidates.Reset();s.previous_color.Reset();s.ready=false;s.have_previous=false;
 }
 bool library(){
  if(s.dll)return true;wchar_t path[32768];DWORD n=GetModuleFileNameW(nullptr,path,32768);if(!n||n>=32768)return false;
@@ -282,6 +285,7 @@ bool library(){
  return s.create&&s.destroy&&s.configure&&s.query&&s.dispatch;
 }
 }
+static bool wait_each_frame();
 extern "C" int rsx_fsr31_requested(){
  const char *on=getenv("CV_FSR_FRAME_GENERATION"),*fps=getenv("CV_FPS_TEST_60"),*ri=getenv("CV_RENDER_INTERPOLATION"),*raw=getenv("CV_FPS_BENCHMARK_RAW"),*native=getenv("CV_SMOOTH_ANIMATION");
  // PR36 supplies smooth real frames itself; legacy pose blending stays off.
@@ -289,6 +293,8 @@ extern "C" int rsx_fsr31_requested(){
  const bool smooth=(ri&&!strcmp(ri,"1"))||(native&&!strcmp(native,"1"));
  return on&&!strcmp(on,"1")&&fps&&!strcmp(fps,"1")&&smooth&&!(raw&&!strcmp(raw,"1"));
 }
+/* CV_FSR_OVERLAP=0: the CPU waits for the GPU before every real frame, as before. */
+extern "C" int rsx_fsr31_overlap(){static int v=-1;if(v<0)v=env_on("CV_FSR_OVERLAP",true);return v&&!wait_each_frame();}
 extern "C" int rsx_fsr31_swapchain(void* dev,void* queue,void* factory,void* hwnd,void* desc,void** output){
  if(!rsx_fsr31_requested())return 0;
  s.device=(ID3D12Device*)dev;if(!library()){fprintf(stderr,"[FSR-FG] AMD DLL unavailable; normal presentation retained\n");s.failed=true;return 0;}
@@ -319,7 +325,7 @@ static bool wait_each_frame(){
 extern "C" int rsx_fsr31_begin(void* dev,unsigned w,unsigned h,unsigned scene,int reset){
  if(!s.swap||s.failed||!w||!h)return 0;if(wait_each_frame()||FsrCapture::pending()||!s.ready)rsx_fsr31_wait();if(unsigned error=s.callback_error.exchange(0)){fprintf(stderr,"[FSR-FG] generation error=%u; disabled\n",error);disable();s.failed=true;return 0;}s.device=(ID3D12Device*)dev;
  s.reset=reset||s.scene!=scene||!s.have_previous;s.scene=scene;s.have_depth=s.have_color=false;
- if(s.ready&&s.width==w&&s.height==h)return 1;
+ if(s.ready&&s.width==w&&s.height==h){s.set^=1;return 1;}
  destroy_frame();s.width=w;s.height=h;s.qw=w;s.qh=h;s.lw=(w+3)/4;s.lh=(h+3)/4;s.reset=true;
  uint64_t count=32,ids[32]{};const char* names[32]{};ffxQueryDescGetVersions q{};q.header.type=FFX_API_QUERY_DESC_TYPE_GET_VERSIONS;q.createDescType=FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION;q.device=s.device;q.outputCount=&count;q.versionIds=ids;q.versionNames=names;
  auto rc=s.query(nullptr,&q.header);uint64_t chosen=0;for(unsigned i=0;!rc&&i<count&&i<32;i++)if(names[i]&&strstr(names[i],"3.1.6"))chosen=ids[i];
@@ -331,12 +337,16 @@ extern "C" int rsx_fsr31_begin(void* dev,unsigned w,unsigned h,unsigned scene,in
  s.create_fg.header={FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION,&s.hud_format.header};s.create_fg.displaySize={w,h};s.create_fg.maxRenderSize={s.qw,s.qh};s.create_fg.backBufferFormat=FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM;
  rc=s.create(&s.fg,&s.create_fg.header,nullptr);if(rc)goto fail;
  if(!s.root&&!pipelines())goto fail;
- if(!texture(s.hudless,w,h,DXGI_FORMAT_R8G8B8A8_UNORM,false)||!texture(s.luma,s.lw,s.lh,DXGI_FORMAT_R16_FLOAT,true)||!texture(s.previous,s.lw,s.lh,DXGI_FORMAT_R16_FLOAT,false)||!texture(s.motion,s.qw,s.qh,DXGI_FORMAT_R16G16_FLOAT,true)||!texture(s.depth,s.qw,s.qh,DXGI_FORMAT_R32_FLOAT,true)||!texture(s.candidates,s.lw,s.lh,DXGI_FORMAT_R16G16B16A16_FLOAT,true)||!texture(s.previous_color,w,h,DXGI_FORMAT_R8G8B8A8_UNORM,false)||!texture(s.present_color,w,h,DXGI_FORMAT_R8G8B8A8_UNORM,false))goto fail;
- srv(0,s.hudless.Get(),DXGI_FORMAT_R8G8B8A8_UNORM);srv(1,s.previous.Get(),DXGI_FORMAT_R16_FLOAT);srv(3,s.luma.Get(),DXGI_FORMAT_R16_FLOAT);
- srv(4,s.candidates.Get(),DXGI_FORMAT_R16G16B16A16_FLOAT);srv(5,s.previous_color.Get(),DXGI_FORMAT_R8G8B8A8_UNORM);srv(6,s.depth.Get(),DXGI_FORMAT_R32_FLOAT);
- srv(7,s.present_color.Get(),DXGI_FORMAT_R8G8B8A8_UNORM);
- srv(8,s.motion.Get(),DXGI_FORMAT_R16G16_FLOAT);
- uav(9,s.luma.Get(),DXGI_FORMAT_R16_FLOAT);uav(10,s.motion.Get(),DXGI_FORMAT_R16G16_FLOAT);uav(11,s.depth.Get(),DXGI_FORMAT_R32_FLOAT);uav(12,s.candidates.Get(),DXGI_FORMAT_R16G16B16A16_FLOAT);
+ if(!texture(s.luma,s.lw,s.lh,DXGI_FORMAT_R16_FLOAT,true)||!texture(s.previous,s.lw,s.lh,DXGI_FORMAT_R16_FLOAT,false)||!texture(s.candidates,s.lw,s.lh,DXGI_FORMAT_R16G16B16A16_FLOAT,true)||!texture(s.previous_color,w,h,DXGI_FORMAT_R8G8B8A8_UNORM,false))goto fail;
+ for(s.set=0;s.set<2;s.set++){
+ if(!texture(s.hudless[s.set],w,h,DXGI_FORMAT_R8G8B8A8_UNORM,false)||!texture(s.motion[s.set],s.qw,s.qh,DXGI_FORMAT_R16G16_FLOAT,true)||!texture(s.depth[s.set],s.qw,s.qh,DXGI_FORMAT_R32_FLOAT,true)||!texture(s.present_color[s.set],w,h,DXGI_FORMAT_R8G8B8A8_UNORM,false)){s.set=0;goto fail;}
+ srv(0,s.hudless[s.set].Get(),DXGI_FORMAT_R8G8B8A8_UNORM);srv(1,s.previous.Get(),DXGI_FORMAT_R16_FLOAT);srv(3,s.luma.Get(),DXGI_FORMAT_R16_FLOAT);
+ srv(4,s.candidates.Get(),DXGI_FORMAT_R16G16B16A16_FLOAT);srv(5,s.previous_color.Get(),DXGI_FORMAT_R8G8B8A8_UNORM);srv(6,s.depth[s.set].Get(),DXGI_FORMAT_R32_FLOAT);
+ srv(7,s.present_color[s.set].Get(),DXGI_FORMAT_R8G8B8A8_UNORM);
+ srv(8,s.motion[s.set].Get(),DXGI_FORMAT_R16G16_FLOAT);
+ uav(9,s.luma.Get(),DXGI_FORMAT_R16_FLOAT);uav(10,s.motion[s.set].Get(),DXGI_FORMAT_R16G16_FLOAT);uav(11,s.depth[s.set].Get(),DXGI_FORMAT_R32_FLOAT);uav(12,s.candidates.Get(),DXGI_FORMAT_R16G16B16A16_FLOAT);
+ }
+ s.set=0;
  s.ready=true;fprintf(stderr,"[FSR-FG] v3-edge 3.1.6 ready %ux%u; full-resolution motion/depth %ux%u; subpixel filtering and static-edge protection enabled\n",w,h,s.qw,s.qh);return 1;
 fail:
  fprintf(stderr,"[FSR-FG] initialization failed (%u); frame generation disabled\n",rc);destroy_frame();s.failed=true;return 0;
@@ -345,35 +355,35 @@ extern "C" void rsx_fsr31_depth(void* cmd,void* depth,unsigned w,unsigned h){
  if(!s.ready||!depth||!w||!h)return;auto cl=(ID3D12GraphicsCommandList*)cmd;auto r=(ID3D12Resource*)depth;
  auto desc=r->GetDesc();w=std::min(w,unsigned(desc.Width));h=std::min(h,desc.Height);srv(2,r,DXGI_FORMAT_R24_UNORM_X8_TYPELESS);
  Prof::mark(cl,Prof::DEPTH0);
- barrier(cl,r,D3D12_RESOURCE_STATE_DEPTH_WRITE,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);barrier(cl,s.depth.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
- compute(cl,2,w,h);barrier(cl,s.depth.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);barrier(cl,r,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_DEPTH_WRITE);s.have_depth=true;
+ barrier(cl,r,D3D12_RESOURCE_STATE_DEPTH_WRITE,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);barrier(cl,s.depth[s.set].Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+ compute(cl,2,w,h);barrier(cl,s.depth[s.set].Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);barrier(cl,r,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_DEPTH_WRITE);s.have_depth=true;
  Prof::mark(cl,Prof::DEPTH1);
 }
 extern "C" void rsx_fsr31_hudless(void* cmd,void* color,unsigned state){
  if(!s.ready||!color)return;auto cl=(ID3D12GraphicsCommandList*)cmd;auto r=(ID3D12Resource*)color;auto d=r->GetDesc();
  if(d.Width!=s.width||d.Height!=s.height||d.Format!=DXGI_FORMAT_R8G8B8A8_UNORM)return;
- barrier(cl,r,(D3D12_RESOURCE_STATES)state,D3D12_RESOURCE_STATE_COPY_SOURCE);barrier(cl,s.hudless.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST);cl->CopyResource(s.hudless.Get(),r);
- barrier(cl,s.hudless.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);barrier(cl,r,D3D12_RESOURCE_STATE_COPY_SOURCE,(D3D12_RESOURCE_STATES)state);s.have_color=true;
+ barrier(cl,r,(D3D12_RESOURCE_STATES)state,D3D12_RESOURCE_STATE_COPY_SOURCE);barrier(cl,s.hudless[s.set].Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST);cl->CopyResource(s.hudless[s.set].Get(),r);
+ barrier(cl,s.hudless[s.set].Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);barrier(cl,r,D3D12_RESOURCE_STATE_COPY_SOURCE,(D3D12_RESOURCE_STATES)state);s.have_color=true;
 }
 extern "C" void rsx_fsr31_present_color(void* cmd,void* color,unsigned state){
  if(!s.ready||!color)return;auto cl=(ID3D12GraphicsCommandList*)cmd;auto r=(ID3D12Resource*)color;auto d=r->GetDesc();
  if(d.Width!=s.width||d.Height!=s.height||d.Format!=DXGI_FORMAT_R8G8B8A8_UNORM)return;
- barrier(cl,r,(D3D12_RESOURCE_STATES)state,D3D12_RESOURCE_STATE_COPY_SOURCE);barrier(cl,s.present_color.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST);cl->CopyResource(s.present_color.Get(),r);
- barrier(cl,s.present_color.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);barrier(cl,r,D3D12_RESOURCE_STATE_COPY_SOURCE,(D3D12_RESOURCE_STATES)state);
+ barrier(cl,r,(D3D12_RESOURCE_STATES)state,D3D12_RESOURCE_STATE_COPY_SOURCE);barrier(cl,s.present_color[s.set].Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST);cl->CopyResource(s.present_color[s.set].Get(),r);
+ barrier(cl,s.present_color[s.set].Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);barrier(cl,r,D3D12_RESOURCE_STATE_COPY_SOURCE,(D3D12_RESOURCE_STATES)state);
 }
 extern "C" void rsx_fsr31_frame(void* cmd,void* chain,int eligible){
  if(!s.fg)return;if(s.failed){disable();return;}auto cl=(ID3D12GraphicsCommandList*)cmd;s.chain=chain;
  bool active=eligible&&s.ready&&s.have_depth&&s.have_color;double t=now();float dt=s.previous_time?float((t-s.previous_time)*1000):16.667f;s.previous_time=t;
  s.reset=s.reset||dt>100||dt<1||!active;
  ffxConfigureDescFrameGeneration config{};config.header.type=FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION;config.swapChain=chain;config.frameGenerationEnabled=active;config.allowAsyncWorkloads=async_on();config.frameGenerationCallback=generate;config.frameID=++s.id;Prof::collect();
- config.generationRect={0,0,int(s.width),int(s.height)};if(active)config.HUDLessColor=ffxApiGetResourceDX12(s.hudless.Get());
+ config.generationRect={0,0,int(s.width),int(s.height)};if(active)config.HUDLessColor=ffxApiGetResourceDX12(s.hudless[s.set].Get());
  if(s.configure(&s.fg,&config.header)){s.failed=true;disable();return;}
  if(!active){s.have_previous=false;return;}
  Prof::mark(cl,Prof::PREP0);
  if(vectors_on()){
  barrier(cl,s.luma.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);compute(cl,0,s.width,s.height);barrier(cl,s.luma.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
  barrier(cl,s.candidates.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);compute(cl,1,s.width,s.height);barrier(cl,s.candidates.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
- barrier(cl,s.motion.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);compute(cl,3,s.lw,s.lh);barrier(cl,s.motion.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+ barrier(cl,s.motion[s.set].Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);compute(cl,3,s.lw,s.lh);barrier(cl,s.motion[s.set].Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
  barrier(cl,s.luma.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_SOURCE);barrier(cl,s.previous.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST);cl->CopyResource(s.previous.Get(),s.luma.Get());barrier(cl,s.previous.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);barrier(cl,s.luma.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
  }
  ffxDispatchDescFrameGenerationPrepareV2 p{};p.header.type=FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION_PREPARE_V2;p.frameID=s.id;p.commandList=cl;p.renderSize={s.qw,s.qh};p.motionVectorScale={1,1};p.frameTimeDelta=std::clamp(dt,1.f,100.f);p.reset=s.reset;
@@ -381,7 +391,7 @@ extern "C" void rsx_fsr31_frame(void* cmd,void* chain,int eligible){
   * metadata. Analytical 3.1 uses the normalized scene depth; no ML provider
   * or invented world-space camera velocity is selected. */
  p.cameraNear=1.f;p.cameraFar=100000.f;p.cameraFovAngleVertical=1.04719755f;p.viewSpaceToMetersFactor=1.f;p.cameraUp[1]=1;p.cameraRight[0]=1;p.cameraForward[2]=1;
- p.depth=ffxApiGetResourceDX12(s.depth.Get());p.motionVectors=ffxApiGetResourceDX12(s.motion.Get());
+ p.depth=ffxApiGetResourceDX12(s.depth[s.set].Get());p.motionVectors=ffxApiGetResourceDX12(s.motion[s.set].Get());
  auto rc=s.dispatch(&s.fg,&p.header);if(rc){fprintf(stderr,"[FSR-FG] prepare error=%u; disabled\n",rc);disable();s.failed=true;return;}
  Prof::mark(cl,Prof::PREP1);
  s.have_previous=true;s.real++;s.resets+=s.reset;if(t-s.report_time>=5){fprintf(stderr,"[FSR-FG] real_frames=%llu generated_jobs=%llu resets=%llu (generated jobs are not native FPS)\n",s.real,s.generated.load(),s.resets);s.report_time=t;s.real=s.resets=0;s.generated=0;}
@@ -404,6 +414,7 @@ extern "C" int rsx_fsr31_present_count(unsigned* count){
 }
 #else
 extern "C" int rsx_fsr31_requested(){return 0;}
+extern "C" int rsx_fsr31_overlap(){return 0;}
 extern "C" int rsx_fsr31_swapchain(void*,void*,void*,void*,void*,void**){return 0;}
 extern "C" void rsx_fsr31_wait(){}
 extern "C" int rsx_fsr31_begin(void*,unsigned,unsigned,unsigned,int){return 0;}

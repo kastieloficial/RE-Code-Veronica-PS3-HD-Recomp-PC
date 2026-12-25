@@ -86,6 +86,8 @@ extern "C" void cv_fps_register_game_update();
 #ifdef _WIN32
 #include "cv_port_modal.h"
 extern "C" void rsx_d3d12_present_modal(void);
+extern "C" int (*g_rsx_ui_picture_hook)(const uint32_t**,uint32_t*,uint32_t*,uint64_t*);
+extern "C" int cv_recomp_picture(const uint32_t**,uint32_t*,uint32_t*,uint64_t*);
 extern "C" const rsx_ui_sprite* (*g_rsx_modal_hook)(uint32_t,uint32_t,const uint32_t**,uint32_t*,uint32_t*,uint64_t*);
 extern "C" const rsx_ui_sprite* cv_port_modal_mirror_hook(uint32_t,uint32_t,const uint32_t**,uint32_t*,uint32_t*,uint64_t*);
 #endif
@@ -124,6 +126,8 @@ extern int32_t g_sys_process_exit_code;
 
 /* Host-provided symbols the runtime and the HLE libraries link against. */
 uint8_t* vm_base = nullptr;
+/* Guest memory as the lifted units name it (ppu_lift_lean.h): the import slot of vm_arena. */
+extern "C" { uint8_t* __imp_vm_arena = nullptr; int g_ppu_fma3 = 0; }
 
 /* LiveSplit (livesplit/recvx-ps3recomp.asl) finds the game through this
  * export: a signature, where guest memory starts (guest address 0 -- the
@@ -548,6 +552,11 @@ static bool alloc_guest_vm(void)
     vm_base = (uint8_t*)calloc(1, 0xE0000000u);
     ppu_vm_size = 0xE0000000u;
 #endif
+    __imp_vm_arena = vm_base;
+#ifdef _WIN32
+    { int c[4]; __cpuid(c, 1);
+      g_ppu_fma3 = ((c[2] >> 12) & 1) && IsProcessorFeaturePresent(39 /* PF_AVX_INSTRUCTIONS_AVAILABLE */); }
+#endif
     return vm_base != nullptr;
 }
 
@@ -641,6 +650,7 @@ int main(int argc, char** argv)
     cellpad_gameplay_filters_set(cv_gameplay_filter_key,cv_gameplay_filter_buttons,cv_gameplay_filter_stick);
     g_rsx_srt_hook = cv_hud_overlay_quads;   /* combat HUD + countdown under native 60 FPS */
     g_rsx_srt_sprites_hook = cv_srt_sprites;
+    g_rsx_ui_picture_hook = cv_recomp_picture;   /* the gold RECOMP SETTINGS menu (cv_recomp_screen.h) */
     g_rsx_modal_hook = cv_port_modal_mirror_hook;   /* OBS/Window-Capture mirror of F6/F7/F2 modals */
 #ifndef CV_DISTRIBUTION
     g_rsx_spike_context = spike_context;   /* CV_DRAW_SPIKE log: room/state */
@@ -820,6 +830,12 @@ int main(int argc, char** argv)
         if (fc && (!pe || *pe != '0')) SetThreadPriority(fc, THREAD_PRIORITY_ABOVE_NORMAL);
     }
     ps3_host_thread_name(GetCurrentThread(), "ppu:main");
+    /* The game's main thread sets the frame rate, yet ran below the video,
+     * audio and SPU threads (all above normal). CV_MAIN_PRIO: 0 normal,
+     * 1 above normal, 2 highest (default; it sleeps
+     * whenever it waits for the others). */
+    { const char* e = getenv("CV_MAIN_PRIO"); const int v = e && *e ? atoi(e) : 2;
+      if (v > 0) SetThreadPriority(GetCurrentThread(), v > 1 ? THREAD_PRIORITY_HIGHEST : THREAD_PRIORITY_ABOVE_NORMAL); }
 
     printf("\n[boot] dispatching entry OPD 0x%08X (stack top 0x%08X)\n\n",
            entry, STACK_TOP);

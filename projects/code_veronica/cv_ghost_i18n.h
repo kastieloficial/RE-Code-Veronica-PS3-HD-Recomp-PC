@@ -114,7 +114,7 @@ static const wchar_t* const k_text[13][COUNT] = {
     {
         L"Filtro granulado de cinema original do PS3.",
         L"Sombras em tempo real de personagens e objetos.",
-        L"Desfoque cinematogr\u00e1fico no fundo das cenas.",
+        L"Efeito original do PS3 que emba\u00e7a a imagem, at\u00e9 os rostos. Desligue para ver tudo mais n\u00edtido.",
         L"Preenche a tela inteira durante as cutscenes.",
         L"Dobra o FPS exibido gerando quadros extras.",
 
@@ -207,7 +207,7 @@ static const wchar_t* const k_text[13][COUNT] = {
     {
         L"Original PS3 cinematic film grain filter.",
         L"Real-time shadows for characters and objects.",
-        L"Cinematic background blur in scenes.",
+        L"Original PS3 effect that blurs the image, even faces. Turn it off for a sharper picture.",
         L"Fills the entire screen during cutscenes.",
         L"Doubles displayed FPS with generated frames.",
 
@@ -300,7 +300,7 @@ static const wchar_t* const k_text[13][COUNT] = {
     {
         L"Filtro de grano de pel\u00edcula original de PS3.",
         L"Sombras en tiempo real de personajes y objetos.",
-        L"Desenfoque cinematogr\u00e1fico del fondo en escenas.",
+        L"Efecto original de PS3 que desenfoca la imagen, hasta los rostros. Desact\u00edvalo para verla m\u00e1s n\u00edtida.",
         L"Llena toda la pantalla durante las cinem\u00e1ticas.",
         L"Duplica los FPS generando fotogramas extra.",
 
@@ -393,7 +393,7 @@ static const wchar_t* const k_text[13][COUNT] = {
     {
         L"PS3\u7248\u30aa\u30ea\u30b8\u30ca\u30eb\u306e\u30d5\u30a3\u30eb\u30e0\u30b0\u30ec\u30a4\u30f3\u30d5\u30a3\u30eb\u30bf\u30fc\u3002",
         L"\u30ad\u30e3\u30e9\u3084\u30aa\u30d6\u30b8\u30a7\u30af\u30c8\u306e\u30ea\u30a2\u30eb\u30bf\u30a4\u30e0\u5f71\u3002",
-        L"\u30b7\u30fc\u30f3\u80cc\u666f\u306e\u6620\u753b\u7684\u306a\u307c\u304b\u3057\u52b9\u679c\u3002",
+        L"\u9854\u307e\u3067\u542b\u3081\u3066\u6620\u50cf\u3092\u307c\u304b\u3059PS3\u7248\u672c\u6765\u306e\u52b9\u679c\u3067\u3059\u3002\u30aa\u30d5\u306b\u3059\u308b\u3068\u5168\u4f53\u304c\u304f\u3063\u304d\u308a\u3057\u307e\u3059\u3002",
         L"\u30e0\u30fc\u30d3\u30fc\u4e2d\u306b\u753b\u9762\u5168\u4f53\u3092\u8868\u793a\u3057\u307e\u3059\u3002",
         L"\u30d5\u30ec\u30fc\u30e0\u751f\u6210\u3067\u8868\u793aFPS\u30922\u500d\u306b\u3057\u307e\u3059\u3002",
 
@@ -486,7 +486,7 @@ static const wchar_t* const k_text[13][COUNT] = {
     {
         L"Filtre de grain de film original de la PS3.",
         L"Ombres en temps r\u00e9el des personnages et objets.",
-        L"Flou cin\u00e9matographique de l'arri\u00e8re-plan.",
+        L"Effet PS3 d'origine qui floute l'image, m\u00eame les visages. D\u00e9sactivez-le pour une image plus nette.",
         L"Remplit tout l'\u00e9cran pendant les cin\u00e9matiques.",
         L"Double les FPS affich\u00e9s par g\u00e9n\u00e9ration d'images.",
 
@@ -579,7 +579,7 @@ static const wchar_t* const k_text[13][COUNT] = {
     {
         L"Originaler PS3-Filmkornfilter.",
         L"Echtzeitschatten f\u00fcr Charaktere und Objekte.",
-        L"Kinoreife Hintergrundunsch\u00e4rfe in Szenen.",
+        L"Originaler PS3-Effekt, der das Bild unscharf macht, auch Gesichter. Ausschalten f\u00fcr ein sch\u00e4rferes Bild.",
         L"F\u00fcllt den gesamten Bildschirm in Zwischensequenzen.",
         L"Verdoppelt die FPS durch generierte Bilder.",
 
@@ -672,7 +672,7 @@ static const wchar_t* const k_text[13][COUNT] = {
     {
         L"Filtro grana pellicola originale PS3.",
         L"Ombre in tempo reale di personaggi e oggetti.",
-        L"Sfocatura cinematografica dello sfondo.",
+        L"Effetto originale PS3 che sfoca l'immagine, anche i volti. Disattivalo per vedere tutto pi\u00f9 nitido.",
         L"Riempie l'intero schermo durante i filmati.",
         L"Raddoppia gli FPS generando fotogrammi extra.",
 
@@ -765,7 +765,7 @@ static const wchar_t* const k_text[13][COUNT] = {
     {
         L"Oryginalny filtr ziarna filmowego z PS3.",
         L"Cienie postaci i obiekt\u00f3w w czasie rzeczywistym.",
-        L"Filmowe rozmycie t\u0142a w scenach.",
+        L"Oryginalny efekt z PS3 rozmywaj\u0105cy obraz, nawet twarze. Wy\u0142\u0105cz, aby obraz by\u0142 ostrzejszy.",
         L"Wype\u0142nia ca\u0142y ekran podczas przerywnik\u00f3w.",
         L"Podwaja wy\u015bwietlane FPS przez generowanie klatek.",
 
@@ -858,7 +858,7 @@ static const wchar_t* const k_text[13][COUNT] = {
     {
         L"Orijinal PS3 sinematik film gren filtresi.",
         L"Karakter ve nesneler i\u00e7in ger\u00e7ek zamanl\u0131 g\u00f6lgeler.",
-        L"Sahnelerde sinematik arka plan bulan\u0131kl\u0131\u011f\u0131.",
+        L"G\u00f6r\u00fcnt\u00fcy\u00fc, y\u00fczleri bile bulan\u0131kla\u015ft\u0131ran orijinal PS3 efekti. Daha net g\u00f6r\u00fcnt\u00fc i\u00e7in kapat\u0131n.",
         L"Ara sahnelerde t\u00fcm ekran\u0131 doldurur.",
         L"Ekstra kare \u00fcreterek g\u00f6sterilen FPS'i ikiye katlar.",
 
@@ -951,7 +951,7 @@ static const wchar_t* const k_text[13][COUNT] = {
     {
         L"\u0641\u0644\u062a\u0631 \u062a\u062d\u0628\u0628 \u0627\u0644\u0641\u064a\u0644\u0645 \u0627\u0644\u0623\u0635\u0644\u064a \u0644\u0646\u0633\u062e\u0629 PS3.",
         L"\u0638\u0644\u0627\u0644 \u0641\u0648\u0631\u064a\u0629 \u0644\u0644\u0634\u062e\u0635\u064a\u0627\u062a \u0648\u0627\u0644\u0623\u062c\u0633\u0627\u0645.",
-        L"\u0636\u0628\u0627\u0628\u064a\u0629 \u0633\u064a\u0646\u0645\u0627\u0626\u064a\u0629 \u0644\u0644\u062e\u0644\u0641\u064a\u0629 \u0641\u064a \u0627\u0644\u0645\u0634\u0627\u0647\u062f.",
+        L"\u062a\u0623\u062b\u064a\u0631 PS3 \u0627\u0644\u0623\u0635\u0644\u064a \u0627\u0644\u0630\u064a \u064a\u0645\u0648\u0651\u0647 \u0627\u0644\u0635\u0648\u0631\u0629\u060c \u062d\u062a\u0649 \u0627\u0644\u0648\u062c\u0648\u0647. \u0623\u0648\u0642\u0641\u0647 \u0644\u0631\u0624\u064a\u0629 \u0643\u0644 \u0634\u064a\u0621 \u0628\u0648\u0636\u0648\u062d \u0623\u0643\u0628\u0631.",
         L"\u064a\u0645\u0644\u0623 \u0627\u0644\u0634\u0627\u0634\u0629 \u0628\u0627\u0644\u0643\u0627\u0645\u0644 \u0623\u062b\u0646\u0627\u0621 \u0627\u0644\u0645\u0634\u0627\u0647\u062f.",
         L"\u064a\u0636\u0627\u0639\u0641 \u0627\u0644\u0625\u0637\u0627\u0631\u0627\u062a \u0628\u062a\u0648\u0644\u064a\u062f \u0625\u0637\u0627\u0631\u0627\u062a \u0625\u0636\u0627\u0641\u064a\u0629.",
 
@@ -1044,7 +1044,7 @@ static const wchar_t* const k_text[13][COUNT] = {
     {
         L"PS3\u539f\u7248\u7535\u5f71\u80f6\u7247\u9897\u7c92\u6ee4\u955c\u3002",
         L"\u89d2\u8272\u4e0e\u7269\u4f53\u7684\u5b9e\u65f6\u52a8\u6001\u9634\u5f71\u3002",
-        L"\u573a\u666f\u80cc\u666f\u7684\u7535\u5f71\u666f\u6df1\u6a21\u7cca\u3002",
+        L"PS3 \u539f\u7248\u6548\u679c\uff0c\u4f1a\u6a21\u7cca\u753b\u9762\uff0c\u8fde\u4eba\u8138\u4e5f\u4f1a\u53d8\u7cca\u3002\u5173\u95ed\u540e\u753b\u9762\u66f4\u6e05\u6670\u3002",
         L"\u8fc7\u573a\u52a8\u753b\u65f6\u5168\u5c4f\u663e\u793a\u3002",
         L"\u901a\u8fc7\u751f\u6210\u989d\u5916\u5e27\u4f7f\u663e\u793aFPS\u7ffb\u500d\u3002",
 
@@ -1137,7 +1137,7 @@ static const wchar_t* const k_text[13][COUNT] = {
     {
         L"PS3 \uc6d0\ubcf8 \uc2dc\ub124\ub9c8\ud2f1 \ud544\ub984 \uadf8\ub808\uc778 \ud544\ud130.",
         L"\uce90\ub9ad\ud130\uc640 \uc624\ube0c\uc81d\ud2b8\uc758 \uc2e4\uc2dc\uac04 \uadf8\ub9bc\uc790.",
-        L"\uc7a5\uba74 \ubc30\uacbd\uc758 \uc2dc\ub124\ub9c8\ud2f1 \ud750\ub9bc \ud6a8\uacfc.",
+        L"\uc5bc\uad74\uae4c\uc9c0 \ud654\uba74\uc744 \ud750\ub9ac\uac8c \ud558\ub294 PS3 \uc6d0\ubcf8 \ud6a8\uacfc\uc785\ub2c8\ub2e4. \ub044\uba74 \ud654\uba74\uc774 \ub354 \uc120\uba85\ud574\uc9d1\ub2c8\ub2e4.",
         L"\ucef7\uc2e0 \uc911 \ud654\uba74 \uc804\uccb4\ub97c \ucc44\uc6c1\ub2c8\ub2e4.",
         L"\ud504\ub808\uc784 \uc0dd\uc131\uc73c\ub85c \ud45c\uc2dc FPS\ub97c 2\ubc30\ub85c \ub298\ub9bd\ub2c8\ub2e4.",
 
@@ -1230,7 +1230,7 @@ static const wchar_t* const k_text[13][COUNT] = {
     {
         L"\u041e\u0440\u0438\u0433\u0438\u043d\u0430\u043b\u044c\u043d\u044b\u0439 \u0444\u0438\u043b\u044c\u0442\u0440 \u0437\u0435\u0440\u043d\u0438\u0441\u0442\u043e\u0441\u0442\u0438 PS3.",
         L"\u0422\u0435\u043d\u0438 \u043f\u0435\u0440\u0441\u043e\u043d\u0430\u0436\u0435\u0439 \u0438 \u043e\u0431\u044a\u0435\u043a\u0442\u043e\u0432 \u0432 \u0440\u0435\u0430\u043b\u044c\u043d\u043e\u043c \u0432\u0440\u0435\u043c\u0435\u043d\u0438.",
-        L"\u041a\u0438\u043d\u0435\u043c\u0430\u0442\u043e\u0433\u0440\u0430\u0444\u0438\u0447\u043d\u043e\u0435 \u0440\u0430\u0437\u043c\u044b\u0442\u0438\u0435 \u0444\u043e\u043d\u0430.",
+        L"\u041e\u0440\u0438\u0433\u0438\u043d\u0430\u043b\u044c\u043d\u044b\u0439 \u044d\u0444\u0444\u0435\u043a\u0442 PS3: \u0440\u0430\u0437\u043c\u044b\u0432\u0430\u0435\u0442 \u043a\u0430\u0440\u0442\u0438\u043d\u043a\u0443, \u0434\u0430\u0436\u0435 \u043b\u0438\u0446\u0430. \u0412\u044b\u043a\u043b\u044e\u0447\u0438\u0442\u0435 \u0434\u043b\u044f \u0431\u043e\u043b\u044c\u0448\u0435\u0439 \u0447\u0451\u0442\u043a\u043e\u0441\u0442\u0438.",
         L"\u0417\u0430\u043f\u043e\u043b\u043d\u044f\u0435\u0442 \u0432\u0435\u0441\u044c \u044d\u043a\u0440\u0430\u043d \u0432 \u0440\u043e\u043b\u0438\u043a\u0430\u0445.",
         L"\u0423\u0434\u0432\u0430\u0438\u0432\u0430\u0435\u0442 FPS \u0437\u0430 \u0441\u0447\u0451\u0442 \u0433\u0435\u043d\u0435\u0440\u0430\u0446\u0438\u0438 \u043a\u0430\u0434\u0440\u043e\u0432.",
 
@@ -1325,10 +1325,16 @@ inline const wchar_t* get(int lang, Id id) {
     return k_text[clamp_lang(lang)][id];
 }
 
+/* A room passed for the first time, in the table. */
+inline const wchar_t* new_row(int lang) {
+    static const wchar_t* const t[13] = { L"NOVO", L"NEW", L"NUEVO", L"NEW", L"NOUVEAU", L"NEU", L"NUOVO", L"NOWY", L"YENI", L"\u062C\u062F\u064A\u062F", L"\u65B0", L"NEW", L"\u041D\u041E\u0412\u041E" };
+    return t[clamp_lang(lang)];
+}
+
 /* Size of the in-game timing box, in 1080p pixels: also used by the launcher's
  * preview. The keys that are set take two columns. */
 constexpr float PANEL_W = 306.f;
-constexpr float PANEL_TIMES = 119.f;   /* where the table of rooms begins: under the clock and the best */
+constexpr float PANEL_TIMES = 102.f;   /* where the table of rooms begins: under the clock and the bar */
 inline float panel_rows_height(int rows) { return rows > 0 ? 28.f + float(rows) * 21.f : 0.f; }
 inline float panel_keys_height(int key_toggle, int key_mode, int key_rerec, int key_power) {
     const int keys = (key_toggle > 0 ? 1 : 0) + (key_mode > 0 ? 1 : 0) + (key_rerec > 0 ? 1 : 0) + (key_power > 0 ? 1 : 0);

@@ -2,6 +2,7 @@
  * ps3recomp - Semaphore syscalls (implementation)
  */
 
+#include "../../libs/video/rsx_getenv_cache.h"   /* getenv() answers once per call site: these paths run thousands of times a second */
 #include "sys_semaphore.h"
 #include "../ps3_log.h"
 #include "sys_timer.h"   /* lv2_usec_deadline: sub-ms timed waits */

@@ -38,3 +38,7 @@ outros trabalhos: revisar o diff e nao adicionar arquivos inteiros por arrasto.
 Nao incluir executaveis, logs ou arquivos do jogo. O usuario autorizou o commit das melhorias recentes de launcher/Mods.
 A implementacao anterior dos cheats e seus hooks continuam separada deste commit.
 Atalho continua executar-code-veronica-otimizado.cmd.
+
+## 24/12/2026
+
+A área de patches personalizados descrita acima foi removida do launcher.

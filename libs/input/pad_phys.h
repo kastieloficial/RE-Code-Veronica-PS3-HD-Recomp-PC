@@ -38,6 +38,11 @@ enum { PAD_KIND_NONE = 0, PAD_KIND_XINPUT = 1, PAD_KIND_DS4 = 2, PAD_KIND_DUALSE
  * input. Pressing a mapped key or a button, or pushing a stick, counts. */
 #define PAD_INPUT_KEYBOARD 100
 int pad_last_input(void);
+void pad_used_keyboard(void);   /* a menu read a key the mapping does not have (Enter, Esc, Tab..) */
+/* The player's mapping of PS3 action `action` (pad_map.h PA_*), slot 0 first: a controller button (PB_*, -1 for none; PB_COUNT
+ * and above are stick directions) and a virtual key (0 for none). */
+int pad_map_button(int action, int slot);
+int pad_map_key(int action, int slot);
 
 typedef struct {
     int      connected;

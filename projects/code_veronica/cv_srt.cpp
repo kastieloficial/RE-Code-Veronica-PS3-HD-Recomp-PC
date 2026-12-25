@@ -18,6 +18,9 @@
 #include <tuple>
 #include <cstdlib>
 #include <cstdio>
+#include <mutex>
+#include <condition_variable>
+#include <thread>
 #include "cv_srt_text.h"
 #include "cv_srt_layout.h"
 #include "cv_srt_icons.h"
@@ -190,6 +193,7 @@ float art_height(const BarArt& art,float width) {return width*art.h/art.w;}
 // screen and packed into one atlas, plus a tiny 32x32 soft radial glow sprite.
 struct AtlasRect {int x=0,y=0,w=0,h=0;};
 struct BarImages {AtlasRect frame,fill,empty;int cx=0,cy=0,gem_y=0;bool ok=false;};
+std::atomic<uint64_t> atlas_gens{0};
 struct Atlas {
     std::vector<uint32_t> rgba;uint32_t w=1,h=1;uint64_t gen=0;
     int small_w=-1,wide_w=-1,wide_type=-1;
@@ -198,7 +202,7 @@ struct Atlas {
     BarImages wide;
     AtlasRect glow{};
     const BarImages* find_small(int type) const {auto it=compact.find(type);return it!=compact.end()&&it->second.ok?&it->second:nullptr;}
-} atlas;
+};thread_local Atlas atlas;
 void prepare_atlas(int small_w,int wide_w,const std::vector<int>& small_types,int wide_type) {
     if(atlas.small_w==small_w&&atlas.wide_w==wide_w&&atlas.small_types==small_types&&atlas.wide_type==wide_type)return;
     atlas.small_w=small_w;atlas.wide_w=wide_w;atlas.small_types=small_types;atlas.wide_type=wide_type;
@@ -222,7 +226,7 @@ void prepare_atlas(int small_w,int wide_w,const std::vector<int>& small_types,in
     if(wide_w>=8&&wide_type>=0)plan(boss_wide_art(wide_type),boss_wide_art(14),wide_w,atlas.wide);
     int w=1,h=0;for(auto& p:pieces) {*p.at={0,h,p.w,p.h};w=std::max(w,p.w);h+=p.h+2;}
     if(!pieces.empty()) {atlas.glow={0,h,32,32};w=std::max(w,32);h+=34;}
-    atlas.w=uint32_t(w);atlas.h=uint32_t(std::max(1,h));atlas.rgba.assign(size_t(atlas.w)*atlas.h,0);atlas.gen++;
+    atlas.w=uint32_t(w);atlas.h=uint32_t(std::max(1,h));atlas.rgba.assign(size_t(atlas.w)*atlas.h,0);atlas.gen=++atlas_gens;
     for(const auto& p:pieces) {
         Bitmap out(p.w,p.h,PixelFormat32bppARGB);
         {
@@ -434,15 +438,16 @@ struct BossFx {
     bool wide;
 };
 struct Layer {std::vector<rsx_ui_quad> base;std::vector<rsx_ui_quad> over;std::vector<ArtSprite> art;std::vector<BossFx> fx;};
-Layer panel_layer,centre_layer,inventory_layer;
+/* thread_local: the layout worker (below) builds its own set and hands it over. */
+thread_local Layer panel_layer,centre_layer,inventory_layer;
 struct PanelBounds {float x=0,y=0,w=0,h=0;bool contains(float px,float py) const {return w>0&&h>0&&px>=x&&py>=y&&px<x+w&&py<y+h;}};
-PanelBounds panel_bounds[2];uint32_t layout_width=0,layout_height=0;
+thread_local PanelBounds panel_bounds[2];uint32_t layout_width=0,layout_height=0;
 struct MouseDrag {int panel=-1;bool down=false,dirty=false;float grab_x=0,grab_y=0;} mouse_drag;
 std::atomic<float> top_boss_bottom{0.f};
 std::vector<rsx_ui_quad> quads;std::vector<rsx_ui_sprite> sprites;
-size_t base_count=0;uint64_t base_gen=0;
-struct PulseArea {float x=0,y=0,w=0,scale=1;uint32_t color=0;int condition=SRT_FINE;bool dead=false;} pulse;
-struct HealthBarFx {float x=0,y=0,w=0,h=0,ratio=0,scale=1;int condition=SRT_FINE;bool active=false;} hp_fx;
+size_t base_count=0;thread_local uint64_t base_gen=0;thread_local bool layout_worker=false;
+struct PulseArea {float x=0,y=0,w=0,scale=1;uint32_t color=0;int condition=SRT_FINE;bool dead=false;};thread_local PulseArea pulse;
+struct HealthBarFx {float x=0,y=0,w=0,h=0,ratio=0,scale=1;int condition=SRT_FINE;bool active=false;};thread_local HealthBarFx hp_fx;
 static float s_hp_trail=1.f;
 static ULONGLONG s_hp_trail_ms=0;
 struct DamageChunk {float from,to;ULONGLONG t0;};
@@ -1232,7 +1237,7 @@ void build(const cv_srt_state& st,const Config& cfg,uint32_t width,uint32_t heig
     if(ecg_y>=0&&panel_on)pulse={std::round(x0+(main_x+18)*scale),std::round(y0+ecg_y*scale),std::floor(166*scale),scale,ecg_color,ecg_cond,st.condition==SRT_DEAD};
     if(hp_y>=0&&panel_on)hp_fx={std::round(x0+(main_x+18)*scale),std::round(y0+hp_y*scale),std::floor(268*scale),std::max(1.f,std::round(12*scale)),hp_ratio,scale,ecg_cond,true};
     const size_t fx=panel_layer.fx.size()+centre_layer.fx.size();
-    quads.reserve(panel_layer.base.size()+centre_layer.base.size()+inventory_layer.base.size()+size_t(pulse.w)*6+size_t(48*scale)+fx*size_t(8+48*std::max(scale,centre_scale))+160);
+    if(!layout_worker)quads.reserve(panel_layer.base.size()+centre_layer.base.size()+inventory_layer.base.size()+size_t(pulse.w)*6+size_t(48*scale)+fx*size_t(8+48*std::max(scale,centre_scale))+160);
 }
 }
 // ---- The SRT in a window of its own (SRT_WINDOW=1) ------------------------
@@ -1487,6 +1492,44 @@ extern "C" void cv_srt_configure_env() {
     if(env_int("SRT_RESET_WINDOWS",0)) {srt_window::main_panel.reset();srt_window::inventory_panel.reset();}
 }
 namespace {
+/* Drawing the panels (GDI+ text, then quads) takes about 7 ms at 1440p, and
+ * the clock changes every second: on the render thread that was one late
+ * frame a second. The game's overlay has it done here instead and keeps the
+ * previous layout on screen until the new one is ready, a frame or two later. */
+struct LayoutWorker {
+    std::mutex lock;std::condition_variable wake,idle;bool busy=false,done=false,started=false;
+    cv_srt_state state{};Config cfg;uint32_t w=0,h=0;uint64_t gen=0;
+    Layer panel,centre,inventory;PanelBounds bounds[2];PulseArea pulse_area;HealthBarFx hp;decltype(atlas) art;
+    void run() {
+        layout_worker=true;
+        for(;;) {
+            {std::unique_lock<std::mutex> l(lock);wake.wait(l,[&]{return busy&&!done;});}
+            build(state,cfg,w,h);
+            panel=std::move(panel_layer);centre=std::move(centre_layer);inventory=std::move(inventory_layer);
+            bounds[0]=panel_bounds[0];bounds[1]=panel_bounds[1];pulse_area=pulse;hp=hp_fx;
+            if(art.gen!=atlas.gen)art=atlas;
+            {std::lock_guard<std::mutex> l(lock);done=true;}idle.notify_all();
+        }
+    }
+    bool working() {std::lock_guard<std::mutex> l(lock);return busy;}
+    bool ready() {std::lock_guard<std::mutex> l(lock);return busy&&done;}
+    void start(const cv_srt_state& st,const Config& c,uint32_t width,uint32_t height,uint64_t g) {
+        state=st;cfg=c;w=width;h=height;gen=g;
+        {std::lock_guard<std::mutex> l(lock);busy=true;done=false;if(!started) {started=true;std::thread([this]{run();}).detach();}}
+        wake.notify_one();
+    }
+    void finish() {std::lock_guard<std::mutex> l(lock);busy=done=false;}
+    void drop() {std::unique_lock<std::mutex> l(lock);if(busy)idle.wait(l,[&]{return done;});busy=done=false;}
+    void take() {
+        panel_layer=std::move(panel);centre_layer=std::move(centre);inventory_layer=std::move(inventory);
+        panel_bounds[0]=bounds[0];panel_bounds[1]=bounds[1];pulse=pulse_area;hp_fx=hp;
+        if(art.gen&&art.gen!=atlas.gen&&art.small_w!=atlas.small_w)atlas=art;
+        base_gen++;finish();
+    }
+};
+LayoutWorker& worker() {static auto* w=new LayoutWorker;return *w;}
+bool layout_async=false;   // only cv_srt_quads (the render thread) sets it, around its call
+bool any_boss(const cv_srt_state& s) {for(int i=0;i<std::clamp(s.enemy_count,0,int(CV_SRT_MAX_ENEMIES));i++)if(boss(s.enemies[i].type))return true;return false;}
 // The layout for this state and size (rebuilt only when either changes),
 // composed of the panel, the boss bar in the middle, or both.
 const rsx_ui_quad* design(const cv_srt_state* state,uint32_t width,uint32_t height,uint32_t* count,bool with_panel,bool with_centre,bool with_inventory=true) {
@@ -1496,8 +1539,19 @@ const rsx_ui_quad* design(const cv_srt_state* state,uint32_t width,uint32_t heig
     if(!gen) {cv_srt_configure_env();return design(state,width,height,count,with_panel,with_centre,with_inventory);}
     if(!cfg.enabled||(!cfg.name&&!cfg.health&&!cfg.time&&!cfg.lrt&&!cfg.stats&&!cfg.hits&&!cfg.enemies&&!cfg.inventory&&!cfg.boss_bar))return nullptr;
     static cv_srt_state previous{};static uint64_t built=0;static uint32_t w=0,h=0;
-    if(built!=gen||w!=width||h!=height||std::memcmp(&previous,state,sizeof previous)) {
-        build(*state,cfg,width,height);previous=*state;w=width;h=height;built=gen;
+    auto& job=worker();
+    if(job.ready()) {   // not if anything it was drawn for changed meanwhile
+        if(built==gen&&job.gen==gen&&w==width&&h==height&&job.w==w&&job.h==h&&mouse_drag.panel<0&&
+           job.cfg.main_x==cfg.main_x&&job.cfg.main_y==cfg.main_y&&job.cfg.inv_x==cfg.inv_x&&job.cfg.inv_y==cfg.inv_y) {previous=job.state;job.take();}
+        else job.finish();
+    }
+    const bool resized=built!=gen||w!=width||h!=height;
+    if(resized||std::memcmp(&previous,state,sizeof previous)) {
+        if(layout_async&&!resized&&mouse_drag.panel<0&&!any_boss(previous)&&!any_boss(*state)) {
+            if(!job.working())job.start(*state,cfg,width,height,gen);
+        } else {
+            job.drop();build(*state,cfg,width,height);previous=*state;w=width;h=height;built=gen;
+        }
     }
     compose(with_panel,with_centre,with_inventory);*count=uint32_t(quads.size());return quads.data();
 }
@@ -1617,6 +1671,7 @@ extern "C" const rsx_ui_sprite* cv_srt_sprites(uint32_t* count,const uint32_t** 
 }
 extern "C" const rsx_ui_quad* cv_srt_quads(uint32_t width,uint32_t height,uint32_t* count) {
     *count=0;
+    struct Async {Async(){layout_async=true;}~Async(){layout_async=false;}} async;
     AcquireSRWLockShared(&config_lock);const bool enabled=config.enabled;const bool ready=generation!=0;ReleaseSRWLockShared(&config_lock);
     if(!ready) {cv_srt_configure_env();return cv_srt_quads(width,height,count);}
     AcquireSRWLockShared(&config_lock);const bool own_window=config.window,split=config.free&&config.separate&&config.inventory,free=config.free;ReleaseSRWLockShared(&config_lock);

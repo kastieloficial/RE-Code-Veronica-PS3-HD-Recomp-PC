@@ -54,6 +54,10 @@ static DmuxEsSlot s_es[CELL_DMUX_MAX_ES];
 
 static s32 dmux_process_stream(CellDmuxHandle handle,u32 streamAddr,u32 streamSize,b8 discontinuity,u64 userData);
 static void dmux_notify(u32 h, u32 type);
+/* A movie file is read in pieces of one size; a shorter one is its end. The decoders ask it at EndSeq: the end of the movie finishes
+ * what is queued, a movie skipped half way drops it. */
+static u32 s_piece;static volatile LONG s_file_end;
+int cellDmux_movie_ended(void) { return InterlockedCompareExchange(&s_file_end,0,0); }
 static int dmux_has_unreleased_au(u32 h)
 {
     for (int i = 0; i < CELL_DMUX_MAX_ES; ++i)
@@ -184,7 +188,7 @@ s32 cellDmuxOpen(const CellDmuxType* type, const CellDmuxResource* res,
 
     for (int i = 0; i < CELL_DMUX_MAX_HANDLES; i++) {
         if (!s_dmux[i].in_use) {
-            memset(&s_dmux[i],0,sizeof(s_dmux[i]));
+            memset(&s_dmux[i],0,sizeof(s_dmux[i]));s_piece=0;InterlockedExchange(&s_file_end,0);
             s_dmux[i].in_use = 1;
             s_dmux[i].event=CreateEventA(NULL,FALSE,FALSE,NULL);
             s_dmux[i].idleEvent=CreateEventA(NULL,TRUE,TRUE,NULL);
@@ -377,6 +381,8 @@ s32 cellDmuxSetStream(CellDmuxHandle h,u32 addr,u32 size,b8 discontinuity,u64 us
  if(InterlockedCompareExchange(&d->stopping,0,0)||InterlockedCompareExchange(&d->resetting,0,0))
      return (s32)CELL_DMUX_ERROR_BUSY;
  if(InterlockedCompareExchange(&d->busy,1,0))return (s32)CELL_DMUX_ERROR_BUSY;
+ if(discontinuity||size>s_piece)s_piece=size;
+ InterlockedExchange(&s_file_end,size<s_piece);
  d->streamAddr=addr;d->streamSize=size;d->discontinuity=discontinuity;d->userData=user;
  ResetEvent(d->idleEvent);
  SetEvent(d->event);return CELL_OK;
@@ -402,7 +408,7 @@ s32 cellDmuxResetStream(CellDmuxHandle handle)
             s_es[i].acquired = 0;
         }
     }
-    d->pendingSize = 0;
+    d->pendingSize = 0;s_piece=0;InterlockedExchange(&s_file_end,0);
     d->streamAddr = 0;
     d->streamSize = 0;
     d->auSeqNo = 0;

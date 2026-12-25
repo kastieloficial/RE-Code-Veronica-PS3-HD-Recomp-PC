@@ -43,12 +43,23 @@ extern "C" {
  * be one load and a branch: it was a real call (the function-local statics
  * kept it out of line) and ~9% of GH3's FMOD mixer task. The list lives in
  * spu_channels.c; g_spu_ls_watch_n is -1 until the first check reads the env. */
+/* SPU_LS_LEAN (default 1): leave the per-access debug probes out of the lifted
+ * code. They are three loads and three branches on every quadword, and each
+ * branch also stops the compiler from keeping SPU registers in host ones.
+ * Build with SPU_LS_LEAN=0 to use SPU_LS_WATCH / SPU_LS_LOWREAD / SPU_SMC_WATCH. */
+#ifndef SPU_LS_LEAN
+#define SPU_LS_LEAN 1
+#endif
 extern int g_spu_ls_watch_n;
 void spu_ls_watch_slow(uint32_t lsa, int is_write, const uint8_t* p, uint32_t pc, uint32_t lr);
 unsigned* spu_ls_watch_list(int* out_n);   /* the armed lines (n may be 0) */
 static inline void spu_ls_watch_hit2(uint32_t lsa, int is_write, const uint8_t* p,
                                      uint32_t pc, uint32_t lr) {
+#if SPU_LS_LEAN
+    (void)lsa; (void)is_write; (void)p; (void)pc; (void)lr; return;
+#else
     if (__builtin_expect(g_spu_ls_watch_n == 0, 1)) return;
+#endif
     spu_ls_watch_slow(lsa, is_write, p, pc, lr);
 }
 static inline void spu_ls_watch_hit(uint32_t lsa, int is_write, const uint8_t* p) {
@@ -556,8 +567,10 @@ static __attribute__((noinline, cold)) void spu_ls_read_probe(const spu_context*
 static inline u128 spu_ls_read128(const spu_context* ctx, uint32_t lsa)
 {
     u128 v;
+#if !SPU_LS_LEAN
     if (__builtin_expect(g_spu_ls_probe != 0, 0) || (ctx->image_id == 2 && ctx->policy_mode))
         spu_ls_read_probe(ctx, lsa);
+#endif
     lsa &= SPU_LS_MASK & ~0xFu;
     const uint8_t* p = &ctx->ls[lsa];
     spu_ls_watch_hit2(lsa, 0, p, (uint32_t)ctx->pc & SPU_LS_MASK,
@@ -642,8 +655,10 @@ static inline void spu_ls_write128(spu_context* ctx, uint32_t lsa, u128 val)
      * why it resolves to an empty buffer: the resolved address, the whole
      * bufferSetArray (0xDF0), and the live loadCommands (0xC00) whose RunJob
      * command (commandNum==5) names the code buffer set. */
+#if !SPU_LS_LEAN
     if (lsa == 0x1320 && ctx->image_id == 2 && ctx->policy_mode)
         spu_ls_write_probe_pre(ctx, lsa, val);
+#endif
 #if SPU_LS_FAST
     uint32_t w0 = SPU_BSWAP32(val._u32[0]), w1 = SPU_BSWAP32(val._u32[1]);
     uint32_t w2 = SPU_BSWAP32(val._u32[2]), w3 = SPU_BSWAP32(val._u32[3]);
@@ -660,8 +675,10 @@ static inline void spu_ls_write128(spu_context* ctx, uint32_t lsa, u128 val)
 #endif
     spu_ls_watch_hit2(lsa, 1, p, (uint32_t)ctx->pc & SPU_LS_MASK,
                       ctx->gpr[0]._u32[0] & SPU_LS_MASK);
+#if !SPU_LS_LEAN
     if (__builtin_expect(g_spu_smc_watch != 0, 0))
         spu_ls_write_probe_smc(ctx, lsa, p);
+#endif
 }
 
 /* ---------------------------------------------------------------------------
@@ -784,7 +801,22 @@ static inline int spu_channel_has_data(const spu_channel* ch)
 
 /* Indirect-branch dispatcher (spu_channels.c): resolves ctx->pc to a lifted
  * function in the active image and runs it. Referenced by SPU_RET/SPU_DRAIN. */
-void spu_indirect_branch(spu_context* ctx);
+/* The register file is reached only through ctx: local store, guest memory and
+ * the runtime's globals never overlap it. Said to the compiler (cv_spu_fast.py
+ * uses it for the merged images), registers stay in host ones across LS stores. */
+#if defined(__clang__)
+#define SPU_NOESC __attribute__((noescape))
+#ifdef __cplusplus
+#define SPU_CTX_ARG spu_context* __restrict ctx SPU_NOESC
+#else
+#define SPU_CTX_ARG spu_context* restrict ctx SPU_NOESC
+#endif
+#else
+#define SPU_NOESC
+#define SPU_CTX_ARG spu_context* ctx
+#endif
+typedef void (*spu_tramp_t)(spu_context* SPU_NOESC);
+void spu_indirect_branch(spu_context* ctx SPU_NOESC);
 
 /* Pending cross-function transfer target; NULL when none. Thread-local: each
  * spu_context is pinned to one host thread for its lifetime. */
@@ -797,12 +829,12 @@ extern SPU_THREAD_LOCAL uint32_t g_spu_pch[8];
 extern SPU_THREAD_LOCAL unsigned g_spu_pch_n;
 
 /* Central per-transfer hooks (stubbed in spu_drain.c until their milestones). */
-void yz_lockstep_tick(spu_context* ctx);             /* round-robin token gate */
+void yz_lockstep_tick(spu_context* ctx SPU_NOESC);             /* round-robin token gate */
 extern volatile int g_yz_lockstep_on;                /* spu_lockstep.c: 0 = off */
-void spu_task_launch_check(spu_context* ctx, void* fn); /* SPURS task-launch    */
+void spu_task_launch_check(spu_context* ctx SPU_NOESC, void* fn); /* SPURS task-launch    */
 /* Restore image_id after a call-bracket (adopt-on-serve); re-applies the
  * persistent LS-0xA00 workload module if one is set. */
-void spu_img_restore(spu_context* ctx, int32_t saved_img);
+void spu_img_restore(spu_context* ctx SPU_NOESC, int32_t saved_img);
 /* Wake a host thread blocked in a channel wait (channel-stall milestone). */
 void spu_ch_wake(spu_context* ctx);
 /* Runaway lifted-call recursion guard. A lifted brsl/bisl nests a real host
@@ -811,17 +843,17 @@ void spu_ch_wake(spu_context* ctx);
  * STACKOVERFLOW backtrace of unsymbolised RVAs that says nothing about which
  * SPU code is looping. Report the SPU pc/image once and halt instead.
  * SPU_HOST_DEPTH_MAX overrides the limit. */
-void spu_depth_guard(spu_context* ctx);
+void spu_depth_guard(spu_context* ctx SPU_NOESC);
 int  spu_tailret_enabled(void);
 /* Take a pending SPU interrupt (spu_drain.c): srr0 <- ctx->pc, int_enable <- 0,
  * decode the guest-planted branch at LS 0 into ctx->pc, and return the
  * dispatcher to run instead of the interrupted transfer. Returns `tf`
  * unchanged (interrupt not taken) if LS 0 holds no branch instruction. */
-void (*spu_take_interrupt(spu_context* ctx,
+void (*spu_take_interrupt(spu_context* ctx SPU_NOESC,
                           void (*tf)(spu_context*)))(spu_context*);
 
 /* Drain a translated call up to its explicit architectural return PC. */
-void spu_drain_call(spu_context* ctx, uint32_t return_pc);
+void spu_drain_call(spu_context* ctx SPU_NOESC, uint32_t return_pc);
 /* SPU_PCHIST=1: bucket SPU execution by the GPU module's own symbols.
  *
  * SPU_VRAMPC showed 3.7M VRAM writes from Host2Local_Body and ZERO from
@@ -908,13 +940,13 @@ static inline void spu_step_check(spu_context* ctx, void* fn)
                 g_spu_trampoline_fn = 0;                                   \
                 break;                                                     \
             }                                                              \
-            void (*_tf)(spu_context*) = g_spu_trampoline_fn;    \
+            spu_tramp_t _tf = (spu_tramp_t) g_spu_trampoline_fn;    \
             g_spu_trampoline_fn = 0;                            \
             if (g_yz_lockstep_on) yz_lockstep_tick(ctx);       \
             spu_step_check((ctx), (void*)_tf);                 \
             if ((ctx)->int_enable &&                            \
                 ((ctx)->event_status & (ctx)->event_mask))      \
-                _tf = spu_take_interrupt((ctx), _tf);          \
+                _tf = (spu_tramp_t)spu_take_interrupt((ctx), (void (*)(spu_context*))_tf);          \
             spu_pchist_tick(ctx);                              \
             g_spu_pch[g_spu_pch_n++ & 7u] =                    \
                 (uint32_t)((ctx)->pc & SPU_LS_MASK);           \

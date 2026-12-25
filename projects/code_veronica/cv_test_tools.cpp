@@ -8,6 +8,7 @@
 #include "cv_port_modal.h"
 #include "cv_title_return.h"
 #include "cv_version.h"
+#include "cv_cheats.h"
 #include "cv_options.h"
 #include "cv_scene_region.h"
 #include "ppu_recomp.h"
@@ -875,7 +876,7 @@ void title_flow_frame(ppu_context* ctx,bool title,bool game_ready) {
         call_warp(ctx,title_flow.pending);result=2;ready=false;
         std::printf("[TITLE-FLOW] control reached: warp done\n");std::fflush(stdout);break;
     case Step::ABORT_NOT_READY:case Step::ABORT_TIMEOUT:case Step::ABORT_MENU:
-        result=4;perf_overlay_toast(flow_text(cv_archives_i18n::TITLE_FLOW_FAILED),0);
+        result=4;perf_overlay_toast(flow_text(cv_archives_i18n::TITLE_FLOW_FAILED),-1);
         std::printf("[TITLE-FLOW] aborted (%s): nothing more is written\n",in.active&0xC?"menu or title is back":"timeout / not ready");std::fflush(stdout);break;
     default:break;
     }
@@ -1154,7 +1155,7 @@ void TEST_FRAME(ppu_context* ctx) {
     archives_context=cv_title_flow::context_of(gameplay,title,cutscene);title_ready=title;
     title_probe();
     cv_save_library_frame(ctx,gameplay,title,cutscene);
-    cv_appearance_title_frame(ctx,title);
+    cv_appearance_title_frame(ctx,title&&cv_title_flow::title_list_open(vm_read32(CV_TITLE_STATE)));   // past PRESS START only: the demo would close the skins
     cv_quick::frame(ctx);
     if(!cv_quick::consumes_stick())cv_manual_reload_frame(ctx);
     cv_items::frame();   // the F6 item menu's one write, between game frames
@@ -1347,3 +1348,25 @@ void TEST_ROW(ppu_context* ctx) {
     ORIGINAL_ROW(ctx);
 }
 #endif
+/* Frozen enemies (cv_cheats.h): an enemy's own code (walk, attack, animation) is not run. It is run as usual in its
+ * first moments in the room (one that never ran stands in its bare pose and shots pass through it), when
+ * the enemy was hit in this frame (the hit list at +420, one word per part), is hurt or dying (+C is 1 only while it
+ * acts; a zombie shot dead comes back to 1 before it falls), or the player is held or hurt: an enemy frozen while it holds the player would never let go. Cutscenes, doors and
+ * menus are left alone. */
+extern "C" int cv_enemy_hold(unsigned actor,unsigned player_pointer) {
+    static uint8_t ran[64];   // the game thread's: frames each slot of the table ran since its enemy appeared (+C 0)
+    const uint32_t slot=(actor-CV_SRT_ENEMIES)/0x578u,state=vm_read8(actor+0xC);
+    if(slot>=64)return 0;
+    if(!state)ran[slot]=0;else if(ran[slot]<30){ran[slot]++;return 0;}
+    if(!cv_freeze_on())return 0;
+    switch(int16_t(vm_read16(actor+4))) {
+    case 1:case 2:case 3:case 4:case 5:case 6:case 7:case 9:case 11:case 12:case 13:case 14:case 15:case 17:case 19:case 21:case 22:case 23:case 26:case 29:case 30:break;   // the SRT's, and 11, the drone that calls the Hunters
+    default:return 0;
+    }
+    if(state!=1||int32_t(vm_read32(actor+0x41C))<0||!active_game())return 0;
+    const uint32_t player=vm_read32(player_pointer);
+    if(!player||vm_read8(player+0xC)!=1)return 0;
+    const uint32_t body=vm_read32(actor+0x2D8);
+    if(body)for(uint32_t i=0,n=std::min(vm_read32(body+4),64u);i<n;i++)if(vm_read32(actor+0x420+i*4))return 0;
+    return 1;
+}

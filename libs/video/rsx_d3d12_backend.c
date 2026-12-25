@@ -264,7 +264,8 @@ typedef struct {
 #define AA_SRV_BASE   (VTEX_SRV_BASE + FRAME_COUNT * VTEX_SRV_STRIDE)   /* anti-aliasing pass: 5 views */
 #define DISPLAY_SRV_BASE (AA_SRV_BASE + 8)   /* display pass: 5 views per frame slot */
 #define SPRITE_SRV    (DISPLAY_SRV_BASE + 5 * FRAME_COUNT)   /* the SRT's image atlas */
-#define SRV_HEAP_SIZE (SPRITE_SRV + 3 + 2 * FRAME_COUNT)   /* + shader screen & modal mirror textures */
+#define UI_PICTURE_SRV (SPRITE_SRV + 3 + 2 * FRAME_COUNT)   /* the UI batch's picture */
+#define SRV_HEAP_SIZE (UI_PICTURE_SRV + FRAME_COUNT)   /* + shader screen, modal mirror & UI picture textures */
 
 /* Per-frame VP texture slot: a guest texture uploaded for this frame's VP
  * draws (re-uploaded every frame -- gcm/cube's plasma animates in guest
@@ -557,13 +558,17 @@ static inline u64 vf_parity_bytes(void) {
  * overlap (pose_overlap_on) uses a third, so the producer can record the
  * next batch while the GPU still draws the previous one. Decided once,
  * before the buffers are allocated; CV_POSE_TRIPLE=0 keeps two. */
+static int s_vp_sets_interp;   /* 3 = the interpolation path asked for three */
 static int vp_sets(void) {
     static int sets;
     if(!sets) {
         const char *ri=getenv("CV_RENDER_INTERPOLATION"),*fps=getenv("CV_FPS_TEST_60"),*raw=getenv("CV_FPS_BENCHMARK_RAW");
         const char *overlap=getenv("CV_POSE_OVERLAP"),*triple=getenv("CV_POSE_TRIPLE");
         int interp=ri&&!strcmp(ri,"1")&&fps&&!strcmp(fps,"1")&&!(raw&&!strcmp(raw,"1"));
-        sets=interp&&!pose_compute_mode()&&!(overlap&&!strcmp(overlap,"0"))&&!(triple&&!strcmp(triple,"0"))?3:2;
+        sets=interp&&!pose_compute_mode()&&!(overlap&&!strcmp(overlap,"0"))&&!(triple&&!strcmp(triple,"0"))?3:2; s_vp_sets_interp=sets;
+        /* Without interpolation the producer waited for the GPU to finish the batch
+         * before last: at 4K that idled both sides. A third set removes the wait. */
+        { const char* v=getenv("CV_VP_SETS"); if(sets==2&&v&&*v=='3')sets=3; }
     }
     return sets;
 }
@@ -626,6 +631,7 @@ static SRWLOCK s_ui_lock = SRWLOCK_INIT;
 static rsx_ui_quad s_ui_quads[UI_SLOTS][UI_MAX_QUADS];
 static u32 s_ui_count[UI_SLOTS], s_ui_frame[UI_SLOTS];
 static uint8_t s_ui_valid[UI_SLOTS];
+static u32 s_ui_last;   /* the slot written last */
 /* Explicit ownership for a host menu whose preview can take longer than one
  * guest flip. Default-off: normal UI cadence is unchanged. Empty batches still
  * clear immediately; a short lease prevents orphaned UI after a stopped owner. */
@@ -646,7 +652,7 @@ static int ui_interpolated(void) {
 }
 static u32 s_ui_render_flip;   /* the frame being rendered: s_rb's, set by render_frame */
 /* A per-frame upload buffer of quad vertices, grown on demand. */
-typedef struct QuadVb { ID3D12Resource* vb[FRAME_COUNT]; void* mapped[FRAME_COUNT]; u32 quads[FRAME_COUNT]; u64 last_hash[FRAME_COUNT]; u32 last_count[FRAME_COUNT]; } QuadVb;
+typedef struct QuadVb { ID3D12Resource* vb[FRAME_COUNT]; void* mapped[FRAME_COUNT]; u32 quads[FRAME_COUNT]; } QuadVb;
 static QuadVb s_ui_vbs, s_ov_vbs, s_srt_vbs, s_spr_vbs, s_skip_fade_vbs;   /* the game's UI batch; the performance overlay; the SRT and its images; cutscene skip fade */
 static int (*s_cutscene_skip_hold_hook)(void);
 static int s_skip_black;
@@ -660,8 +666,13 @@ void rsx_d3d12_set_ui_quads(const rsx_ui_quad* quads,u32 count)
         return; /* Keep the previous complete menu rather than flashing empty. */
     }
     if (!quads) count=0;
-    const u32 frame=cellGcm_flip_submit_count()+1, slot=frame%UI_SLOTS;
+    const u32 frame=cellGcm_flip_submit_count()+1;
     AcquireSRWLockExclusive(&s_ui_lock);
+    /* The slots in turn, not frame%UI_SLOTS: with a menu tick every 8 flips
+     * (240 FPS) that was always the same slot, so each new batch overwrote the
+     * one still on screen and the UI blinked out until its frame came. */
+    const u32 slot=s_ui_valid[s_ui_last]&&s_ui_frame[s_ui_last]==frame?s_ui_last:(s_ui_last+1)%UI_SLOTS;
+    s_ui_last=slot;
     if(count) memcpy(s_ui_quads[slot],quads,(size_t)count*sizeof(*quads));
     s_ui_count[slot]=count;s_ui_frame[slot]=frame;s_ui_valid[slot]=1;
     s_ui_last_submit=GetTickCount64();
@@ -754,7 +765,7 @@ static int window_client(u32* w, u32* h)
 static void defer_release(ID3D12Resource* r);
 
 /* Room for `count` quads in this frame's slot of `vbs`; the count that fits. */
-static u32 quad_vb_reserve(u32 fi, u32 count, QuadVb* vbs)
+static u32 quad_vb_reserve_sized(u32 fi, u32 count, QuadVb* vbs, u32 quad_bytes)
 {
     if(!count || fi>=FRAME_COUNT)return 0;
     if(!vbs->vb[fi] || vbs->quads[fi] < count) {
@@ -764,7 +775,7 @@ static u32 quad_vb_reserve(u32 fi, u32 count, QuadVb* vbs)
         if(count>capacity)count=capacity;
         D3D12_HEAP_PROPERTIES hp={0};hp.Type=D3D12_HEAP_TYPE_UPLOAD;
         D3D12_RESOURCE_DESC rd={0};rd.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;
-        rd.Width=(u64)capacity*6*sizeof(UiVertex);rd.Height=1;
+        rd.Width=(u64)capacity*quad_bytes;rd.Height=1;
         rd.DepthOrArraySize=1;rd.MipLevels=1;rd.SampleDesc.Count=1;
         rd.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
         ID3D12Resource* grown=NULL;
@@ -780,62 +791,25 @@ static u32 quad_vb_reserve(u32 fi, u32 count, QuadVb* vbs)
         }
         if(vbs->vb[fi])defer_release(vbs->vb[fi]);
         vbs->vb[fi]=grown;vbs->mapped[fi]=grown_mapped;vbs->quads[fi]=capacity;
-        vbs->last_count[fi]=0;vbs->last_hash[fi]=0;
     }
     return count<vbs->quads[fi]?count:vbs->quads[fi];
 }
 
-/* Writes `quads` into this frame's slot of `vbs`; the count written. */
+static u32 quad_vb_reserve(u32 fi, u32 count, QuadVb* vbs)
+{
+    return quad_vb_reserve_sized(fi,count,vbs,6*sizeof(UiVertex));
+}
+
+/* Writes `quads` into this frame's slot of `vbs`; the count written. A `vbs`
+ * filled here is drawn with pipeline_state_ui, one instance per quad. */
 static u32 quad_vb_fill(u32 fi, const rsx_ui_quad* quads, u32 count, QuadVb* vbs)
 {
-    count=quad_vb_reserve(fi,count,vbs);
+    count=quad_vb_reserve_sized(fi,count,vbs,sizeof(rsx_ui_quad));
     if(!count)return 0;
-    /* Skip rebuilding unchanged UI/SRT/overlay vertex buffers in write-combined
-     * GPU upload memory when the quad list for this backbuffer slot matches. */
-    {
-        const u8* bp=(const u8*)quads;
-        size_t nb=(size_t)count*sizeof(rsx_ui_quad);
-        u64 h=14695981039346656037ull ^ (u64)count;
-        size_t i=0;
-        for(;i+8<=nb;i+=8){u64 w;memcpy(&w,bp+i,8);h^=w;h*=1099511628211ull;}
-        for(;i<nb;i++){h^=bp[i];h*=1099511628211ull;}
-        if(vbs->last_count[fi]==count && vbs->last_hash[fi]==h)return count;
-        vbs->last_count[fi]=count;vbs->last_hash[fi]=h;
-    }
-    UiVertex* dst=(UiVertex*)vbs->mapped[fi];
-    /* Two triangles per quad, split along the diagonal whose corners agree
-     * best, so interpolated corner alphas follow an edge instead of crossing
-     * it. */
-    static const unsigned split_bl_tr[6]={0,1,2,2,1,3}, split_tl_br[6]={0,1,3,0,3,2};
-    /* i/255.f for every byte, once: the same values the per-vertex divisions gave. */
-    static float to_f[256]; static int to_f_ready;
-    if(!to_f_ready){for(int i=0;i<256;i++)to_f[i]=i/255.f;to_f_ready=1;}
-    for(u32 q=0;q<count;q++) {
-        const rsx_ui_quad* r=&quads[q];
-        const u32 ca=r->corner_a;
-        const float cr=to_f[(r->argb>>16)&255],cg=to_f[(r->argb>>8)&255],cb=to_f[r->argb&255];
-        const float base_a=to_f[r->argb>>24];
-        const float x0=r->x, y0=r->y, x1=x0+r->w, y1=y0+r->h;
-        UiVertex tmp[6];
-        if (!ca || ca == 0xFFFFFFFFu) {
-            tmp[0]=(UiVertex){x0,y0,0,cr,cg,cb,base_a,0,0};
-            tmp[1]=(UiVertex){x0,y1,0,cr,cg,cb,base_a,0,0};
-            tmp[2]=(UiVertex){x1,y0,0,cr,cg,cb,base_a,0,0};
-            tmp[3]=(UiVertex){x1,y0,0,cr,cg,cb,base_a,0,0};
-            tmp[4]=(UiVertex){x0,y1,0,cr,cg,cb,base_a,0,0};
-            tmp[5]=(UiVertex){x1,y1,0,cr,cg,cb,base_a,0,0};
-        } else {
-            const int a0=(int)(ca&255),a1=(int)((ca>>8)&255),a2=(int)((ca>>16)&255),a3=(int)(ca>>24);
-            const unsigned* corners=abs(a0-a3)<abs(a1-a2)?split_tl_br:split_bl_tr;
-            const float alpha[4]={base_a*to_f[ca&255],base_a*to_f[(ca>>8)&255],
-                                  base_a*to_f[(ca>>16)&255],base_a*to_f[ca>>24]};
-            for(unsigned k=0;k<6;k++) {
-                const unsigned c=corners[k];
-                tmp[k]=(UiVertex){(c&2)?x1:x0,(c&1)?y1:y0,0,cr,cg,cb,alpha[c],0,0};
-            }
-        }
-        memcpy(dst+(size_t)q*6,tmp,sizeof(tmp));
-    }
+    /* The quads go as they are, 24 bytes each: the UI vertex shader makes the
+     * six vertices. Writing them out here (216 bytes a quad, into upload
+     * memory) was the overlays' main cost. */
+    memcpy(vbs->mapped[fi],quads,(size_t)count*sizeof(rsx_ui_quad));
     return count;
 }
 
@@ -858,9 +832,12 @@ static void quad_vb_draw(u32 fi, QuadVb* vbs, u32 first, u32 n, const float mvp[
     cl->lpVtbl->SetGraphicsRoot32BitConstants(cl,0,16,mvp,0);
     D3D12_VERTEX_BUFFER_VIEW vb={vbs->vb[fi]->lpVtbl->GetGPUVirtualAddress(vbs->vb[fi]),
         (first+n)*6*sizeof(UiVertex),sizeof(UiVertex)};
+    const int per_quad=pso==s_d3d.pipeline_state_ui;
+    if(per_quad){vb.SizeInBytes=(first+n)*sizeof(rsx_ui_quad);vb.StrideInBytes=sizeof(rsx_ui_quad);}
     cl->lpVtbl->IASetVertexBuffers(cl,0,1,&vb);
     cl->lpVtbl->IASetPrimitiveTopology(cl,D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    cl->lpVtbl->DrawInstanced(cl,n*6,1,first*6,0);
+    if(per_quad)cl->lpVtbl->DrawInstanced(cl,6,n,0,first);
+    else cl->lpVtbl->DrawInstanced(cl,n*6,1,first*6,0);
 }
 
 /* Draw `count` quads into back buffer `fi` with the flat UI pipeline, `mvp`
@@ -885,6 +862,8 @@ static rsx_trophy_texture s_modal_textures[FRAME_COUNT];     /* OBS/capture mirr
 static QuadVb s_trophy_vbs;
 static QuadVb s_loading_vbs;
 static QuadVb s_modal_vbs;
+static rsx_trophy_texture s_picture_textures[FRAME_COUNT];   /* the UI batch's picture (RSX_UI_PICTURE) */
+static QuadVb s_picture_vbs;
 static u32 s_last_presented_fi;
 static int s_has_presented;
 static ID3D12PipelineState* s_spr_pso;
@@ -1082,6 +1061,53 @@ static void modal_overlay_draw(u32 fi,u32 w,u32 h,const float mvp[16]) {
  quad_vb_draw(fi,&s_modal_vbs,0,1,mvp,s_spr_pso);
 }
 
+/* The UI batch's picture (rsx_ui_batch.h): the hook gives the image, `at` the place. Uploaded once per image and frame slot. */
+int (*g_rsx_ui_picture_hook)(const uint32_t**,uint32_t*,uint32_t*,uint64_t*);
+static void ui_picture_draw(u32 fi,const rsx_ui_quad* at,const float mvp[16]) {
+ const uint32_t* rgba=NULL;u32 aw=0,ah=0;u64 generation=0;
+ if(!g_rsx_ui_picture_hook||!g_rsx_ui_picture_hook(&rgba,&aw,&ah,&generation))return;
+ if(!sprite_pso()||!rsx_ui_texture_upload(&s_picture_textures[fi],s_d3d.device,s_d3d.cmd_list,rgba,aw,ah,generation,4096,4096))return;
+ if(!quad_vb_reserve(fi,1,&s_picture_vbs))return;
+ UiVertex* vertices=(UiVertex*)s_picture_vbs.mapped[fi];static const unsigned order[6]={0,1,2,2,1,3};
+ for(unsigned k=0;k<6;k++){unsigned corner=order[k];UiVertex v={at->x+((corner&2)?at->w:0),at->y+((corner&1)?at->h:0),0,1,1,1,1,(corner&2)?1.f:0.f,(corner&1)?1.f:0.f};vertices[k]=v;}
+ const u32 slot=UI_PICTURE_SRV+fi;
+ srv_write(slot,s_picture_textures[fi].texture,DXGI_FORMAT_R8G8B8A8_UNORM,D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING);
+ ID3D12GraphicsCommandList* cl=s_d3d.cmd_list;D3D12_GPU_DESCRIPTOR_HANDLE handle;s_d3d.srv_heap->lpVtbl->GetGPUDescriptorHandleForHeapStart(s_d3d.srv_heap,&handle);handle.ptr+=(u64)slot*s_d3d.srv_inc;
+ cl->lpVtbl->SetDescriptorHeaps(cl,1,&s_d3d.srv_heap);cl->lpVtbl->SetGraphicsRootSignature(cl,s_d3d.root_signature);cl->lpVtbl->SetGraphicsRootDescriptorTable(cl,1,handle);
+ quad_vb_draw(fi,&s_picture_vbs,0,1,mvp,s_spr_pso);
+}
+/* A batch with a picture (the gold RECOMP SETTINGS menu, the title's Skins button) is drawn over the finished game image, at the
+ * window's own pixels, so its letters stay sharp whatever the game's resolution. Its textures go once it has been away. */
+static void ui_picture_batch_draw(u32 fi,u32 w,u32 h)
+{
+    static u32 away[FRAME_COUNT];
+    int drawn=0;
+    AcquireSRWLockShared(&s_ui_lock);
+    const int slot=rsx_ui_select_batch(s_ui_render_flip,s_ui_frame,s_ui_valid,UI_SLOTS,ui_reuse_age());
+    u32 count=slot>=0?s_ui_count[slot]:0;
+    if(count&&s_ui_quads[slot][0].argb==RSX_UI_PICTURE&&s_d3d.pipeline_state_ui) {
+        float mvp[16]={0};
+        mvp[0]=2.f*(float)h/(480.f*(float)w);mvp[5]=-2.f/480.f;
+        mvp[10]=mvp[15]=1;mvp[12]=-640.f*(float)h/(480.f*(float)w);mvp[13]=1;
+        const rsx_ui_quad at=s_ui_quads[slot][0];
+        count=quad_vb_fill(fi,s_ui_quads[slot],count,&s_ui_vbs);
+        const u32 before=at.corner_a<count?at.corner_a:count;
+        if(before)quad_vb_draw(fi,&s_ui_vbs,0,before,mvp,s_d3d.pipeline_state_ui);
+        ui_picture_draw(fi,&at,mvp);
+        if(count>before)quad_vb_draw(fi,&s_ui_vbs,before,count-before,mvp,s_d3d.pipeline_state_ui);
+        drawn=1;
+    }
+    ReleaseSRWLockShared(&s_ui_lock);
+    if(fi>=FRAME_COUNT)return;
+    if(drawn)away[fi]=0;
+    else if(s_picture_textures[fi].texture&&++away[fi]>=90){
+        /* the slot's last use has been waited for; deferred all the same, as this list may be the second of the frame */
+        ID3D12Resource *t=s_picture_textures[fi].texture,*u=s_picture_textures[fi].upload;memset(&s_picture_textures[fi],0,sizeof s_picture_textures[fi]);
+        if(t)defer_release(t);if(u)defer_release(u);away[fi]=0;
+        if(g_rsx_ui_picture_hook)g_rsx_ui_picture_hook(NULL,NULL,NULL,NULL);
+    }
+}
+
 /* The game's UI batch: logical 640x480, centred at 4:3. */
 static void ui_batch_draw(u32 fi)
 {
@@ -1097,6 +1123,7 @@ static void ui_batch_draw(u32 fi)
         float mvp[16]={0};
         mvp[0]=2.f*(float)h/(480.f*(float)w);mvp[5]=-2.f/480.f;
         mvp[10]=mvp[15]=1;mvp[12]=-640.f*(float)h/(480.f*(float)w);mvp[13]=1;
+        if(s_ui_quads[slot][0].argb!=RSX_UI_PICTURE)   /* those go over the finished image: ui_picture_batch_draw */
         quad_batch_draw(fi,s_ui_quads[slot],count,mvp,&s_ui_vbs);
     }
     ReleaseSRWLockShared(&s_ui_lock);
@@ -2310,7 +2337,10 @@ static void rtss_present_limit_wait(void)
         InterlockedExchange(&s_rtss_cap_hz, hz);
     }
     extern int cellVdec_is_playing(void);
-    if (cellVdec_is_playing() && (hz == 0 || hz > 60)) hz = 60;
+    /* A movie runs at 30000/1001 pictures a second: two presents for each picture, exactly, instead of 60 a second whose phase drifts
+     * against it (pictures held 3 presents and then 1). */
+    const int movie = cellVdec_is_playing() && (hz == 0 || hz >= 60);
+    if (movie) hz = 60;
     if (hz <= 30 || hz >= 999) return;
     static double qpf = 0.0, next_tick = 0.0;
     static LONG last_hz = 0;
@@ -2321,7 +2351,18 @@ static void rtss_present_limit_wait(void)
     }
     QueryPerformanceCounter(&li);
     double now = (double)li.QuadPart;
-    const double period = qpf / (double)hz;
+    const double period = movie ? qpf * 1001.0 / 60000.0 : qpf / (double)hz;
+    if (movie) {
+        /* A picture held an odd number of presents: the present sits on the edge between two pictures. Move off it, and look again a few presents later. */
+        extern volatile LONG g_cv_movie_pictures;
+        static LONG seen = 0; static int held = 0, wait = 0;
+        const LONG got = g_cv_movie_pictures;
+        if (wait > 0) wait--;
+        if (got != seen) {
+            if (!wait && held && held != 2 && now - next_tick < period * 0.5) { next_tick += period * 0.4; wait = 10; }
+            seen = got; held = 1;
+        } else if (held < 100) held++;
+    }
     if (last_hz != hz || next_tick == 0.0 || (now - next_tick) > period * 1.5) {
         last_hz = hz;
         next_tick = now + period;
@@ -2897,9 +2938,44 @@ static int init_d3d12(u32 width, u32 height)
             pso_desc.BlendState.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
             pso_desc.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
             pso_desc.BlendState.RenderTarget[0].BlendOpAlpha = D3D12_BLEND_OP_ADD;
-            hr = s_d3d.device->lpVtbl->CreateGraphicsPipelineState(
-                s_d3d.device, &pso_desc, &IID_ID3D12PipelineState,
-                (void**)&s_d3d.pipeline_state_ui);
+            /* One instance per rsx_ui_quad. The two triangles split along the
+             * diagonal whose corners agree best, so interpolated corner alphas
+             * follow an edge instead of crossing it. */
+            static const char ui_vs_hlsl[] =
+                "cbuffer cb0 : register(b0) { float4 c0; float4 c1; float4 c2; float4 c3; };\n"
+                "struct VSInput  { float4 r : RECT; float4 col : COLOR; float4 ca : CORNER; uint k : SV_VertexID; };\n"
+                "struct VSOutput { float4 pos : SV_POSITION; float4 col : COLOR; };\n"
+                "static const uint bl_tr[6] = {0,1,2,2,1,3};\n"
+                "static const uint tl_br[6] = {0,1,3,0,3,2};\n"
+                "VSOutput main(VSInput i) {\n"
+                "    VSOutput o;\n"
+                "    float4 ca = any(i.ca != 0) ? i.ca : float4(1,1,1,1);\n"
+                "    int4 a = int4(round(ca * 255.0));\n"
+                "    uint c = abs(a.x - a.w) < abs(a.y - a.z) ? tl_br[i.k] : bl_tr[i.k];\n"
+                "    float2 p = float2((c & 2) ? i.r.x + i.r.z : i.r.x, (c & 1) ? i.r.y + i.r.w : i.r.y);\n"
+                "    o.pos = c0 * p.x + c1 * p.y + c3;\n"
+                "    o.col = float4(i.col.rgb, i.col.a * ca[c]);\n"
+                "    return o;\n"
+                "}\n";
+            static const D3D12_INPUT_ELEMENT_DESC ui_layout[] = {
+                {"RECT",   0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0,  D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1},
+                {"COLOR",  0, DXGI_FORMAT_B8G8R8A8_UNORM,     0, 16, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1},
+                {"CORNER", 0, DXGI_FORMAT_R8G8B8A8_UNORM,     0, 20, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1},
+            };
+            ID3DBlob *ui_vs = NULL, *ui_err = NULL;
+            hr = D3DCompile(ui_vs_hlsl, sizeof(ui_vs_hlsl) - 1, "vs_ui", NULL, NULL, "main", "vs_5_0", 0, 0, &ui_vs, &ui_err);
+            if (FAILED(hr)) fprintf(stderr,"[ui-batch] VS failed: %s\n", ui_err ? (const char*)ui_err->lpVtbl->GetBufferPointer(ui_err) : "unknown");
+            if (ui_err) ui_err->lpVtbl->Release(ui_err);
+            if (SUCCEEDED(hr)) {
+                pso_desc.VS.pShaderBytecode = ui_vs->lpVtbl->GetBufferPointer(ui_vs);
+                pso_desc.VS.BytecodeLength = ui_vs->lpVtbl->GetBufferSize(ui_vs);
+                pso_desc.InputLayout.pInputElementDescs = ui_layout;
+                pso_desc.InputLayout.NumElements = 3;
+                hr = s_d3d.device->lpVtbl->CreateGraphicsPipelineState(
+                    s_d3d.device, &pso_desc, &IID_ID3D12PipelineState,
+                    (void**)&s_d3d.pipeline_state_ui);
+            }
+            if (ui_vs) ui_vs->lpVtbl->Release(ui_vs);
             if (FAILED(hr)) fprintf(stderr,"[ui-batch] PSO failed: 0x%08lX\n",hr);
             vs_blob->lpVtbl->Release(vs_blob);
             ps_blob->lpVtbl->Release(ps_blob);
@@ -4316,7 +4392,7 @@ static DWORD WINAPI shot_thread(LPVOID arg)
     if (e && *e) MultiByteToWideChar(CP_UTF8, 0, e, -1, words, 160);
     wchar_t* bar = wcschr(words, L'|');
     if (bar) *bar = 0;
-    perf_overlay_toast(ok || !bar ? words : bar + 1, ok);
+    perf_overlay_toast(ok || !bar ? words : bar + 1, ok ? 2 : -1);
     fprintf(stderr, "[SHOT] %ls: %s\n", path, ok ? "saved" : "failed");
     free(j->rgba); free(j);
     return 0;
@@ -4340,7 +4416,7 @@ static void shot_record(ID3D12Resource* res, u32 w, u32 h)
             D3D12_RESOURCE_STATE_COPY_DEST, NULL, &IID_ID3D12Resource, (void**)&s_shot_rb)) || !s_shot_rb) {
         s_shot_rb = NULL;
         AcquireSRWLockExclusive(&s_thumb_lock);s_thumb_captured=NULL;s_thumb_captured_context=NULL;ReleaseSRWLockExclusive(&s_thumb_lock);
-        if(s_shot_disk)perf_overlay_toast(L"Screenshot failed", 0);
+        if(s_shot_disk)perf_overlay_toast(L"Screenshot failed", -1);
         return;
     }
     D3D12_RESOURCE_BARRIER b = {0};
@@ -4392,7 +4468,7 @@ static void shot_finish(void)
     }
     s_shot_rb->lpVtbl->Release(s_shot_rb);
     s_shot_rb = NULL;
-    if (!ok) { free(px); free(j);if(s_shot_disk)perf_overlay_toast(L"Screenshot failed", 0); }
+    if (!ok) { free(px); free(j);if(s_shot_disk)perf_overlay_toast(L"Screenshot failed", -1); }
     AcquireSRWLockExclusive(&s_thumb_lock);s_thumb_captured=NULL;s_thumb_captured_context=NULL;ReleaseSRWLockExclusive(&s_thumb_lock);
 }
 
@@ -6360,15 +6436,18 @@ static void plib_init(void)
     fprintf(stderr, "[PSOLIB] pipeline library ready (%zu KB loaded)%c", n / 1024, 10);
 }
 
+/* Writes the whole library: tens of megabytes with FXC, more on some drivers.
+ * No s_plib_lock here: ID3D12PipelineLibrary synchronizes itself, and holding
+ * the lock would stop the workers' loads for the whole save. A pipeline stored
+ * in between can make the size too small; the save is then tried again. */
 static void plib_save(void)
 {
-    if (s_plib_state != 1 || !s_plib_dirty) return;
-    AcquireSRWLockExclusive(&s_plib_lock);
+    if (s_plib_state != 1 || !InterlockedExchange(&s_plib_dirty, 0)) return;
+    const double t0 = perf_now();
     SIZE_T n = s_plib->lpVtbl->GetSerializedSize(s_plib);
     void* buf = n ? malloc(n) : NULL;
     HRESULT hr = buf ? s_plib->lpVtbl->Serialize(s_plib, buf, n) : E_FAIL;
-    InterlockedExchange(&s_plib_dirty, 0);
-    ReleaseSRWLockExclusive(&s_plib_lock);
+    const double t1 = perf_now();
     if (SUCCEEDED(hr)) {
         char path[256], tmp[280];
         snprintf(path, sizeof path, "%s/pipelines.bin", shader_cache_dir());
@@ -6379,17 +6458,40 @@ static void plib_save(void)
             ok = (fclose(f) == 0) && ok;
             if (!ok || !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) DeleteFileA(tmp);
         }
-    }
+        static LONG logs = 0;
+        if (InterlockedIncrement(&logs) <= 8)
+            fprintf(stderr, "[PSOLIB] saved %zu KB: serialize %.0f ms, write %.0f ms%c",
+                    (size_t)n / 1024, (t1 - t0) * 1000.0, (perf_now() - t1) * 1000.0, 10);
+    } else InterlockedExchange(&s_plib_dirty, 1);
     free(buf);
-    s_plib_saved_at = GetTickCount64();
 }
 
-/* Save at most every 10 s while new pipelines keep arriving: the game is
- * usually closed with the window's X, so shutdown cannot be relied on. */
+/* Saved while playing, as the game is usually closed with the window's X and
+ * shutdown cannot be relied on. On its own thread: this ran on the render
+ * thread, and every new pipeline froze the picture (and the guest, which waits
+ * for the render thread) for the whole save, seconds on a slow disk. */
+static HANDLE s_plib_thread = NULL;
+static DWORD WINAPI plib_save_thread(LPVOID p)
+{
+    (void)p;
+    plib_save();
+    return 0;
+}
 static void plib_maybe_save(void)
 {
-    if (s_plib_state == 1 && s_plib_dirty && GetTickCount64() - s_plib_saved_at >= 10000)
-        plib_save();
+    if (s_plib_state != 1 || !s_plib_dirty || GetTickCount64() - s_plib_saved_at < 30000) return;
+    if (s_plib_thread) {
+        if (WaitForSingleObject(s_plib_thread, 0) == WAIT_TIMEOUT) return;   /* still writing */
+        CloseHandle(s_plib_thread);
+    }
+    s_plib_saved_at = GetTickCount64();
+    s_plib_thread = CreateThread(NULL, 0, plib_save_thread, NULL, 0, NULL);
+    if (s_plib_thread) SetThreadPriority(s_plib_thread, THREAD_PRIORITY_BELOW_NORMAL);
+}
+static void plib_shutdown(void)
+{
+    if (s_plib_thread) { WaitForSingleObject(s_plib_thread, INFINITE); CloseHandle(s_plib_thread); s_plib_thread = NULL; }
+    plib_save();
 }
 
 static HRESULT pso_create_cached_impl(const D3D12_GRAPHICS_PIPELINE_STATE_DESC* pd, ID3D12PipelineState** out)
@@ -6885,6 +6987,21 @@ static int fp_build_pso(FpJob* j)
          * text -- and the on-disk shader cache -- of every other program
          * stays as it was. Same length: patched in place. */
         if (nk > 128) { char* d = strstr(hlsl, "fp_k[128]"); if (d) memcpy(d, "fp_k[512]", 9); }
+        /* The two blurs of the shadow maps (5 taps along one axis, over every
+         * texel of the map) sample texel centres on the other axis, and on
+         * both when RES_SCALE is whole: read the one or two texels that carry
+         * weight, not four. What is skipped would weigh less than half a step
+         * of the 8-bit weights of hardware filtering. Only these programs, so
+         * the shader cache of every other one stays valid. */
+        if (uhash == 0xCAF19AC3u || uhash == 0x3FEC3441u)
+            hlsl_replace_all(hlsl, hlsl_cap, "    float2 a = rsx_pair16(",
+                "    int2 q = clamp((int2)round(p), 0, hi); bool2 on = abs(p - round(p)) < 1.0 / 512.0;\n"
+                "    [branch] if (on.x && on.y) return rsx_pair16(t.Load(int3(q, 0))) / 65535.0;\n"
+                "    [branch] if (on.y) return lerp(rsx_pair16(t.Load(int3(clamp(i.x, 0, hi.x), q.y, 0))),"
+                " rsx_pair16(t.Load(int3(clamp(i.x + 1, 0, hi.x), q.y, 0))), f.x) / 65535.0;\n"
+                "    [branch] if (on.x) return lerp(rsx_pair16(t.Load(int3(q.x, clamp(i.y, 0, hi.y), 0))),"
+                " rsx_pair16(t.Load(int3(q.x, clamp(i.y + 1, 0, hi.y), 0))), f.y) / 65535.0;\n"
+                "    float2 a = rsx_pair16(");
     }
     /* sRGB colour output (cull bit 0x200, SET_SHADER_PACKER): encode every
      * export the way RSX does on write. Programs that write H-register
@@ -7668,7 +7785,7 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
 #define PL_MAGIC   0x4C505643u            /* "CVPL" */
 #define PL_VERSION 1u
 #define PL_MAX_VS  2048
-#define PL_MAX_FP  (VP_FP_CACHE / 2)      /* the other half stays free for new pipelines */
+#define PL_MAX_FP  (VP_FP_CACHE / 4 * 3)  /* 12288; the rest stays free for new pipelines */
 enum { PL_REC_VS = 1, PL_REC_FP = 2 };
 typedef struct { VPFPEntry key; const u8* ucode; u32 len; } PlFp;
 typedef struct PlDone { struct PlDone* next; VPFPEntry key; ID3D12PipelineState* pso; int skip; } PlDone;
@@ -9625,6 +9742,71 @@ int rsx_d3d12_record_blit(u32 src,u32 sp,u32 dst,u32 dp,u32 w,u32 h)
  * offset is the same buffer (surface and texture registers share the offset
  * space; location bits differ but one title doesn't alias local vs main at
  * one offset), which sidesteps guessing the surface's context DMA location. */
+/* ---- Late copies of small targets (off_rt_writeback_*) ---------------------
+ * A copy reaches guest memory a frame or more after the title asked for the
+ * draws. To the title those draws are done as soon as the FIFO is parsed, so
+ * at a door it frees the targets, loads the next room over them -- a shader's
+ * record, a material -- and the late copy painted black (0xFF000000) over it.
+ * An SPU then read such a record, asked for 4 GB from address 0xFF000000 over
+ * its own local store, and the scene stayed black. So the bytes at the place
+ * are kept when its draw is parsed, and a copy whose place holds anything else
+ * by the time it is ready is dropped. CV_WB_GUARD=0: write it anyway.
+ *
+ * And the place itself: an offset means one address in video memory and, when
+ * its megabyte is IO-mapped, another one in main memory. cellGcmResolveOffset
+ * guesses by table. Code Veronica also puts these targets inside its frame
+ * buffers (offset 0x0128A000, pitch 5120), and that megabyte is mapped to its
+ * heap: 90 black lines went to 0x4108A000 every frame, over the records of its
+ * shaders. The surface's own DMA context says which memory it is: use that. */
+#define WB_MAX_PIXELS 16384u
+#define WB_SEEN 24
+typedef struct { u32 off, w, h, gp, ea; u64 stamp; u8* px; } WbSeen;
+static volatile long s_rt_main_used;     /* a colour target in main memory was seen: guess by table for the initial contents */
+static u32 rt_guest_ea(u32 off, int in_main)
+{
+    extern u32 cellGcmResolveOffset(u32); extern u32 cellGcmResolveIO(u32); extern u32 cellGcmResolveLocated(int, u32);
+    if (in_main) { const u32 ea = cellGcmResolveIO(off); return ea ? ea : 0xFFFFFFFFu; }
+    const u32 ea = cellGcmResolveLocated(1, off), old = cellGcmResolveOffset(off);
+    static int n = 0;
+    if (ea != old && n < 8) { n++; fprintf(stderr, "[RT-PLACE] target 0x%08X is in video memory (0x%08X), not at 0x%08X%c", off, ea, old, 10); }
+    return ea;
+}
+static WbSeen s_wb_seen[WB_SEEN];
+static SRWLOCK s_wb_seen_lock = SRWLOCK_INIT;
+static u64 s_wb_stamp;
+static DXGI_FORMAT rsx_surface_dxgi(u32 fmt);
+static void wb_see(u32 off, u32 w, u32 h, u32 pitch, int in_main)      /* FIFO thread: a small target is drawn to */
+{
+    extern uint8_t* vm_base;
+    if (in_main) s_rt_main_used = 1;
+    if (!off || !w || !h || (u64)w * h > WB_MAX_PIXELS || !vm_base) return;
+    const u32 gp = pitch ? pitch : w * 4, ea = rt_guest_ea(off, in_main);
+    if (gp < w * 4 || ea == 0xFFFFFFFFu) return;
+    AcquireSRWLockExclusive(&s_wb_seen_lock);
+    WbSeen* e = NULL;
+    for (int i = 0; i < WB_SEEN; i++) if (s_wb_seen[i].px && s_wb_seen[i].off == off && s_wb_seen[i].w == w && s_wb_seen[i].h == h) { e = &s_wb_seen[i]; break; }
+    if (!e) { e = &s_wb_seen[0]; for (int i = 1; i < WB_SEEN; i++) if (s_wb_seen[i].stamp < e->stamp) e = &s_wb_seen[i]; }
+    if (!e->px) e->px = (u8*)malloc(WB_MAX_PIXELS * 4u);
+    if (e->px) {
+        e->off = off; e->w = w; e->h = h; e->gp = gp; e->ea = ea; e->stamp = ++s_wb_stamp;
+        for (u32 y = 0; y < h; y++) memcpy(e->px + (u64)y * w * 4, vm_base + ea + (u64)y * gp, (size_t)w * 4);
+    }
+    ReleaseSRWLockExclusive(&s_wb_seen_lock);
+}
+/* Under s_wb_seen_lock: the record of this place while it is still untouched, else NULL. */
+static WbSeen* wb_untouched(u32 off, u32 w, u32 h)
+{
+    extern uint8_t* vm_base;
+    for (int i = 0; i < WB_SEEN; i++) {
+        WbSeen* e = &s_wb_seen[i];
+        if (!e->px || e->off != off || e->w != w || e->h != h) continue;
+        const u8* g = vm_base + e->ea; const u32 gp = e->gp;
+        for (u32 y = 0; y < h; y++) if (memcmp(e->px + (u64)y * w * 4, g + (u64)y * gp, (size_t)w * 4)) return NULL;
+        return e;
+    }
+    return NULL;
+}
+
 static u32 current_rt_off(u32* out_w, u32* out_h, u32 out_mrt[3])
 {
     extern int cellGcmOffsetIsDisplay(u32 offset);
@@ -9665,6 +9847,7 @@ static u32 current_rt_off(u32* out_w, u32* out_h, u32 out_mrt[3])
           s_c_off[0] = st->surface_color_offset[0]; s_c_off[1] = st->surface_color_offset[1];
           s_c_off[2] = st->surface_color_offset[2]; s_c_off[3] = st->surface_color_offset[3];
           s_c_cw = st->surface_clip_w; s_c_ch = st->surface_clip_h; s_c_fmt = st->surface_format;
+          if (ret && rsx_surface_dxgi(st->surface_format) == DXGI_FORMAT_R8G8B8A8_UNORM) wb_see(ret, w, h, st->surface_color_pitch[sel], st->surface_color_dma[sel] == 0xFEED0001u);
           s_c_ret = ret; s_c_w = w; s_c_h = h;
           s_c_mrt[0] = mrt0; s_c_mrt[1] = mrt1; s_c_mrt[2] = mrt2;
           s_rt_ok = 1;
@@ -9952,7 +10135,7 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt)
                   (want_fmt == DXGI_FORMAT_R32G32B32A32_FLOAT) ? 16u :
                   (want_fmt == DXGI_FORMAT_R32_FLOAT) ? 4u : 4u;
         u32 pitch = (pw * bpp + 255) & ~255u;
-        u32 src = cellGcmResolveOffset(off);
+        u32 src = s_rt_main_used ? cellGcmResolveOffset(off) : rt_guest_ea(off, 0);
         const double _f0 = perf_now();
         /* Black start, an all-zero guest surface, or no guest copy at all: a
          * clear gives the same image without a staging buffer, a CPU pass over
@@ -10401,6 +10584,24 @@ static void off_rt_writeback_flush(void)
         if (gp < r->w * 4) continue;
         u8* mp = NULL; D3D12_RANGE rr = {0, (SIZE_T)pitch * r->h};
         if (FAILED(r->wb->lpVtbl->Map(r->wb, 0, &rr, (void**)&mp)) || !mp) continue;
+        static int guard = -1;
+        if (guard < 0) { const char* e = getenv("CV_WB_GUARD"); guard = !(e && *e == '0'); }
+        AcquireSRWLockExclusive(&s_wb_seen_lock);
+        WbSeen* seen = wb_untouched(r->off, r->w, r->h);
+        if (seen && guard) {
+            if (ea != seen->ea || gp != seen->gp) {
+                static int n = 0;
+                if (n++ < 12) fprintf(stderr, "[RTWB] copy %ux%u of 0x%08X: written at 0x%08X pitch %u; the table said 0x%08X pitch %u%c", r->w, r->h, r->off, seen->ea, seen->gp, ea, gp, 10);
+            }
+            ea = seen->ea; gp = seen->gp;
+        }
+        if (!seen) {
+            static int n = 0;
+            if (n++ < 40) {
+                fprintf(stderr, "[RTWB] late copy of 0x%08X %ux%u %s: the game already uses this memory for something else%c",
+                        r->off, r->w, r->h, guard ? "dropped" : "WRITTEN", 10); }
+        }
+        if (seen || !guard) {
         for (u32 y = 0; y < r->h; y++) {
             const u8* s = mp + (u64)y * pitch;
             u8* d = vm_base + ea + (u64)y * gp;
@@ -10408,7 +10609,10 @@ static void off_rt_writeback_flush(void)
                 d[x*4+0] = s[x*4+3]; d[x*4+1] = s[x*4+0];
                 d[x*4+2] = s[x*4+1]; d[x*4+3] = s[x*4+2];
             }
+            if (seen) memcpy(seen->px + (u64)y * r->w * 4, d, (size_t)r->w * 4);   /* our own change is not the title's */
         }
+        }
+        ReleaseSRWLockExclusive(&s_wb_seen_lock);
         D3D12_RANGE wr = {0, 0};
         r->wb->lpVtbl->Unmap(r->wb, 0, &wr);
         { static int n = 0; if (n++ < 8)
@@ -11775,8 +11979,9 @@ static void display_present(u32 fi)
     }
     if(s_fsr_ready)rsx_fsr31_hudless(cl,out,D3D12_RESOURCE_STATE_RENDER_TARGET);
     motion_capture_record(out,w,h);
-    shot_record(out, w, h);   /* the shown image, before the port's overlays */
     s_qb_display = 1; s_qb_rtv = rtv; s_qb_w = w; s_qb_h = h;
+    ui_picture_batch_draw(fi, w, h);   /* the port's menus belong to the picture: screenshots show them */
+    shot_record(out, w, h);   /* the shown image, before the port's overlays */
     perf_overlay_draw(fi);
     if(s_fsr_ready)rsx_fsr31_present_color(cl,out,D3D12_RESOURCE_STATE_RENDER_TARGET);
     s_qb_display = 0;
@@ -13519,7 +13724,7 @@ static void render_frame_impl(void)
       {
           static int s_gpu_pipe = -1;
           if (s_gpu_pipe < 0) { const char* e = getenv("RSX_GPU_PIPELINE"); s_gpu_pipe = (e && *e == '0') ? 0 : 1; }
-          const int can_pipe = s_gpu_pipe && s_rb.present && !s_replay_pass && !rsx_fsr31_requested()
+          const int can_pipe = s_gpu_pipe && s_rb.present && !s_replay_pass && (!rsx_fsr31_requested() || rsx_fsr31_overlap())
                             && !pose_compute_mode() && s_d3d.frame_count > 4
                             && (s_rb.parity != s_last_gpu_parity) && (fi != s_last_gpu_fi);
           if (can_pipe) {
@@ -15198,6 +15403,7 @@ skip_dump_consider: ;
     if (s_rb.present) aa_apply(fi);   /* anti-aliasing on the finished frame */
     if (s_rb.present && !s_display) fsr_backbuffer(fi);   /* FSR 1 RCAS, after AA */
     if (s_rb.present && !s_display) motion_capture_record(s_d3d.render_targets[fi],rs_dim(s_d3d.width,s_rs),rs_dim(s_d3d.height,s_rs));
+    if (s_rb.present && !s_display) ui_picture_batch_draw(fi, rs_dim(s_d3d.width, s_rs), rs_dim(s_d3d.height, s_rs));
     if (s_rb.present && !s_display) shot_record(s_d3d.render_targets[fi], rs_dim(s_d3d.width, s_rs), rs_dim(s_d3d.height, s_rs));
     if(s_fsr_ready&&s_rb.present&&!s_display)rsx_fsr31_hudless(s_d3d.cmd_list,s_d3d.render_targets[fi],D3D12_RESOURCE_STATE_RENDER_TARGET);
     if (s_rb.present && !s_display) {
@@ -15804,7 +16010,7 @@ int rsx_d3d12_pose_replay_enabled(void)
         const int fsr = fg && !strcmp(fg, "1");
         const int fsr_replay = fsr && (!g || !*g || !strcmp(g, "replay"));
         const int fsr_30 = fsr && g && !strcmp(g, "30");
-        on = vp_sets() == 3 && !(r && !strcmp(r, "0")) && (!fsr || fsr_replay || fsr_30);
+        on = vp_sets() == 3 && s_vp_sets_interp == 3 && !(r && !strcmp(r, "0")) && (!fsr || fsr_replay || fsr_30);
         s_replay_second = !fsr_30;
         fprintf(stderr, "[POSE-REPLAY] v2 %s; native 30 Hz guest draws, each batch presented %s; FSR=%d%c",
                 on ? "on" : "off", s_replay_second ? "interpolated then recorded" : "once (FSR doubles)", fsr, 10);
@@ -17485,6 +17691,31 @@ static u32 upload_tris_vp_indexed(const rsx_state* state, u32 first, u32 count)
 static u32 s_carry_epoch, s_carry_next = ~0u, s_carry_start, s_carry_len;
 /* cont: this entry continues the previous one's strip (a joined run), so its
  * open segment is carried even without primitive restart. */
+#include <smmintrin.h>
+/* Triangles t.. of one 16-bit strip segment as (index, record) triplets, with
+ * the parity flip: three big-endian indices per shuffle. Leaves the last
+ * triangle (an 8-byte load there would read past the segment) and whatever
+ * does not fit to the plain loop; returns the triangles written. */
+static inline u32 strip16_emit(u32* rec, const u8* seg_ib, u32 t, u32 seg_len, u32 room_tris, u32 cur, u32* vmin, u32* vmax)
+{
+    if (t + 3 >= seg_len) return 0;
+    u32 n = seg_len - 3 - t; if (n > room_tris) n = room_tris;
+    const __m128i even = _mm_setr_epi8(1,0,-1,-1, 3,2,-1,-1, 5,4,-1,-1, 5,4,-1,-1);
+    const __m128i odd  = _mm_setr_epi8(1,0,-1,-1, 5,4,-1,-1, 3,2,-1,-1, 3,2,-1,-1);
+    const __m128i c = _mm_set1_epi32((int)cur);
+    __m128i lo = _mm_set1_epi32((int)*vmin), hi = _mm_set1_epi32((int)*vmax);
+    for (u32 i = 0; i < n; i++, rec += 6) {
+        const __m128i raw = _mm_loadl_epi64((const __m128i*)(seg_ib + (u64)(t + i) * 2));
+        const __m128i v = _mm_shuffle_epi8(raw, ((t + i) & 1) ? odd : even);
+        _mm_storeu_si128((__m128i*)rec, _mm_unpacklo_epi32(v, c));
+        _mm_storel_epi64((__m128i*)(rec + 4), _mm_unpackhi_epi32(v, c));
+        lo = _mm_min_epu32(lo, v); hi = _mm_max_epu32(hi, v);
+    }
+    lo = _mm_min_epu32(lo, _mm_shuffle_epi32(lo, 0x4E)); lo = _mm_min_epu32(lo, _mm_shuffle_epi32(lo, 0xB1));
+    hi = _mm_max_epu32(hi, _mm_shuffle_epi32(hi, 0x4E)); hi = _mm_max_epu32(hi, _mm_shuffle_epi32(hi, 0xB1));
+    *vmin = (u32)_mm_cvtsi128_si32(lo); *vmax = (u32)_mm_cvtsi128_si32(hi);
+    return n;
+}
 static u32 upload_strip_vp_indexed(const rsx_state* state, u32 first, u32 count, int fan, int cont)
 {
     VP_FETCH_BEGIN();
@@ -17537,10 +17768,19 @@ static u32 upload_strip_vp_indexed(const rsx_state* state, u32 first, u32 count,
         u8* vbase = vf_parity_base();
         u32* rec = (u32*)vbase + (u64)r0 * 2;
         u32 vmin = s_vf_vmin, vmax = s_vf_vmax;
+        const __m128i sent_be = _mm_set1_epi16((short)(u16)(((sentinel & 0xFFu) << 8) | ((sentinel >> 8) & 0xFFu)));
         for (u32 k = k0; k <= total && o + 3 <= tris * 3; k++) {
+            if (!restart) { seg_len += total - k; k = total; }
+            else if (idx16) while (k + 8 <= total && !_mm_movemask_epi8(_mm_cmpeq_epi16(sent_be,
+                                _mm_loadu_si128((const __m128i*)(idx_base + (u64)(base + k) * 2))))) { k += 8; seg_len += 8; }
             u32 idx = k < total ? read_idx_ptr(idx_base, idx16, base + k) : 0;
             if (k < total && !(restart && idx == sentinel)) { seg_len++; continue; }
-            for (u32 t = (seg == 0 ? skip : 0); t + 2 < seg_len && o + 3 <= tris * 3; t++) {
+            u32 t = (seg == 0 ? skip : 0);
+            if (idx16 && !fan) {
+                const u32 n = strip16_emit(rec + (u64)o * 2, idx_base + (u64)(base + seg) * 2, t, seg_len, tris - o / 3, cur_u, &vmin, &vmax);
+                t += n; o += n * 3;
+            }
+            for (; t + 2 < seg_len && o + 3 <= tris * 3; t++) {
                 u32 i0 = fan ? 0 : t, i1 = t + 1, i2 = t + 2;
                 if (!fan && (t & 1)) { u32 tmp = i1; i1 = i2; i2 = tmp; }
                 u32 v0 = read_idx_ptr(idx_base, idx16, base + seg + i0);
@@ -18615,7 +18855,7 @@ void rsx_d3d12_backend_shutdown(void)
 
     render_wait_idle();
     wait_for_gpu();
-    plib_save();   /* pipelines built since the last periodic save */
+    plib_shutdown();   /* pipelines built since the last periodic save */
     mc_shutdown();
     rsx_fsr31_shutdown();
     pc_release(&s_pose_compute);rsx_pose_compute_plan_destroy(&s_pose_compute_plan);
@@ -18642,6 +18882,8 @@ void rsx_d3d12_backend_shutdown(void)
         rsx_trophy_texture_release(&s_loading_textures[i]);
         if(s_modal_vbs.vb[i])s_modal_vbs.vb[i]->lpVtbl->Release(s_modal_vbs.vb[i]);
         rsx_trophy_texture_release(&s_modal_textures[i]);
+        if(s_picture_vbs.vb[i])s_picture_vbs.vb[i]->lpVtbl->Release(s_picture_vbs.vb[i]);
+        rsx_trophy_texture_release(&s_picture_textures[i]);
     }
     if (s_d3d.depth_buffer) s_d3d.depth_buffer->lpVtbl->Release(s_d3d.depth_buffer);
     if (s_d3d.dsv_heap)     s_d3d.dsv_heap->lpVtbl->Release(s_d3d.dsv_heap);
@@ -18839,6 +19081,7 @@ void rsx_d3d12_present_modal(void)
                 cl->lpVtbl->ClearRenderTargetView(cl, rtv, dark, 0, NULL);
             }
             s_qb_display = 1; s_qb_rtv = rtv; s_qb_w = w; s_qb_h = h;
+            ui_picture_batch_draw(fi, w, h);
             perf_overlay_draw(fi);
             s_qb_display = 0;
             aa_barrier(out, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
@@ -18853,6 +19096,7 @@ void rsx_d3d12_present_modal(void)
             const float dark[4] = {0.03f, 0.03f, 0.04f, 1.0f};
             cl->lpVtbl->ClearRenderTargetView(cl, rtv, dark, 0, NULL);
             s_qb_display = 0; s_qb_rtv = rtv; s_qb_w = w; s_qb_h = h;
+            ui_picture_batch_draw(fi, w, h);
             perf_overlay_draw(fi);
             aa_barrier(out, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
         }

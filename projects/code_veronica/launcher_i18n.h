@@ -3659,21 +3659,3 @@ inline const wchar_t* patch_category_text(int language,int category) {
     if(category<0||category>2)category=0;
     return cats[language][category];
 }
-
-inline const wchar_t* cv_dof_help(int language){
-    static const wchar_t* rows[]={
-        L"Desfoca partes fora de foco da cena, como o fundo. Desligue para uma imagem mais n\u00edtida. Reinicie o jogo para aplicar.",
-        L"Blurs out-of-focus parts of a scene, such as the background. Turn it off for a sharper image. Restart the game to apply.",
-        L"Desenfoca las zonas fuera de foco, como el fondo. Desact\u00edvalo para una imagen m\u00e1s n\u00edtida. Reinicia el juego para aplicar.",
-        L"\u80cc\u666f\u306a\u3069\u3001\u30d4\u30f3\u30c8\u306e\u5408\u3063\u3066\u3044\u306a\u3044\u90e8\u5206\u3092\u307c\u304b\u3057\u307e\u3059\u3002\u7121\u52b9\u306b\u3059\u308b\u3068\u753b\u50cf\u304c\u9bae\u660e\u306b\u306a\u308a\u307e\u3059\u3002\u9069\u7528\u306b\u306f\u30b2\u30fc\u30e0\u306e\u518d\u8d77\u52d5\u304c\u5fc5\u8981\u3067\u3059\u3002",
-        L"Floute les zones hors mise au point, comme le fond. D\u00e9sactivez pour une image plus nette. Red\u00e9marrez le jeu pour appliquer.",
-        L"Zeichnet unscharfe Bildbereiche wie den Hintergrund weich. F\u00fcr ein sch\u00e4rferes Bild ausschalten. Zum Anwenden das Spiel neu starten.",
-        L"Sfoca le parti fuori fuoco, come lo sfondo. Disattivala per un\u2019immagine pi\u00f9 nitida. Riavvia il gioco per applicare.",
-        L"Rozmywa obszary poza ostro\u015bci\u0105, np. t\u0142o. Wy\u0142\u0105cz, aby uzyska\u0107 ostrzejszy obraz. Uruchom gr\u0119 ponownie, aby zastosowa\u0107.",
-        L"Arka plan gibi odak d\u0131\u015f\u0131ndaki alanlar\u0131 bulan\u0131kla\u015ft\u0131r\u0131r. Daha net g\u00f6r\u00fcnt\u00fc i\u00e7in kapat\u0131n. Uygulamak i\u00e7in oyunu yeniden ba\u015flat\u0131n.",
-        L"\u062a\u064f\u0645\u0648\u0651\u0647 \u0627\u0644\u0623\u062c\u0632\u0627\u0621 \u063a\u064a\u0631 \u0627\u0644\u0648\u0627\u0642\u0639\u0629 \u0641\u064a \u0628\u0624\u0631\u0629 \u0627\u0644\u062a\u0631\u0643\u064a\u0632\u060c \u0645\u062b\u0644 \u0627\u0644\u062e\u0644\u0641\u064a\u0629. \u0639\u0637\u0651\u0644\u0647\u0627 \u0644\u0635\u0648\u0631\u0629 \u0623\u0648\u0636\u062d. \u0623\u0639\u062f \u062a\u0634\u063a\u064a\u0644 \u0627\u0644\u0644\u0639\u0628\u0629 \u0644\u062a\u0637\u0628\u064a\u0642 \u0627\u0644\u062a\u063a\u064a\u064a\u0631.",
-        L"\u6a21\u7cca\u80cc\u666f\u7b49\u7126\u70b9\u4ee5\u5916\u7684\u533a\u57df\u3002\u5173\u95ed\u53ef\u4f7f\u753b\u9762\u66f4\u6e05\u6670\u3002\u91cd\u542f\u6e38\u620f\u540e\u751f\u6548\u3002",
-        L"\ubc30\uacbd\ucc98\ub7fc \ucd08\uc810\uc774 \ub9de\uc9c0 \uc54a\ub294 \ubd80\ubd84\uc744 \ud750\ub9ac\uac8c \ud569\ub2c8\ub2e4. \ub044\uba74 \ud654\uba74\uc774 \ub354 \uc120\uba85\ud574\uc9d1\ub2c8\ub2e4. \uc801\uc6a9\ud558\ub824\uba74 \uac8c\uc784\uc744 \ub2e4\uc2dc \uc2dc\uc791\ud558\uc138\uc694.",
-        L"\u0420\u0430\u0437\u043c\u044b\u0432\u0430\u0435\u0442 \u043e\u0431\u043b\u0430\u0441\u0442\u0438 \u0432\u043d\u0435 \u0444\u043e\u043a\u0443\u0441\u0430, \u043d\u0430\u043f\u0440\u0438\u043c\u0435\u0440 \u0444\u043e\u043d. \u0412\u044b\u043a\u043b\u044e\u0447\u0438\u0442\u0435 \u0434\u043b\u044f \u0431\u043e\u043b\u0435\u0435 \u0447\u0451\u0442\u043a\u043e\u0433\u043e \u0438\u0437\u043e\u0431\u0440\u0430\u0436\u0435\u043d\u0438\u044f. \u0414\u043b\u044f \u043f\u0440\u0438\u043c\u0435\u043d\u0435\u043d\u0438\u044f \u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0435 \u0438\u0433\u0440\u0443."
-    };return rows[language>=0&&language<LANG_COUNT?language:LANG_EN];
-}

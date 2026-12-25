@@ -782,9 +782,18 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
             if (now.QuadPart < due) { Sleep(1); continue; }
             /* More than 50 ms behind (device just went away, a debugger
              * stop): drop the backlog instead of mixing it in a burst. */
-            if (now.QuadPart - due > qf.QuadPart / 20)
+            const long long behind = now.QuadPart - due;
+            /* A movie keeps its own clock: audio dropped here left the title's sound ring that much fuller for the rest of the movie, and
+             * picture and sound stopped for ~0.1 s each time the ring wrapped (every 2048 ms). After a stall of up to half a second,
+             * mix at twice the pace until the sound is on time again. */
+            extern int cellVdec_is_playing(void);
+            static long long last_block;
+            if (behind > qf.QuadPart / 100 && behind < qf.QuadPart / 2 && cellVdec_is_playing()) {
+                if (now.QuadPart - last_block < qf.QuadPart / 375) { Sleep(1); continue; }
+            } else if (behind > qf.QuadPart / 20)
                 q0.QuadPart = now.QuadPart -
                     (long long)(blocks * CELL_AUDIO_BLOCK_SAMPLES * qf.QuadPart / CELL_AUDIO_SAMPLE_RATE);
+            last_block = now.QuadPart;
         }
         blocks++;
 #if AUDIO_BACKEND_WASAPI

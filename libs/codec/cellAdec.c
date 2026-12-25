@@ -73,7 +73,7 @@ typedef struct {
     HANDLE worker,event,idleEvent;
     SRWLOCK lock;
     AdecCommand commands[4]; unsigned read,write;
-    volatile LONG stopping,seqEnding;
+    volatile LONG stopping,seqEnding,finishing;
     u32 bw,lastAuAddr,lastAuSize;
     u32 codecType;
     u32 cbFunc;         /* guest EA of the callback's OPD */
@@ -86,6 +86,7 @@ typedef struct {
 } AdecSlot;
 
 static AdecSlot s_adec[MAX_ADEC];
+extern int cellDmux_movie_ended(void);
 
 /* Fire one guest callback.
  *
@@ -130,8 +131,11 @@ static DWORD WINAPI adec_worker(LPVOID arg)
    AcquireSRWLockExclusive(&a->lock);
    if(a->read!=a->write&&!InterlockedCompareExchange(&a->stopping,0,0)&&!InterlockedCompareExchange(&a->seqEnding,0,0))
        command=a->commands[a->read++%4];
-   if(!command.data)SetEvent(a->idleEvent);
-   ReleaseSRWLockExclusive(&a->lock);if(!command.data)break;
+   const int finish=!command.data&&a->finishing&&!InterlockedCompareExchange(&a->stopping,0,0);
+   if(!command.data&&!finish)SetEvent(a->idleEvent);
+   ReleaseSRWLockExclusive(&a->lock);
+   if(finish){InterlockedExchange(&a->finishing,0);adec_notify(h,CELL_ADEC_MSG_TYPE_SEQDONE,CELL_OK);continue;}   /* the end of the movie (cellVdec.c) */
+   if(!command.data)break;
    CellAdecAuInfo au=command.info;u32 ea=command.auEa;
    a->lastAuAddr=au.startAddr;a->lastAuSize=au.size;
    int ret=cv_audio_decode(a->decoder,command.data,au.size,au.pts,au.userData,adec_real_ready,(void*)(uintptr_t)h);
@@ -259,6 +263,7 @@ s32 cellAdecStartSeq(CellAdecHandle handle, void* param)
         return (s32)CELL_ADEC_ERROR_ARG;
 
     if(s_adec[handle].decoder){
+        if(GetCurrentThreadId()!=GetThreadId(s_adec[handle].worker))WaitForSingleObject(s_adec[handle].idleEvent,2000);
         InterlockedExchange(&s_adec[handle].seqEnding,0);
         cv_audio_reset(s_adec[handle].decoder);
         if(param){
@@ -294,6 +299,16 @@ s32 cellAdecEndSeq(CellAdecHandle handle)
 
     if (s_adec[handle].decoder) {
         AdecSlot* a = &s_adec[handle];
+        if (cellDmux_movie_ended()) {
+            AcquireSRWLockExclusive(&a->lock);
+            ResetEvent(a->idleEvent);
+            InterlockedExchange(&a->finishing, 1);
+            ReleaseSRWLockExclusive(&a->lock);
+            cv_audio_ending(a->decoder);
+            SetEvent(a->event);
+            a->seqStarted = 0;
+            return CELL_OK;
+        }
         InterlockedExchange(&a->seqEnding, 1);
         AcquireSRWLockExclusive(&a->lock);
         while (a->read != a->write) {

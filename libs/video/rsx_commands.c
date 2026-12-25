@@ -163,6 +163,12 @@ static int process_surface_method(rsx_state* state, u32 method, u32 data)
         RSX_SET(state->color_target, data);
         state->surface_dirty = 1;
         return 0;
+    case NV4097_SET_CONTEXT_DMA_COLOR_A:
+        RSX_SET(state->surface_color_dma[0], data);
+        return 0;
+    case NV4097_SET_CONTEXT_DMA_COLOR_B:
+        RSX_SET(state->surface_color_dma[1], data);
+        return 0;
     case NV4097_SET_SURFACE_PITCH_A:
         RSX_SET(state->surface_color_pitch[0], data);
         return 0;

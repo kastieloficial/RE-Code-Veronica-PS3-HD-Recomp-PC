@@ -17,24 +17,30 @@ Replay the PS3 version on PC. Practice routes with a native SRT, room selection 
 > [!IMPORTANT]
 > **No game files are included.** This repository and its releases contain only the port: no game data, no game executable and no code generated from it. You need your **own original copy** of the PS3 game (PSN release). *Resident Evil*, *Code: Veronica* and all related names, characters and images are trademarks and copyrights of **Capcom**. This is a fan project. It is **not affiliated with, authorized or endorsed by Capcom or Sony Interactive Entertainment**.
 
-## Downloads — v2.4.31
+## Downloads — v3.0.0
 
-**v2.4.31:** the self-destruct countdown and the Battle Game clock no longer flicker at 60 FPS (even when the frame rate drops), and now show a sharper readout drawn by the port in the same place and size, at the game's resolution.
+**v3.0.0:** the biggest performance update so far. In the four scenes measured, the frame rate is **2 to 2.6 times** that of v2.9.5 at 1080p, with the same picture and about half the CPU work.
 
-**v2.4.28:** finishes the fix for the crash when closing the game or the launcher (v2.4.27 fixed only part of it). Nothing changes in gameplay.
+<p align="center">
+  <img src="docs/release-images/fps-v3.0.0.jpg" alt="FPS comparison between v2.9.5 and v3.0.0" width="880">
+</p>
 
-**v2.4.27:** fixes a crash when closing the game (Windows reported an access violation, 0xC0000005, on exit; seen in Recomp Launcher). Nothing changes in gameplay.
+- **Speedrun Ghost**, performance panel and notices redesigned, and lighter panels.
+- New gold and blue **RECOMP SETTINGS** and skins screen, with ready-made photos.
+- **Launcher redesigned**, with pages in groups and shorter texts, in 13 languages.
+- **Smoother movies**, with no cut at the end.
+- **Frozen enemies** cheat for practice.
+- Fixes: inventory stuck after the briefcase document, short freezes and a black screen in some rooms.
+- The 9 included **skins are half the size**, with the same look. Updating replaces them by itself.
 
-**v2.4.26:** fixes the Claire Terno Scarpin boots in cutscenes (they showed without a texture; they now wear Claire's original boot texture). Updating from an older release also replaces the five ready-made skins with the new versions. **v2.4.25:** fixes the frame-rate drop when shooting with skins that have 3D pieces (the pieces are now drawn in strips, far fewer draws), lighter and corrected ready-made skins (Chris boots, Claire - Bruxa Rubra), and the launcher now replaces its five ready-made skins with the new versions when you update from an older release. **v2.4.24:** the ready-made skins are lighter: the Claire Terno Scarpin shoes use about 60% fewer triangles and the hand textures share the body image, so the package carries less data with the same look (Scarpin 7.3 MB to 3.4 MB). **v2.4.23:** skins now work on **Chris** too (Chris Smoking and Chris Terno Preto come ready), and every skin and model can be worn by **Claire, Chris and Steve**, each keeping their own character and the body's motions. New appearances: **Alfred Ashford** (normal and wounded) and **Rodrigo**. The appearance menu now shows fast still pictures with a floor shadow instead of the rotating 3D preview. The bonus **CJ** appearance was removed. Skins you already have stay untouched; the two new Chris skins reach older installs the first time the launcher opens. **v2.4.22:** fixes the skins for players who update from an older version: the launcher now installs the three ready-made skins by itself the first time it opens (they were arriving as an empty folder). **v2.4.21:** the three skins now come ready in the package: **Claire - Bruxa Rubra, Claire Terno Scarpin and Kill Bill** are inside `bin/mods/skins`, and show up in Claire's appearance list as soon as you open the game. Delete the folders to remove them, or add your own. Includes everything from v2.4.19 (custom skins support, lighter loading) and v2.4.18 (bonus appearance **CJ** with his own voice). Each region has **a single executable** that runs on processors with or without AVX2.
+Special thanks to **[Lyxodius](https://github.com/Lyxodius)** for **[PR #36](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/pull/36)**. Read the [notes of this release](projects/code_veronica/distribution/NOTAS-RELEASE-v3.0.0.md) and the [notes of every release](projects/code_veronica/distribution/).
 
-Special thanks to **[Lyxodius](https://github.com/Lyxodius)** for **[PR #36](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/pull/36)**. Read this release's [English/Portuguese changelog](projects/code_veronica/distribution/NOTAS-RELEASE-v2.4.31.md) and the [notes of every release](projects/code_veronica/distribution/).
-
-[**CodeVeronica-PC-v2.4.31**](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases/tag/v2.4.31)
+[**CodeVeronica-PC-v3.0.0**](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases/tag/v3.0.0)
 
 | Download | Contents |
 |---|---|
-| [CodeVeronica-PC-v2.4.31.zip](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases/download/v2.4.31/CodeVeronica-PC-v2.4.31.zip) | Windows port with launcher and EU/JP/US support. Extract everything and open **Code Veronica.exe**. |
-| [Veronica-PKG-Extractor-v1.0.1.zip](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases/download/v2.4.31/Veronica-PKG-Extractor-v1.0.1.zip) | Optional tool that turns your own PKG into a game folder, as a separate ZIP. RPCS3 extraction is also supported. |
+| [CodeVeronica-PC-v3.0.0.zip](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases/download/v3.0.0/CodeVeronica-PC-v3.0.0.zip) | Windows port with launcher and EU/JP/US support. Extract everything and open **Code Veronica.exe**. |
+| [Veronica-PKG-Extractor-v1.0.1.zip](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases/download/v3.0.0/Veronica-PKG-Extractor-v1.0.1.zip) | Optional tool that turns your own PKG into a game folder, as a separate ZIP. RPCS3 extraction is also supported. |
 | [HD texture pack (Google Drive)](https://drive.google.com/file/d/1t6yVG1yEC5dl3Td6jT4rhFj1EEwmbsAZ/view?usp=sharing) | Optional community HD textures for the US, EU and JP versions, adapted to this project. Credits, channels and install steps: [TEXTURAS-HD-COMUNIDADE.md](projects/code_veronica/TEXTURAS-HD-COMUNIDADE.md). |
 | [CodeVeronica-LiveSplit-Speedrun-v1.0.zip](https://github.com/kastiellcontato-design/Code-Veronica-Recomp/releases/download/v1.0/CodeVeronica-LiveSplit-Speedrun-v1.0.zip) | Previous LiveSplit Any%/S-Rank split lists and setup instructions. |
 
@@ -143,7 +149,7 @@ NPEB00553\            (or NPUB30467 / NPJB00135)
 **Step by step**
 
 1. **Get the game folder from your PKG. Choose either method:**
-   - **Veronica PKG Extractor (optional, separate download):** download `Veronica-PKG-Extractor-v1.0.1.zip` from the project's [Releases](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases), alongside `CodeVeronica-PC-v2.4.31.zip`. Unzip the tool, open `VeronicaPKGExtractor.exe`, drop or select your PKG, choose a destination and click **Extract PKG**. It creates the `NPEB00553`, `NPUB30467` or `NPJB00135` folder with the original package files. Add that folder to the launcher. This tool is only for the three supported Code Veronica PSN base releases, version 01.00.
+   - **Veronica PKG Extractor (optional, separate download):** download `Veronica-PKG-Extractor-v1.0.1.zip` from the project's [Releases](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases), alongside `CodeVeronica-PC-v3.0.0.zip`. Unzip the tool, open `VeronicaPKGExtractor.exe`, drop or select your PKG, choose a destination and click **Extract PKG**. It creates the `NPEB00553`, `NPUB30467` or `NPJB00135` folder with the original package files. Add that folder to the launcher. This tool is only for the three supported Code Veronica PSN base releases, version 01.00.
    - **RPCS3:** install your PKG using *File → Install Packages/Raps/Edats*. The game folder is at `RPCS3\dev_hdd0\game\NPEB00553` (or `NPUB30467` / `NPJB00135`). Add that folder to the launcher. RPCS3 is only needed for this preparation step.
    Both methods produce the game folder the port needs. **You only need one method.** If your game is already extracted, the extractor download is unnecessary. The launcher does not open PKGs directly, and the extractor does not create RAP licenses.
 2. **Find your license (`.rap`)** for the European and American versions. It is the `.rap` file of the account that bought the game. In RPCS3 it is in `dev_hdd0\home\00000001\exdata`, with the title ID in its name (for example `EP0102-NPEB00553_00-…​.rap`). If the `.rap` file is inside the game folder, the launcher finds it on its own. **Japanese version:** both editions are supported. The free-licence edition does not need a `.rap`; the paid PSN edition does, just like EU/US.
@@ -213,7 +219,7 @@ A native **SRT** (speedrun tool) overlay drawn by the game itself, toggled with 
 - **Enemies** with health bars and portraits, and **boss health bars** (in the panel, or centered at the top or bottom of the screen).
 - **Custom per-boss health bars** (Albinoid, Alexia I and II/III, Nosferatu, Mutated Steve, Tyrant, Gulp Worm, Giant Black Widow and Doctor Zombie), with light thematic effects and a damage animation.
 - **Inventory** with the equipped weapon, ammo and the game's own item icons, read from your game files.
-- Any corner, row or column layout, inventory beside or below, size from 50% to 200%, background opacity, border, panel language, or a **separate window** you can place anywhere (for example on a second monitor or in OBS).
+- Any corner, row or column layout, inventory beside or below, size from 50% to 200%, background opacity, border or a **separate window** you can place anywhere (for example on a second monitor or in OBS).
 - **LiveSplit official catalog:** in **Edit Splits → Game Name**, enter exactly **Resident Evil: Code: Veronica X (PS3 Recomp)**, then click **Activate → Settings**. Select **Compare Against → Game Time** for load removal. The optional ZIP includes ready-made Any%/S-Rank splits with icons and catalog setup instructions. [Setup guide](projects/code_veronica/livesplit/README.md).
 
 ### Practice tools, saves and items
@@ -222,7 +228,7 @@ A native **SRT** (speedrun tool) overlay drawn by the game itself, toggled with 
 - **Item menu** (`F6`, enabled in Cheats): put any item or weapon in the current character's inventory, or take one out, without leaving the game.
 - **Cheats**: infinite health, infinite ammo and one-hit kill, switchable during play.
 - **Return to title** (`F2`): goes back to the title screen without closing the game.
-- **Patches**: skip door animations, skip the opening logos and intro, plus your own patches in RPCS3's `patch.yml` format.
+- **Patches**: skip door animations and the opening logos and intro.
 - Choose where saves are stored.
 
 ### Optional enhancements
@@ -242,7 +248,7 @@ All of them are off by default and enabled in the launcher:
 
 In the game's own **OPTION** menu, the **RECOMP SETTINGS** page changes resolution, anti-aliasing, display mode, brightness, contrast, saturation and sharpening (FSR RCAS) without opening the launcher, with **Reset colors** to go back to the defaults.
 
-At the top of the same page (or directly from the **Appearance / Skins** shortcut on the title screen), **APPEARANCE** lets you **play as another character model or custom skin**: press left/right to choose and see it in a rotating **360° preview**. Available characters include Claire (original and alternate outfit), Chris, Steve, Wesker, Alexia (first form and human), Alfred (normal and injured), Rodrigo, plus **9 included skins** (including Christmas, Halloween, Secret Agent, Kill Bill, Pinstripe and Tuxedo outfits). The chosen look is also applied when you play as Chris or Steve, and is saved per F7 Save State. It only changes how the character looks; the story, the controls and your save stay the same.
+At the top of the same page (or directly from the **Appearance / Skins** shortcut on the title screen), **APPEARANCE** lets you **play as another character model or custom skin**: press left/right to choose and see its picture before you wear it. Available characters include Claire (original and alternate outfit), Chris, Steve, Wesker, Alexia (first form and human), Alfred (normal and injured), Rodrigo, plus **9 included skins** (including Christmas, Halloween, Secret Agent, Kill Bill, Pinstripe and Tuxedo outfits). The chosen look is also applied when you play as Chris or Steve, and is saved per F7 Save State. It only changes how the character looks; the story, the controls and your save stay the same.
 
 ### Controls
 
@@ -257,7 +263,6 @@ The **Patches** page lists changes to the game's own code. They apply at once, e
 
 - **Skip door animations**: the next room loads right away, without the door-opening animation (by Kapdap, from the RPCS3 patch list).
 - **Skip logos and intro**: the game opens straight on the title screen, without the CAPCOM / MT FRAMEWORK logos and the intro movie.
-- **Your own patches**: choose a folder with RPCS3 `.yml` patch files (the same format as RPCS3's `patch.yml`). The patches for your game version are listed with their own switch. Patches that would change code this build was not compiled with are shown as unavailable.
 
 ### Texture mods (experimental)
 

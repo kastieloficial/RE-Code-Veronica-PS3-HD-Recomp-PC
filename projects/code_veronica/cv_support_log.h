@@ -72,17 +72,18 @@ inline void settings(){
   return false;
  };
  const char* door=has(patches,"cv_door_supreme")?"supreme":has(patches,"cv_door_fast")?"fast":has(patches,"cv_door_skip")?"classic":"off";
- const bool ch_hp=has(patches,"cv_infinite_health"),ch_ammo=has(patches,"cv_infinite_ammo"),ch_ohk=has(patches,"cv_one_hit_kill");
+ const bool ch_hp=has(patches,"cv_infinite_health"),ch_ammo=has(patches,"cv_infinite_ammo"),ch_ohk=has(patches,"cv_one_hit_kill"),ch_frz=has(patches,"cv_freeze_enemies");
  const char* skip_ev=getenv("CV_SKIP_EVENTS");
  const char* hold_door=getenv("CV_HOLD_DOOR");
  const char* fast_inv=getenv("CV_FAST_INVENTORY");
- fprintf(stderr,"[SUPPORT-GAMEPLAY] door_skip=%s skip_events=%s hold_door=%s fast_inv=%s skip_logos=%d cheats=%s%s%s%s\n",
+ fprintf(stderr,"[SUPPORT-GAMEPLAY] door_skip=%s skip_events=%s hold_door=%s fast_inv=%s skip_logos=%d cheats=%s%s%s%s%s\n",
   door,skip_ev&&*skip_ev?skip_ev:"0",hold_door&&*hold_door?hold_door:"0",fast_inv&&*fast_inv?fast_inv:"0",
   int(has(patches,"cv_skip_logos")),
-  (!ch_hp&&!ch_ammo&&!ch_ohk)?"none":"",
+  (!ch_hp&&!ch_ammo&&!ch_ohk&&!ch_frz)?"none":"",
   ch_hp?"health":"",
   ch_ammo?(ch_hp?",ammo":"ammo"):"",
-  ch_ohk?((ch_hp||ch_ammo)?",one_hit_kill":"one_hit_kill"):"");
+  ch_ohk?((ch_hp||ch_ammo)?",one_hit_kill":"one_hit_kill"):"",
+  ch_frz?((ch_hp||ch_ammo||ch_ohk)?",frozen_enemies":"frozen_enemies"):"");
  fprintf(stderr,"[SUPPORT] startup facts only; no performance sampling enabled by this header\n");
 }
 }

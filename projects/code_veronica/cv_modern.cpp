@@ -31,6 +31,24 @@ float real(uint32_t a){uint32_t w=vm_read32(a);float f;memcpy(&f,&w,4);return f;
 bool focused(){return !g_pad_block&&GetForegroundWindow()==static_cast<HWND>(rsx_d3d12_window());}
 void reset(){held.reset();steer=false;}
 std::wstring ini(){wchar_t path[32768];GetModuleFileNameW(nullptr,path,32768);return (std::filesystem::path(path).parent_path()/L"cv_launcher.ini").wstring();}
+/* The game's own bug behind the briefcase softlock. Opening the Playing Manual in
+ * the inventory raises 0x40000000 at inventory +0x48 ("take the manual out of the
+ * list when this document closes") and only closing that document clears it. Going
+ * back to the title with the manual open (soft reset, F2) leaves it raised, and the
+ * inventory's own start keeps it. The next document closed in the new game then
+ * removes the manual: the list moves up one entry, and if that document is the
+ * briefcase's, the cursor no longer points at it and the inventory waits for it
+ * forever. The request belongs to one opening of the inventory, so it is dropped
+ * whenever the inventory is closed; the manual itself stays with the player. */
+void drop_stale_manual_request(){
+ constexpr uint32_t kManualRequest=0x40000000u;
+ const uint32_t flags=vm_read32(CV_SCENE_INVENTORY+0x48);
+ if(!(flags&kManualRequest))return;
+ const uint32_t state=vm_read32(CV_SCENE_SYSTEM);
+ if(!readable(state,0x78)||(vm_read32(state+0x70)&8u))return;
+ vm_write32(CV_SCENE_INVENTORY+0x48,flags&~kManualRequest);
+ std::fprintf(stderr,"[INVENTORY] dropped a stale manual request (flags %08X)\n",flags);
+}
 // Optional inventory improvements (both opt-in, off by default, independent):
 // - CV_INVENTORY_EDGES: RE3-style side edges on the item grid (+0x5E==1),
 //   stopping Left/Right at the left/right columns and on wide 2-cell items
@@ -150,6 +168,7 @@ extern "C" uint32_t cv_controls_previous(uint32_t previous){
 extern "C" std::atomic<int> g_hold_door_release_frames;
 extern "C" uint32_t cv_controls_input(uint32_t pad){
  if(g_hold_door_release_frames.exchange(0,std::memory_order_relaxed)>0)pad&=~0x0200u;
+ drop_stale_manual_request();
  pad=fast_inventory_tick(pad);
 #ifndef CV_DISTRIBUTION
  audio_diag_tick();   // dev: CV_AUDIO_LOG room/sound states and F9 marks

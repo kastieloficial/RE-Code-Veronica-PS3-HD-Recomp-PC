@@ -348,6 +348,21 @@ static HFONT font_label(int px)   /* labels and running text: Roboto regular */
     load_embedded_fonts();
     return make_font(px, FW_NORMAL, s_roboto_ok ? with_roboto : without);
 }
+static HFONT font_menu(int px)   /* the notices: the letters of the port's menus */
+{
+    static const wchar_t* const names[] = { L"Barlow Semi Condensed SemiBold", L"Roboto", L"Segoe UI", NULL };
+    static int done;
+    if (!done) {
+        done = 1;
+        HRSRC r = FindResourceW(NULL, L"CV_FONT_BARLOW_600", MAKEINTRESOURCEW(10));
+        HGLOBAL m = r ? LoadResource(NULL, r) : NULL;
+        void* p = m ? LockResource(m) : NULL;
+        DWORD n = 0;
+        if (p) AddFontMemResourceEx(p, SizeofResource(NULL, r), NULL, &n);
+    }
+    load_embedded_fonts();
+    return make_font(px, FW_SEMIBOLD, names);
+}
 static HFONT font_num(int px)   /* numbers: Bahnschrift semibold */
 {
     static const wchar_t* const faces[] = { L"Bahnschrift SemiCondensed", L"Bahnschrift", L"Segoe UI", NULL };
@@ -711,7 +726,7 @@ static void text_mask(TextMask* m, const wchar_t* t, int font_px, int h, int kin
     HDC dc = CreateCompatibleDC(NULL);
     HFONT font = kind == 2 ? CreateFontW(-font_px, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                                          CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI")
-               : kind == 1 ? font_num(font_px) : font_label(font_px);
+               : kind == 1 ? font_num(font_px) : kind == 3 ? font_menu(font_px) : font_label(font_px);
     HGDIOBJ old_font = SelectObject(dc, font);
     SIZE sz = { 0, 0 };
     GetTextExtentPoint32W(dc, m->text, len, &sz);
@@ -784,109 +799,128 @@ static void note_texts(wchar_t* loading, wchar_t* loaded)
     wcscpy(loading, a); wcscpy(loaded, b);
 }
 
-/* One pill, bottom right, raised by `up` pixels: the gradient panel with an
- * accent bar, an icon, a label and an optional value; with a value and
- * pct >= 0 a progress bar runs along the bottom (pct -1: none). Icons (all
- * diamonds): 0 loading, 1 done (tick), 2 on, 3 off. Returns its height. */
-enum { ICON_SPIN, ICON_DONE, ICON_ON, ICON_OFF };
-static int draw_pill(QuadList* l, uint32_t bw, uint32_t bh, int up, int icon, TextMask* ml, const wchar_t* label,
+/* ---- the notices ---------------------------------------------------------
+ * One card, bottom right, raised by `up` pixels: the navy box and gold frame of
+ * the port's menus, a cell with the icon, a label, an optional value (with
+ * a progress bar when pct >= 0) and an optional key. Returns its height. */
+enum { ICON_SPIN, ICON_DONE, ICON_ON, ICON_OFF, ICON_CAMERA, ICON_FAIL, ICON_CLOCK };
+static float sd_box(float x, float y, float cx, float cy, float hw, float hh, float r)
+{
+    const float qx = fabsf(x - cx) - hw + r, qy = fabsf(y - cy) - hh + r;
+    const float ox = fmaxf(qx, 0.0f), oy = fmaxf(qy, 0.0f);
+    return sqrtf(ox * ox + oy * oy) + fminf(fmaxf(qx, qy), 0.0f) - r;
+}
+static float sd_line(float x, float y, float ax, float ay, float bx, float by)
+{
+    const float ex = bx - ax, ey = by - ay, px = x - ax, py = y - ay;
+    const float t = fminf(1.0f, fmaxf(0.0f, (px * ex + py * ey) / (ex * ex + ey * ey)));
+    const float qx = px - ex * t, qy = py - ey * t;
+    return sqrtf(qx * qx + qy * qy);
+}
+/* Distance (in units of the 24x24 icon grid, centre 0,0) to the icon's strokes. */
+static float icon_dist(int icon, float x, float y)
+{
+    const float half = 0.95f;   /* half of the stroke */
+    if (icon == ICON_CAMERA) {
+        const float body = sd_box(x, y, 0, 1.2f, 8.6f, 6.2f, 2.2f), hump = sd_box(x, y, 0, -4.8f, 3.6f, 2.0f, 1.2f);
+        const float lens = fabsf(sqrtf(x * x + (y - 1.4f) * (y - 1.4f)) - 3.1f);
+        return fminf(fabsf(fminf(body, hump)), lens) - half;
+    }
+    if (icon == ICON_FAIL) return fminf(sd_line(x, y, -4.6f, -4.6f, 4.6f, 4.6f), sd_line(x, y, 4.6f, -4.6f, -4.6f, 4.6f)) - half * 1.15f;
+    if (icon == ICON_CLOCK) return fminf(fabsf(sqrtf(x * x + y * y) - 7.6f), fminf(sd_line(x, y, 0, -4.4f, 0, 0), sd_line(x, y, 0, 0, 3.2f, 1.9f))) - half;
+    if (icon == ICON_OFF) return fminf(fabsf(sqrtf(x * x + y * y) - 7.0f), sd_line(x, y, -4.95f, -4.95f, 4.95f, 4.95f)) - half;
+    return fminf(sd_line(x, y, -5.8f, 0.4f, -1.9f, 4.3f), sd_line(x, y, -1.9f, 4.3f, 6.0f, -4.4f)) - half * 1.15f;
+}
+/* The finished picture of a card, kept while it does not change. */
+typedef struct { QuadList q; wchar_t key[300]; uint32_t bw, bh; int up, H; } PillCache;
+static int draw_pill(QuadList* l, PillCache* pc, uint32_t bw, uint32_t bh, int up, int icon, TextMask* ml, const wchar_t* label,
                      TextMask* mv, const wchar_t* value, int pct, const PillKey* pk, float alpha, ULONGLONG now)
 {
     const float s = bh / 720.0f < 0.75f ? 0.75f : bh / 720.0f;
-    const int font_px = (int)lroundf(15 * s), H = (int)lroundf(40 * s), pad = (int)lroundf(14 * s);
-    const int d = (int)lroundf(18 * s), gap = (int)lroundf(10 * s), space = (int)lroundf(8 * s);
-    const int margin = (int)lroundf(18 * s);
-    text_mask(ml, label, font_px, H, 0);
-    if (value) text_mask(mv, value, font_px, H, 1);
-    const int lx = pad + d + gap, vx = lx + ml->w + space;
-    const int kh = (int)lroundf(22 * s), kx = lx + ml->w + (int)lroundf(12 * s);
-    int kw = 0, tx = 0, end = value ? vx + mv->w : lx + ml->w;
-    if (pk) {
-        text_mask(pk->cap, pk->key, (int)lroundf(13 * s), kh, 2);
-        text_mask(pk->tail, pk->does, font_px, H, 0);
-        kw = pk->cap->w + (int)lroundf(12 * s);
-        if (kw < kh + (int)lroundf(2 * s)) kw = kh + (int)lroundf(2 * s);
-        tx = kx + kw + (int)lroundf(7 * s);
-        end = tx + pk->tail->w;
-    }
-    const int W = end + pad;
-    Px* img = (Px*)calloc((size_t)W * H, sizeof(Px));
-    if (!img) return H;
-    style_panel(img, W, H, s);
-    {   /* the accent bar on the far left, over the corner ticks */
-        int bar_w = (int)lroundf(3 * s);
-        if (bar_w < 2) bar_w = 2;
-        if (bar_w > W) bar_w = W;
-        for (int y = 0; y < H; y++)
-            for (int x = 0; x < bar_w; x++) over(&img[(size_t)y * W + x], 214, 8, 46, 1.0f);
-    }
-    if (value && pct >= 0) {   /* the progress bar: a faint track, a red fill */
-        int bar_h = (int)lroundf(2 * s);
-        if (bar_h < 1) bar_h = 1;
-        const int y0 = H - (int)lroundf(7 * s), x0 = pad, x1 = W - pad;
-        const int fill = (int)((long long)(x1 - x0) * (pct > 100 ? 100 : pct) / 100);
-        for (int y = y0; y < y0 + bar_h && y < H; y++)
-            for (int x = x0; x < x1; x++) {
-                if (y < 0 || x < 0 || x >= W) continue;
-                over(&img[(size_t)y * W + x], 255, 255, 255, 0.12f);
-                if (x < x0 + fill) over(&img[(size_t)y * W + x], 214, 8, 46, 1.0f);
-            }
-    }
-    /* the icon: a diamond, like the notice's. Loading: a faint outline, a red
-     * stroke running round it with a fading tail, a red core. Done: a green
-     * outline with a tick. On: a green core; off: a grey outline. */
-    const float cx = pad + d * 0.5f, cy = H * 0.5f, th = fmaxf(1.4f, 1.8f * s), R = d * 0.56f;
-    const float head = (float)fmod((double)now * 0.0069, 6.283185307);
-    const float ck[3][2] = { { -0.34f, 0.02f }, { -0.11f, 0.25f }, { 0.33f, -0.21f } };
-    for (int y = (int)(cy - d); y <= (int)(cy + d); y++)
-        for (int x = (int)(cx - d); x <= (int)(cx + d); x++) {
-            if (x < 0 || y < 0 || x >= W || y >= H) continue;
-            const float dx = x + 0.5f - cx, dy = y + 0.5f - cy, l1 = fabsf(dx) + fabsf(dy);
-            Px* p = &img[(size_t)y * W + x];
-            /* coverage of the outline (distance to the diamond's edge) and of a core diamond */
-            const float cov = fminf(1.0f, fmaxf(0.0f, th * 0.5f - fabsf(l1 - R) * 0.70710678f + 0.5f));
-            const float core = fminf(1.0f, fmaxf(0.0f, (R * 0.36f - l1) * 0.70710678f + 0.5f));
-            if (icon == ICON_ON) { if (core > 0) over(p, 159, 211, 164, core); continue; }
-            if (icon == ICON_OFF) { if (cov > 0) over(p, 150, 150, 156, cov); continue; }
-            if (icon == ICON_DONE) {
-                if (cov > 0) over(p, 159, 211, 164, cov);
-                float best = 1e9f;   /* the tick: two strokes */
-                for (int k = 0; k < 2; k++) {
-                    const float ax = ck[k][0] * R * 1.25f, ay = ck[k][1] * R * 1.25f;
-                    const float bx = ck[k + 1][0] * R * 1.25f, by = ck[k + 1][1] * R * 1.25f;
-                    const float ex = bx - ax, ey = by - ay, px = dx - ax, py = dy - ay;
-                    float t = (px * ex + py * ey) / (ex * ex + ey * ey);
-                    t = t < 0 ? 0 : t > 1 ? 1 : t;
-                    const float qx = px - ex * t, qy = py - ey * t, dist = sqrtf(qx * qx + qy * qy);
-                    if (dist < best) best = dist;
-                }
-                const float tc = fminf(1.0f, fmaxf(0.0f, th * 0.6f - best + 0.5f));
-                if (tc > 0) over(p, 159, 211, 164, tc);
-                continue;
-            }
-            if (core > 0) over(p, 214, 8, 46, core);
-            if (cov <= 0) continue;
-            over(p, 255, 255, 255, cov * 0.18f);
-            float delta = head - atan2f(dy, dx);
-            delta = fmodf(delta, 6.283185307f);
-            if (delta < 0) delta += 6.283185307f;
-            const float tail = 4.712389f;   /* three quarters of a turn */
-            if (delta < tail) over(p, 214, 8, 46, cov * (1.0f - delta / tail));
+    const int a255 = (int)lroundf(alpha * 255), step = icon == ICON_SPIN ? (int)(now / 16 % 100000) : 0;
+    wchar_t key[300];
+    swprintf(key, 300, L"%d|%d|%d|%d|%ls|%ls|%ls|%ls", icon, a255, step, pct, label, value ? value : L"", pk ? pk->key : L"", pk ? pk->does : L"");
+    if (pc->bw != bw || pc->bh != bh || pc->up != up || wcscmp(pc->key, key)) {
+        const int font_px = (int)lroundf(17 * s), H = (int)lroundf(42 * s), pad = 0;
+        const int d = H, gap = (int)lroundf(12 * s), space = (int)lroundf(9 * s), end_pad = (int)lroundf(16 * s);
+        const int margin = (int)lroundf(18 * s);
+        const float edge = fmaxf(1.0f, s);
+        text_mask(ml, label, font_px, H, 3);
+        if (value) text_mask(mv, value, font_px, H, 3);
+        const int lx = pad + d + gap, vx = lx + ml->w + space;
+        const int kh = (int)lroundf(22 * s), kx = lx + ml->w + (int)lroundf(12 * s);
+        int kw = 0, tx = 0, end = value ? vx + mv->w : lx + ml->w;
+        if (pk) {
+            text_mask(pk->cap, pk->key, (int)lroundf(13 * s), kh, 2);
+            text_mask(pk->tail, pk->does, font_px, H, 3);
+            kw = pk->cap->w + (int)lroundf(12 * s);
+            if (kw < kh + (int)lroundf(2 * s)) kw = kh + (int)lroundf(2 * s);
+            tx = kx + kw + (int)lroundf(7 * s);
+            end = tx + pk->tail->w;
         }
-    put_mask(img, W, H, ml, lx, 0, 236, 229, 216);
-    if (value) put_mask(img, W, H, mv, vx, 0, 236, 229, 216);
-    if (pk) {   /* the same key as in the ghost's box */
-        const int ky = (H - kh) / 2;
-        put_round(img, W, H, (float)kx, (float)ky, (float)kw, (float)kh, 4.0f * s, 88, 98, 112);
-        put_round(img, W, H, kx + 1.2f * s, ky + 1.2f * s, kw - 2.4f * s, kh - 3.8f * s, 3.0f * s, 234, 238, 243);
-        put_mask(img, W, H, pk->cap, kx + (kw - pk->cap->w) / 2, ky - (int)lroundf(1.0f * s), 28, 34, 42);
-        put_mask(img, W, H, pk->tail, tx, 0, 236, 229, 216);
+        const int W = end + end_pad;
+        pc->q.n = 0; pc->bw = bw; pc->bh = bh; pc->up = up; pc->H = H; wcscpy(pc->key, key);
+        Px* img = (Px*)calloc((size_t)W * H, sizeof(Px));
+        if (!img) { pc->key[0] = 0; return H; }
+        float cr = 143, cg = 209, cb = 138;   /* green: done, on, the picture saved */
+        if (icon == ICON_FAIL) { cr = 255; cg = 107; cb = 107; }
+        if (icon == ICON_SPIN || icon == ICON_CLOCK) { cr = 255; cg = 216; cb = 106; }
+        if (icon == ICON_OFF) { cr = 159; cg = 168; cb = 192; }
+        /* the box: the menus' navy, going down, in a gold frame; the icon's cell on the left */
+        const float cx = d * 0.5f, cy = H * 0.5f, unit = H / 42.0f * 1.12f;
+        const int fr = edge < 1.5f ? 1 : (int)lroundf(1.4f * s);
+        for (int y = 0; y < H; y++) {
+            const float t = H > 1 ? (float)y / (H - 1) : 0.0f, k = t < 0.45f ? t / 0.45f : (t - 0.45f) / 0.55f;
+            const float fr_r = t < 0.45f ? 246 + (201 - 246) * k : 201 + (110 - 201) * k;
+            const float fr_g = t < 0.45f ? 231 + (161 - 231) * k : 161 + (80 - 161) * k;
+            const float fr_b = t < 0.45f ? 168 + (62 - 168) * k : 62 + (20 - 62) * k;
+            for (int x = 0; x < W; x++) {
+                Px* p = &img[(size_t)y * W + x];
+                if (x < fr || y < fr || x >= W - fr || y >= H - fr) { over(p, fr_r, fr_g, fr_b, 1.0f); continue; }
+                if (x < d) over(p, 23 - 10 * t, 32 - 12 * t, 61 - 21 * t, 0.96f);
+                else over(p, 16 - 9 * t, 23 - 13 * t, 45 - 25 * t, 0.95f);
+                if (x >= d - fr && x < d) over(p, 110, 80, 20, 1.0f);
+            }
+        }
+        for (int y = 0; y < H; y++)   /* the tile and the icon */
+            for (int x = 0; x < pad + d + 1 && x < W; x++) {
+                Px* p = &img[(size_t)y * W + x];
+                const float dx = x + 0.5f - cx, dy = y + 0.5f - cy;
+                if (icon != ICON_SPIN) {
+                    const float cov = fminf(1.0f, fmaxf(0.0f, 0.5f - icon_dist(icon, dx / unit, dy / unit) * unit));
+                    if (cov > 0) over(p, cr, cg, cb, cov);
+                    continue;
+                }
+                /* loading: a faint ring and an arc running round it */
+                const float ring = fminf(1.0f, fmaxf(0.0f, 0.5f - (fabsf(sqrtf(dx * dx + dy * dy) - 7.2f * unit) - 1.15f * unit)));
+                if (ring <= 0) continue;
+                over(p, 255, 255, 255, ring * 0.14f);
+                float delta = fmodf((float)fmod((double)now * 0.0069, 6.283185307) - atan2f(dy, dx), 6.283185307f);
+                if (delta < 0) delta += 6.283185307f;
+                if (delta < 4.2f) over(p, cr, cg, cb, ring * (1.0f - delta / 4.2f));
+            }
+        if (value && pct >= 0) {   /* the progress bar, under the words */
+            const int bar_h = (int)lroundf(3 * s), y0 = H - fr - bar_h, x0 = fr, w = W - 2 * fr, fill = w * (pct > 100 ? 100 : pct) / 100;
+            for (int y = y0; y < y0 + bar_h; y++)
+                for (int x = x0; x < x0 + fill; x++) over(&img[(size_t)y * W + x], 227, 184, 78, 1.0f);
+        }
+        const int lift = value && pct >= 0 ? -(int)lroundf(1 * s) : 0;
+        put_mask(img, W, H, ml, lx, lift, 230, 236, 248);
+        if (value) put_mask(img, W, H, mv, vx, lift, 255, 216, 106);
+        if (pk) {   /* the same key as in the ghost's box */
+            const int ky = (H - kh) / 2;
+            put_round(img, W, H, (float)kx, (float)ky, (float)kw, (float)kh, 4.0f * s, 88, 98, 112);
+            put_round(img, W, H, kx + 1.2f * s, ky + 1.2f * s, kw - 2.4f * s, kh - 3.8f * s, 3.0f * s, 234, 238, 243);
+            put_mask(img, W, H, pk->cap, kx + (kw - pk->cap->w) / 2, ky - (int)lroundf(1.0f * s), 28, 34, 42);
+            put_mask(img, W, H, pk->tail, tx, 0, 159, 168, 192);
+        }
+        if (alpha < 1.0f)
+            for (int i = 0; i < W * H; i++) { img[i].r *= alpha; img[i].g *= alpha; img[i].b *= alpha; img[i].a *= alpha; }
+        emit_image(&pc->q, img, W, H, (float)bw - margin - W, (float)bh - margin - H - up);
+        free(img);
     }
-    if (alpha < 1.0f)
-        for (int i = 0; i < W * H; i++) { img[i].r *= alpha; img[i].g *= alpha; img[i].b *= alpha; img[i].a *= alpha; }
-    emit_image(l, img, W, H, (float)bw - margin - W, (float)bh - margin - H - up);
-    free(img);
-    return H + (int)lroundf(8 * s);
+    for (uint32_t i = 0; i < pc->q.n; i++) { const rsx_ui_quad* q = &pc->q.q[i]; put_quad(l, q->x, q->y, q->w, q->h, q->argb); }
+    return pc->H + (int)lroundf(8 * s);
 }
 
 /* The shader loading note. Returns the height it takes (0 when hidden). */
@@ -896,6 +930,7 @@ static int shader_note(uint32_t bw, uint32_t bh, int up, ULONGLONG now)
     static ULONGLONG t0;
     static int over_for_good;
     static TextMask m_label, m_pct;
+    static PillCache cache;
     int done = 0, total = 0;
     unsigned long long fin = 0;
     const int st = rsx_shader_preload_state(&done, &total, &fin);
@@ -921,7 +956,7 @@ static int shader_note(uint32_t bw, uint32_t bh, int up, ULONGLONG now)
     wchar_t loading_t[80], loaded_t[80], pct_t[16];
     note_texts(loading_t, loaded_t);
     swprintf(pct_t, 16, L"%d%%", pct);
-    return draw_pill(&s_note, bw, bh, up, loaded ? ICON_DONE : ICON_SPIN, &m_label, loaded ? loaded_t : loading_t,
+    return draw_pill(&s_note, &cache, bw, bh, up, loaded ? ICON_DONE : ICON_SPIN, &m_label, loaded ? loaded_t : loading_t,
                      &m_pct, loaded ? NULL : pct_t, loaded ? -1 : pct, NULL, alpha, now);
 }
 
@@ -942,6 +977,7 @@ static void toast_note(uint32_t bw, uint32_t bh, int up, ULONGLONG now)
 {
     enum { FADE_IN = 150, HOLD = 1800, FADE = 500 };
     static TextMask m_label, m_cap, m_tail;
+    static PillCache cache;
     wchar_t text[96]; int on; ULONGLONG t0;
     AcquireSRWLockShared(&s_toast_lock);
     wcscpy(text, s_toast_text); on = s_toast_on; t0 = s_toast_t0;
@@ -953,7 +989,7 @@ static void toast_note(uint32_t bw, uint32_t bh, int up, ULONGLONG now)
     PillKey pk = { &m_cap, &m_tail, NULL, NULL };
     wchar_t *key = wcschr(text, 1), *does = key ? wcschr(key, 2) : NULL;
     if (does) { *key = 0; *does = 0; pk.key = key + 1; pk.does = does + 1; }
-    draw_pill(&s_note, bw, bh, up, on ? ICON_ON : ICON_OFF, &m_label, text, NULL, NULL, -1, does ? &pk : NULL, alpha, now);
+    draw_pill(&s_note, &cache, bw, bh, up, on == 2 ? ICON_CAMERA : on == 3 ? ICON_CLOCK : on < 0 ? ICON_FAIL : on ? ICON_ON : ICON_OFF, &m_label, text, NULL, NULL, -1, does ? &pk : NULL, alpha, now);
 }
 
 static const rsx_ui_quad* note_quads(uint32_t bw, uint32_t bh, int base, uint32_t* count)
