@@ -1,6 +1,7 @@
 // Optional host-side test window. Guest calls are consumed only by the game dispatcher.
 #include "cv_test_tools.h"
 #include "cv_port_hotkeys.h"
+#include "cv_free_camera.h"
 #include "cv_save_library.h"
 #include "cv_archives_ui.h"
 #include "cv_archives_i18n.h"
@@ -1157,7 +1158,7 @@ void TEST_FRAME(ppu_context* ctx) {
     cv_save_library_frame(ctx,gameplay,title,cutscene);
     cv_appearance_title_frame(ctx,title&&cv_title_flow::title_list_open(vm_read32(CV_TITLE_STATE)));   // past PRESS START only: the demo would close the skins
     cv_quick::frame(ctx);
-    if(!cv_quick::consumes_stick())cv_manual_reload_frame(ctx);
+    if(!cv_quick::consumes_stick()&&!cv_free_camera::flying)cv_manual_reload_frame(ctx);
     cv_items::frame();   // the F6 item menu's one write, between game frames
     elevator_skip(ctx);
     submarine_skip(ctx);
@@ -1180,6 +1181,13 @@ void TEST_FRAME(ppu_context* ctx) {
         room_known=live_character();
         if(room_known)room_now=(vm_read8(state_base+0x95)<<16)|(vm_read8(state_base+0x96)<<8)|vm_read8(state_base+0x97);
         uint32_t pending=request.exchange(0);
+#ifndef CV_DISTRIBUTION
+        if(static const char* route=std::getenv("CV_TEST_ROUTE");route&&*route&&valid&&!pending) {   // the laboratory: rooms through doors, "ARRV,ARRV" (hex), one each 5 s
+            static ULONGLONG at=GetTickCount64();
+            if(GetTickCount64()-at>5000){at=GetTickCount64();char* end;const unsigned r=std::strtoul(route,&end,16);route=*end?end+1:end;
+                vm_write8(state_base+0x97,r&15);call_door(ctx,0,r>>12,(r>>4)&255,0,1);}
+        }
+#endif
         if(pending) {
             if(valid){call_warp(ctx,pending);result=2;ready=false;valid=false;}
             else if(title&&title_flow.request(pending,true,clock_ms())) {   // the title menu: a new game first

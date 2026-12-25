@@ -13,6 +13,7 @@ constexpr uint32_t test_chord=shoulders|(1u<<PB_EAST);     // F7: the map window
 constexpr uint32_t srt_chord=shoulders|(1u<<PB_SOUTH);     // F8: the SRT (cross / A)
 constexpr uint32_t tex_chord=shoulders|(1u<<PB_WEST);      // F9: texture mods (square / X)
 constexpr uint32_t shot_chord=shoulders|(1u<<PB_R3);       // F10: a screenshot
+constexpr uint32_t camera_chord=shoulders|(1u<<PB_UP);     // the free camera (Cheats page), as its key
 constexpr uint32_t start_select=(1u<<PB_START)|(1u<<PB_SELECT);
 constexpr uint32_t title_chord=shoulders|start_select;     // F2: return to the title screen (see title_chord_rising)
 // A window of the port's ignores its own buttons while both triggers are

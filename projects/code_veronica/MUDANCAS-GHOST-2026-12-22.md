@@ -247,3 +247,14 @@ Voltar só esta parte: `E:\Oficina das skins\copia-antes-ghost-trecho`, apagando
 - Barra de rolagem das páginas do launcher: de 6 para 14 de largura, cor mais clara, e a área de clique vai até a borda da janela.
 - Conferido numa cópia do launcher (arrastar os controles e a barra; português, russo, alemão e árabe) e, no painel, por imagem. Falta ver no jogo.
 - Voltar só esta parte: `E:\Oficina das skins\copia-antes-ghost-tamanho`.
+
+## Parte 19, em 25/12/2026: o tempo do Ghost é o mesmo LRT do SRT, e a lista rola com o mouse
+
+- O Ghost contava o tempo por conta própria e perdia uns 16 s numa partida inteira. Agora os dois usam um relógio só (`cv_lrt.h`):
+  o relógio do jogo menos as portas e carregamentos. O tempo do SRT já estava certo e não mudou.
+- Testado no laboratório: nove salas seguidas, diferença entre Ghost e LRT parada no mesmo valor (variação de 0,02 s).
+- Gravações antigas continuam valendo, mas têm tempos um pouco menores que o real. Para comparar certo, gravar uma corrida nova.
+- Carregando um save, o total do Ghost conta a partir do save; o LRT mostra a partida inteira.
+- Lista de salas do painel: com o mouse em cima, a rodinha sobe e desce por todas as salas, com uma barrinha ao lado.
+- A pedido do Gabriel, a barrinha ficou mais grossa (de 2,5 para 6) e dá para segurar e arrastar. O resto da caixa continua mudando ela de lugar.
+- Voltar só esta parte: `E:\LAB-CodeVeronica\copia-projeto-antes-lrt`.

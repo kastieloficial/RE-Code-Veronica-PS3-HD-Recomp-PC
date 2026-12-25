@@ -17,6 +17,7 @@
 #include "cv_combat_hud.h"
 #include "cv_ghost.h"
 #include "cv_ghost_panel.h"
+#include "cv_free_camera_tips.h"
 #include "cv_combat_hud_model.h"
 #include "cv_ui_raster.h"
 #include "cv_srt_icons.h"
@@ -491,6 +492,7 @@ extern "C" const rsx_ui_quad* cv_hud_overlay_quads(uint32_t width,uint32_t heigh
  cv_ghost::tick_and_draw(width,height,timer);
  cv_ghost_panel::head_tag(width,height,timer);
  cv_ghost_panel::box_quads(width,height,timer);
+ cv_free_camera::tips(width,height,cv_free_camera::language,timer);
  if(timer.empty())return base;
  combined.assign(base,base+(base?*count:0));combined.insert(combined.end(),timer.begin(),timer.end());
  *count=uint32_t(combined.size());return combined.data();

@@ -5,6 +5,7 @@
 #include <atomic>
 #include <mutex>
 #include <cstdio>
+#include "cv_free_camera.h"
 #include "cv_quick_select.h"
 #include "ppu_recomp.h"
 #include "cv_version.h"
@@ -91,7 +92,7 @@ void frame(ppu_context* caller){
  const bool confirm_down=(c.confirm_key!=c.key&&key(c.confirm_key))||(c.confirm_button>=0&&c.confirm_button!=c.button&&(buttons&(1u<<c.confirm_button)));const bool confirm_pressed=confirm_down&&!confirm_was;confirm_was=confirm_down;
  if(seen!=generation){seen=generation;menu={};was=false;require_release=down;edit_was=edit_down;confirm_was=confirm_down;wait_neutral=false;}
  if(!down)require_release=false;
- const bool valid=c.on&&live(inv)&&!chord;
+ const bool valid=c.on&&live(inv)&&!chord&&!cv_free_camera::flying;
  if(!valid||(menu.visible&&(menu.inventory.character!=inv.character||menu.room!=vm_read16(CV_SRT_ROOM)||(from_pad&&!key(c.key)&&!(cv_quick_select_stick()&0x10000))))){menu={};input_until=0;was=down;require_release=down;}
  else {
   if(down&&!was&&!require_release&&readable(quick_player_ptr,4)&&rest(vm_read32(quick_player_ptr))){menu={};menu.config=c;menu.inventory=inv;menu.room=vm_read16(CV_SRT_ROOM);from_pad=c.button>=0&&(buttons&(1u<<c.button));resolve(menu);menu.visible=true;menu.opened=now;}

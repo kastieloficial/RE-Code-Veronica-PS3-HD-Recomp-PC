@@ -11,6 +11,11 @@ uint8_t vm_read8(uint64_t a) {assert(a<memory.size());return memory[a];}
 void vm_write8(uint64_t a,uint8_t b) {assert(a<memory.size());memory[a]=b;}
 void vm_write32(uint64_t a,uint32_t b) {assert(a+4<=memory.size());for(int i=0;i<4;i++)memory[a+i]=uint8_t(b>>(24-i*8));}
 extern "C" {PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*)=nullptr;}
+extern "C" {int g_pad_block=0;}
+extern "C" void* rsx_d3d12_window() {return nullptr;}
+extern "C" void rsx_d3d12_mouse_look(int) {}
+extern "C" int rsx_d3d12_take_wheel(void) {return 0;}
+extern "C" int pad_phys_poll(int,PadPhys*) {return 0;}
 extern "C" int rsx_d3d12_pose_replay_enabled() {return 0;}
 extern "C" void rsx_d3d12_pose_scene(uint32_t) {}
 static unsigned cut_notifications=0;
@@ -24,7 +29,7 @@ void CV_SCENE_FN_001F4C40(ppu_context*) {}
 void CV_SCENE_FN_000155D0(ppu_context*) {}
 void CV_SCENE_FN_0022B9F0(ppu_context*) {}
 static bool derive_hd=false;
-void CV_SCENE_FN_00034478(ppu_context*) {
+void CV_SCENE_FN_CAMERA_ORIGINAL(ppu_context*) {
     if(!derive_hd)return;
     for(unsigned i=0;i<3;i++) {
         write_float(CV_SCENE_CAMERA+0x24+4*i,100.0f+i);

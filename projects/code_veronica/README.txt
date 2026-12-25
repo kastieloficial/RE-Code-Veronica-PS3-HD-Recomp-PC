@@ -1,3 +1,7 @@
+NEW IN v3.0.1
+Free camera: turn it on in the launcher (Cheats) and press - in the game. Mouse and WASD or controller, with the controls on screen, adjustable FOV and slow flight. Off by default.
+The Speedrun Ghost uses the same time as the LRT of the SRT, and its list of rooms scrolls with the mouse wheel or its bar. Full list in CHANGELOG.md.
+
 NEW IN v3.0.0
 Much higher frame rate (2 to 2.6 times v2.9.5 in the scenes measured at 1080p), with the same picture and less CPU work.
 Launcher, RECOMP SETTINGS, skins screen and Speedrun Ghost panel redesigned. Frozen enemies cheat. Included skins at half the size.

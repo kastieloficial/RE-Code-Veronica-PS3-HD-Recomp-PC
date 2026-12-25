@@ -2,6 +2,8 @@
 #include "cv_scene_region.h"
 #include "cv_options.h"
 #include "cv_play_time.h"
+#include "cv_lrt.h"
+#include "cv_version.h"
 
 void CV_SCENE_FN_TIMER(ppu_context*);
 extern "C" bool cv_fps_elapsed_ticks(float*);
@@ -46,13 +48,16 @@ void cv_play_time_update(ppu_context* ctx) {
     float elapsed=0;
     if(!cv_options::enabled("CV_SMOOTH_ANIMATION")||!stateAddress||!cv_fps_elapsed_ticks(&elapsed)) {
         clock.reset();
+        const uint32_t start=stateAddress?vm_read32(stateAddress+0x8B0):0;
         ctx->lr=0x00028A88;CV_SCENE_FN_TIMER(ctx);
         ctx->lr=0x00028A8C;CV_SCENE_FN_TIMER(ctx);
+        if(stateAddress)cv_lrt::counter().step(start,vm_read32(stateAddress+0x8B0),(vm_read8(CV_SRT_DOOR_FLAG)&1)!=0);
         return;
     }
     const uint32_t before=vm_read32(stateAddress+0x8B0);
     ctx->lr=0x00028A88;uint32_t after=timer_step(ctx,stateAddress,before);
     ctx->lr=0x00028A8C;after=timer_step(ctx,stateAddress,after);
     const uint32_t corrected=clock.advance(stateAddress,before,after,elapsed);
+    cv_lrt::counter().step(before,corrected,(vm_read8(CV_SRT_DOOR_FLAG)&1)!=0);
     if(corrected!=before)vm_write32(stateAddress+0x8B0,corrected);
 }

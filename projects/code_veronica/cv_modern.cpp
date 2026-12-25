@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include "cv_free_camera.h"
 #include "ppu_recomp.h"
 #include "cv_scene_region.h"
 #include "cv_version.h"
@@ -169,6 +170,15 @@ extern "C" std::atomic<int> g_hold_door_release_frames;
 extern "C" uint32_t cv_controls_input(uint32_t pad){
  if(g_hold_door_release_frames.exchange(0,std::memory_order_relaxed)>0)pad&=~0x0200u;
  drop_stale_manual_request();
+#ifndef CV_DISTRIBUTION
+ if(static const char* hold=std::getenv("CV_TEST_HOLD");hold&&!cv_free_camera::flying)pad|=uint32_t(std::strtoul(hold,nullptr,16));   // the laboratory: buttons held down
+#endif
+ {   // the free camera: the character takes no order and, when aiming, keeps the aim (0x10, with up or down)
+  // A controller's shortcut takes the shoulder that aims: the aim of just before it counts.
+  static bool flew=false;static uint32_t pose=0,aim=0;static ULONGLONG aimed=0;
+  if(cv_free_camera::flying){if(!flew){flew=true;pose=(pad&0x10)?pad&0x13:GetTickCount64()-aimed<(cv_free_camera::device?1500u:300u)?aim:0;}reset();return pose;}
+  flew=false;if(pad&0x10){aim=pad&0x13;aimed=GetTickCount64();}
+ }
  pad=fast_inventory_tick(pad);
 #ifndef CV_DISTRIBUTION
  audio_diag_tick();   // dev: CV_AUDIO_LOG room/sound states and F9 marks

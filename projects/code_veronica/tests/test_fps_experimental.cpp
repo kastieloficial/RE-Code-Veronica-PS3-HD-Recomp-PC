@@ -2,6 +2,7 @@
 #include "cv_version.h"
 #include "cv_scene_region.h"
 #include "cv_fps_clock.h"
+#include "../../../libs/input/pad_phys.h"
 #include <cassert>
 #include <cstdlib>
 #include <cstring>
@@ -32,16 +33,21 @@ static constexpr uint32_t test_bio_address=0x0020E0D0;
 static constexpr uint32_t test_bio_address=0x00210070;
 #endif
 void TEST_BIO(ppu_context* ctx) {assert(ctx->gpr[3]==256);bio_calls++;ctx->gpr[3]=77;}
-extern "C" void ppu_register_function(uint64_t a,void (*fn)(ppu_context*)) {assert(a==test_bio_address);registered_update=fn;}
+extern "C" void ppu_register_function(uint64_t a,void (*fn)(ppu_context*)) {if(a==CV_SCENE_HD_UPDATE)return;assert(a==test_bio_address);registered_update=fn;}
 extern "C" void cv_fps_register_game_update();
 extern "C" {PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*)=nullptr;}
+extern "C" {int g_pad_block=0;}
+extern "C" void* rsx_d3d12_window() {return nullptr;}
+extern "C" void rsx_d3d12_mouse_look(int) {}
+extern "C" int rsx_d3d12_take_wheel(void) {return 0;}
+extern "C" int pad_phys_poll(int,PadPhys*) {return 0;}
 extern "C" int rsx_d3d12_pose_replay_enabled(){return 0;}
 void cv_scan_snapshot(int){}void cv_scan_report(std::FILE*){}void cv_scan_followup(std::FILE*,const char*){}void cv_scan_free(){}
 extern "C" void perf_overlay_toast(const wchar_t*,int){}
 extern "C" void rsx_d3d12_camera_cut(){std::abort();}
 extern "C" void rsx_d3d12_camera_hold(int on){assert(!on);}
 void CV_SCENE_FN_000155D0(ppu_context*){std::abort();}
-void CV_SCENE_FN_00034478(ppu_context*){std::abort();}
+void CV_SCENE_FN_CAMERA_ORIGINAL(ppu_context*){std::abort();}
 void CV_SCENE_FN_00146BE0(ppu_context*){std::abort();}
 void CV_SCENE_FN_00158620(ppu_context*){std::abort();}
 void CV_SCENE_FN_001F4C40(ppu_context*){std::abort();}

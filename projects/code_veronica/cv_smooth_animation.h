@@ -803,7 +803,7 @@ void render_scene_between_ticks(ppu_context* ctx, unsigned count, double phase) 
             // The model preparation below also consumes the active HD view.
             // Updating only its history leaves that first draw on the old view
             // until the later HD camera pass. Refresh it before rebuilding.
-            ctx->gpr[3]=hd;CV_SCENE_FN_0022C108(ctx);drain_scene(ctx);
+            ctx->gpr[3]=hd;if(!free_camera_hd(ctx)){CV_SCENE_FN_0022C108(ctx);drain_scene(ctx);}
             for(unsigned i=0;i<16;i++)scene_cut_view[i]=vm_read32(object+0x30+4*i);
             scene_cut_view_valid=true;
         }

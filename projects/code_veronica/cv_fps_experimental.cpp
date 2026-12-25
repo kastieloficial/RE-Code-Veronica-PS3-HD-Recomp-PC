@@ -15,6 +15,9 @@
 #include "cv_door_trace.h"
 #include "cv_menu_trace.h"
 #include "cv_fade_interpolation.h"
+#include "cv_free_camera.h"
+#include "../../libs/input/pad_phys.h"
+#include <cmath>
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -51,6 +54,11 @@ extern "C" void ppu_register_function(uint64_t,void (*)(ppu_context*));
 extern "C" void rsx_d3d12_pose_scene(uint32_t);
 extern "C" void rsx_d3d12_camera_cut(void);
 extern "C" void rsx_d3d12_camera_hold(int);
+extern "C" void* rsx_d3d12_window();
+extern "C" void rsx_d3d12_mouse_look(int);
+extern "C" int rsx_d3d12_take_wheel(void);
+void CV_SCENE_FN_CAMERA_ORIGINAL(ppu_context*);
+extern "C" int g_pad_block;
 // CV_EVENT_LOG dev memory scan (cv_hang_watch.cpp).
 void cv_scan_snapshot(int);void cv_scan_report(std::FILE*);void cv_scan_followup(std::FILE*,const char*);void cv_scan_free();
 extern "C" void perf_overlay_toast(const wchar_t*,int);
@@ -132,7 +140,9 @@ void CV_FN_FRAME_PACE(ppu_context* ctx) {
 }
 
 namespace {
+bool free_camera_hd(ppu_context*);
 #include "cv_smooth_animation.h"
+#include "cv_free_camera_fly.h"
 // CV_SKIP_EVENTS=1: in rm_317 v0 (self-destruct airport lift), fast-forward the ~4.5 s unskippable
 // lift ride before Alfred's skippable scene inside a single frame so no ride frames are shown and
 // all room-script threads stay in lockstep across EU/US/JP.
@@ -318,6 +328,7 @@ extern "C" void cv_event_log_note(const char* text) {
 }
 extern "C" void cv_fps_register_game_update() {
     cv_cutscene_skip_register_hooks();
+    ppu_register_function(uint32_t(CV_SCENE_HD_UPDATE),free_camera_hd_update);
     const char* raw=std::getenv("CV_FPS_BENCHMARK_RAW");
     if(!enabled()) {
         ppu_register_function(bio_update_address,bio_update_skip_only);
@@ -329,7 +340,6 @@ extern "C" void cv_fps_register_game_update() {
     ppu_register_function(bio_update_address,bio_update_30hz);
     if(cv_options::enabled("CV_SMOOTH_ANIMATION")) {
         ppu_register_function(uint32_t(CV_SCENE_PREPARE_CUT),native_prepare_cut);
-        ppu_register_function(uint32_t(CV_SCENE_HD_UPDATE),inspection_hd_update);
     }
     std::fprintf(stderr,"[FPS60] 30 Hz game update experiment registered at %08X; rendering kept separate\n",bio_update_address);
 }

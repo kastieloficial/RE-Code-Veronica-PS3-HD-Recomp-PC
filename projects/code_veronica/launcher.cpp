@@ -95,6 +95,7 @@
 #include "cv_launcher_cache.h"
 #include "launcher_update_i18n.h"
 #include "cv_port_hotkeys.h"
+#include "cv_free_camera.h"
 #include "cv_hotkey_text.h"
 #include <thread>
 #include <memory>
@@ -450,7 +451,7 @@ struct Settings {
     int  ghost_corner=3, ghost_rows=4, ghost_panel_x=980, ghost_panel_y=780, ghost_figure=0, ghost_trail=0, ghost_opacity=100, ghost_panel_scale=100, ghost_panel_opacity=70, ghost_key_toggle=VK_F3, ghost_key_mode=VK_F4, ghost_key_rerec=VK_F11, ghost_key_power=VK_OEM_PLUS;
     std::wstring game, rap, fw, saves;
     std::wstring region_game[3],region_rap[3];int region_selected=0;
-    int hotkey[cv_port_hotkeys::COUNT]={0x71,0x74,0x75,0x76,0x77,0x78,0x79,0x30};   /* the port's keyboard shortcuts (F2, F5..F10, 0), [atalhos_teclado] */
+    int hotkey[cv_port_hotkeys::COUNT]={0x71,0x74,0x75,0x76,0x77,0x78,0x79,0x30,0xBD};   /* the port's keyboard shortcuts (F2, F5..F10, 0, -), [atalhos_teclado] */
     int key[PA_COUNT][PAD_KEY_SLOTS];   /* 0: empty; the first is what the game's icons show */
     int btn[PA_COUNT][PAD_BTN_SLOTS];   /* -1: empty */
 };
@@ -617,8 +618,9 @@ const PatchOpt k_patches[] = {
     { "cv_infinite_ammo", S_CHEAT_AMMO_T, S_CHEAT_AMMO_D, S_PATCH_LOGO_C },
     { "cv_one_hit_kill", S_CHEAT_OHK_T, S_CHEAT_OHK_D, S_PATCH_LOGO_C },
     { "cv_freeze_enemies", 0, 0, S_PATCH_LOGO_C },   /* its texts: launcher_cheats_i18n.h */
+    { "cv_free_camera", 0, 0, S_PATCH_LOGO_C },
 };
-const int NPATCHES = sizeof k_patches / sizeof k_patches[0], PATCH_FREEZE = 5;
+const int NPATCHES = sizeof k_patches / sizeof k_patches[0], PATCH_FREEZE = 5, PATCH_CAMERA = 6;
 enum Enhancement { E_SMOOTH, E_INPUT, E_NOTICES, E_DOF, E_AMMO, E_HIDE, E_SKIP_TRANSITIONS, E_FAST_INVENTORY, E_HOLD_DOOR, E_INVENTORY_EDGES, E_TERMINAL_KEYBOARD, E_SKIP_CUTSCENES, E_COUNT };
 static_assert(E_COUNT==sizeof(Settings::enhancements)/sizeof(bool),"one stored switch per enhancement");
 /* E_SKIP_TRANSITIONS: cv_test_tools.cpp elevator_skip (the area 7 elevator goes straight to the chosen floor) and
@@ -629,7 +631,7 @@ const wchar_t* const enhancement_keys[E_COUNT]={L"smooth_animation",L"input_comf
 
 /* Infinite health and ammunition: shown on the Inventario page, beside the
  * item menu, rather than with the game patches. */
-bool is_cheat(int i) { return !strncmp(k_patches[i].id, "cv_infinite_", 12) || !strcmp(k_patches[i].id, "cv_one_hit_kill") || i == PATCH_FREEZE; }
+bool is_cheat(int i) { return !strncmp(k_patches[i].id, "cv_infinite_", 12) || !strcmp(k_patches[i].id, "cv_one_hit_kill") || i == PATCH_FREEZE || i == PATCH_CAMERA; }
 
 /* The SHADERS switches on the Desempenho page (read by the game at start):
  * the pipeline library (PSO_LIBRARY), loading the saved shaders while the
@@ -1704,7 +1706,7 @@ void section(Graphics& gr, const std::wstring& t, float x, float y, float w, con
 
 
 /* Release shown under the sidebar, beside the credit. Bump it per release. */
-const wchar_t* const k_launcher_version = L"v3.0.0";
+const wchar_t* const k_launcher_version = L"v3.0.1";
 extern "C" const wchar_t* cv_launcher_version(void) { return k_launcher_version; }   /* cv_discord.cpp */
 
 /* ---------------------------------------------------------------- updates
@@ -4249,11 +4251,11 @@ struct Tok { int kind; std::wstring s; int pb; int layout; };   /* kind 0 text, 
 struct Name { const wchar_t* n; int pb; };
 const Name k_ps[] = { {L"Select",PB_SELECT},{L"Start",PB_START},{L"R1",PB_R1},{L"R2",PB_R2},{L"L1",PB_L1},{L"L2",PB_L2},
     {L"R3",PB_R3},{L"L3",PB_L3},{L"△",PB_NORTH},{L"○",PB_EAST},{L"✕",PB_SOUTH},{L"×",PB_SOUTH},
-    {L"□",PB_WEST},{L"◻",PB_WEST} };
+    {L"□",PB_WEST},{L"◻",PB_WEST},{L"↑",PB_UP} };
 const Name k_xb[] = { {L"Back",PB_SELECT},{L"View",PB_SELECT},{L"Start",PB_START},{L"Menu",PB_START},{L"RB",PB_R1},{L"RT",PB_R2},
-    {L"LB",PB_L1},{L"LT",PB_L2},{L"RS",PB_R3},{L"LS",PB_L3},{L"A",PB_SOUTH},{L"B",PB_EAST},{L"X",PB_WEST},{L"Y",PB_NORTH} };
+    {L"LB",PB_L1},{L"LT",PB_L2},{L"RS",PB_R3},{L"LS",PB_L3},{L"A",PB_SOUTH},{L"B",PB_EAST},{L"X",PB_WEST},{L"Y",PB_NORTH},{L"↑",PB_UP} };
 const Name k_sw[] = { {L"Minus",PB_SELECT},{L"Plus",PB_START},{L"ZR",PB_R2},{L"ZL",PB_L2},{L"RS",PB_R3},{L"LS",PB_L3},
-    {L"R",PB_R1},{L"L",PB_L1},{L"A",PB_EAST},{L"B",PB_SOUTH},{L"X",PB_NORTH},{L"Y",PB_WEST} };
+    {L"R",PB_R1},{L"L",PB_L1},{L"A",PB_EAST},{L"B",PB_SOUTH},{L"X",PB_NORTH},{L"Y",PB_WEST},{L"↑",PB_UP} };
 inline bool word(wchar_t c) { return iswalnum(c) != 0; }
 /* the button name at t[i] in this layout (whole word), its length in n */
 int button_at(const std::wstring& t, size_t i, int layout, size_t& n)
@@ -4505,14 +4507,16 @@ void draw_inventario(Graphics& gr,const Font& head,const Font& body,const Font& 
     category(ch::COMBAT);
     int col=0;
     for(int i=0;i<NPATCHES;i++) {   /* health, ammunition, one hit: the order of k_patches */
-        if(!is_cheat(i)||i==PATCH_FREEZE)continue;
+        if(!is_cheat(i)||i==PATCH_FREEZE||i==PATCH_CAMERA)continue;
         tile(col,3,ID_PATCH+i,g.s.patch[i],T(k_patches[i].title),ch::HP_D+col);
         col++;
     }
     y+=H+GAP;
     const std::wstring freeze_key=cv_key_cap_label(g.s.hotkey[cv_port_hotkeys::FREEZE]);
-    tile(0,2,ID_PATCH+PATCH_FREEZE,g.s.patch[PATCH_FREEZE],tx(ch::FREEZE),ch::FREEZE_D,freeze_key.c_str());
-    tile(1,2,ID_BATTLE,g.s.battle_unlocked,tx(ch::BATTLE),ch::BATTLE_D);
+    const std::wstring camera_key=cv_key_cap_label(g.s.hotkey[cv_port_hotkeys::CAMERA]);
+    tile(0,3,ID_PATCH+PATCH_FREEZE,g.s.patch[PATCH_FREEZE],tx(ch::FREEZE),ch::FREEZE_D,freeze_key.c_str());
+    tile(1,3,ID_PATCH+PATCH_CAMERA,g.s.patch[PATCH_CAMERA],tx(ch::CAMERA),ch::CAMERA_D,camera_key.c_str());
+    tile(2,3,ID_BATTLE,g.s.battle_unlocked,tx(ch::BATTLE),ch::BATTLE_D);
     y+=H+14.f;
 
     category(ch::MENUS);
@@ -4747,6 +4751,7 @@ void draw_atalhos(Graphics& gr, const Font& head, const Font& body, const Font& 
         { hk::TEXTURES, L"□", L"X", L"Y", T(S_SC_TEX) },
         { hk::SHOT, L"R3", L"RS", L"RS", T(S_SC_SHOT) },
         { hk::FREEZE, nullptr, nullptr, nullptr, cv_cheats_text::texts[(g_lang>=0&&g_lang<13)?g_lang:1][cv_cheats_text::FREEZE] },   /* keyboard only */
+        { hk::CAMERA, L"\u2191", L"\u2191", L"\u2191", cv_cheats_text::texts[(g_lang>=0&&g_lang<13)?g_lang:1][cv_cheats_text::CAMERA] },
     };
     /* the keyboard keys are the player's: a click on one waits for the new key (Controls' capture), a moved key
      * gets a small button back to its default, and "Restore keys" puts them all back; controller chords never change */
@@ -5579,7 +5584,7 @@ void apply_live(bool restore_menu = true)
     cv_trophy_popup::corner(g.s.trophy_corner);
     cv_test_tools_enable(g.s.test_tools);
     cv_item_menu_enable(g.s.items_menu);
-    cv_cheats_set(g.s.patch[2],g.s.patch[3],g.s.patch[4]);cv_freeze_arm(g.s.patch[PATCH_FREEZE]);
+    cv_cheats_set(g.s.patch[2],g.s.patch[3],g.s.patch[4]);cv_freeze_arm(g.s.patch[PATCH_FREEZE]);cv_free_camera::arm(g.s.patch[PATCH_CAMERA]);
     cv_enhanced_set(8,g.s.music_volume);cv_enhanced_set(9,g.s.sfx_volume);cv_enhanced_set(15,g.s.voice_volume);cv_enhanced_set(10,g.s.battle_unlocked);cv_enhanced_set(11,g.s.film_filter);cv_enhanced_set(12,g.s.dynamic_shadows);cv_enhanced_set(13,g.s.combat_hud);cv_enhanced_set(14,g.s.manual_reload);cv_manual_reload_bindings_set(g.s.reload_key,g.s.reload_button);cv_quick::configure(g.s.quick);apply_hotkeys();
     cv_focus_pause_enable(0);
     g_pause_key_live.store(g.s.pause_key, std::memory_order_relaxed);
@@ -5672,6 +5677,10 @@ static_assert(WM_PC_SETTINGS_READ_EFFECTS!=WM_TOGGLE_TEXTURES && WM_PC_SETTINGS_
 /* F2 (return to the title) and F5..F10 in the game window: the options menu (Insert as well), the item
  * menu, the maps, the SRT and the texture mods; F10 (a screenshot) is the
  * game window's own. */
+void camera_toggle(int kind) {   /* on, its box of tips says it (cv_free_camera_tips.h) */
+    cv_free_camera::language=g_lang;
+    if(cv_free_camera::toggle(kind)==0)perf_overlay_toast(cv_cheats_text::texts[(g_lang>=0&&g_lang<13)?g_lang:1][cv_cheats_text::CAMERA_OFF],0);
+}
 void key_hook(unsigned vk) {   /* game window thread; the keys are the player's (cv_port_hotkeys.h), F5 is fixed */
     namespace hk=cv_port_hotkeys;
     const int pk = g_pause_key_live.load(std::memory_order_relaxed);
@@ -5686,6 +5695,10 @@ void key_hook(unsigned vk) {   /* game window thread; the keys are the player's 
         for(int a=0;a<PA_COUNT;a++)for(int k=0;k<PAD_KEY_SLOTS;k++)if(g.s.key[a][k]==int(vk))return;
         const int on=cv_freeze_toggle();
         if(on>=0)perf_overlay_toast(cv_cheats_text::texts[(g_lang>=0&&g_lang<13)?g_lang:1][on?cv_cheats_text::FREEZE_ON:cv_cheats_text::FREEZE_OFF],on);
+    }
+    else if(hk::is(hk::CAMERA,vk)) {   /* the free camera, likewise */
+        for(int a=0;a<PA_COUNT;a++)for(int k=0;k<PAD_KEY_SLOTS;k++)if(g.s.key[a][k]==int(vk))return;
+        camera_toggle(PAD_KIND_NONE);
     } }
 /* F9 in the game or R1+R2+L1+L2+square on a controller: texture mods on or off at once,
  * with a notice in the game's corner. The replacements stay loaded while
@@ -6475,6 +6488,14 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
             uint32_t shot=0;   /* R1+R2+L1+L2+R3: a screenshot, as F10 */
             for(int i=0;i<PAD_PHYS_MAX;i++){PadPhys p{};if(pad_phys_poll(i,&p)&&cv_launcher_controls::chord_active(p.buttons,cv_launcher_controls::shot_chord))shot|=1u<<i;}
             if(shot&~g.shot_combo_prev)rsx_d3d12_request_screenshot();g.shot_combo_prev=shot;
+            if(cv_free_camera::armed) {   /* R1+R2+L1+L2+up: the free camera, as its key; while flying, circle / B alone leaves it */
+                static uint32_t before=0;uint32_t now=0;int kind=PAD_KIND_NONE;
+                for(int i=0;i<PAD_PHYS_MAX;i++){PadPhys p{};if(!pad_phys_poll(i,&p))continue;
+                    if(cv_launcher_controls::chord_active(p.buttons,cv_launcher_controls::camera_chord)||
+                       (i==0&&cv_free_camera::flying&&(p.buttons&(1u<<PB_EAST))&&!cv_launcher_controls::chord_held(p.buttons))){now|=1u<<i;kind=p.kind;}}
+                if(now&~before)camera_toggle(kind);
+                before=now;
+            }
             if(g.s.pause_button>=0&&g.s.pause_button<PB_COUNT&&g.cap!=CAP_PAUSE_BTN){
                 uint32_t pb=0;const uint32_t bit=1u<<g.s.pause_button;
                 for(int i=0;i<PAD_PHYS_MAX;i++){PadPhys p{};if(pad_phys_poll(i,&p)&&(p.buttons&bit))pb|=1u<<i;}
@@ -6920,7 +6941,7 @@ void start_game()
     if (s.door_skip_mode >= 2) pl += (pl.empty() ? "" : ",") + std::string("cv_door_fast");
     if (s.door_skip_mode >= 3) pl += (pl.empty() ? "" : ",") + std::string("cv_door_supreme");
     set_env("PS3_PATCHES", pl);
-    cv_cheats_set(s.patch[2],s.patch[3],s.patch[4]);cv_freeze_arm(s.patch[PATCH_FREEZE]);
+    cv_cheats_set(s.patch[2],s.patch[3],s.patch[4]);cv_freeze_arm(s.patch[PATCH_FREEZE]);cv_free_camera::arm(s.patch[PATCH_CAMERA]);
     cv_item_menu_enable(s.items_menu);
     cv_focus_pause_enable(s.focus_pause);   /* also when nothing changed before Jogar */
     cv_focus_pause_label(T(S_PAUSED));

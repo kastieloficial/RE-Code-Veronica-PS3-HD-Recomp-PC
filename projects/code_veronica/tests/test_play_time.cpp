@@ -1,6 +1,8 @@
 #include "../cv_scene_region.h"
 #include "ppu_recomp.h"
 #include "../cv_play_time.h"
+#include "../cv_lrt.h"
+#include "../cv_version.h"
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
@@ -18,6 +20,8 @@ uint32_t vm_read32(uint64_t address) {
     if(address==stateAddress+0x6C)return flags;
     assert(address==stateAddress+0x8B0);return ticks;
 }
+static uint8_t door=0;
+uint8_t vm_read8(uint64_t address) {assert(address==CV_SRT_DOOR_FLAG);return door;}
 // The counter is read by LiveSplit while the game runs: it may never be
 // written below the value it holds (a one-tick step back made the in-game
 // time load remover throw away the door time it had removed).
@@ -45,7 +49,31 @@ static void frame(double seconds) {
     if(!smooth||!have_timing)assert(calls==before+2&&ctx.cr==123);   // original pair
     else assert(calls==before&&writes<=written+1&&ctx.gpr[4]==stateAddress);   // one final write
 }
+static void lrt_checks() {
+    auto& c=cv_lrt::counter();
+    for(bool on:{true,false}) for(int fps:{30,60,144,300}) {
+        option(on);reset();uint32_t shut=0;
+        for(int i=0;i<fps*40;i++) {
+            door=(i/fps)%4==3;const uint32_t before=ticks;   // a door of one second every four
+            elapsed=float(30.0/fps);ppu_context ctx{};cv_play_time_update(&ctx);
+            if(door)shut+=ticks-before;
+            assert(c.value(ticks)==ticks-shut);
+        }
+        assert(c.from_new_game());
+    }
+    option(true);door=0;
+    // A picture that takes half a second counts whole, in play and behind a door.
+    reset();frame(1.0/60);const uint32_t a=c.value(ticks);frame(.5);assert(c.value(ticks)==a+30);
+    door=1;frame(.5);assert(c.value(ticks)==a+30&&c.at_door()==a+30);door=0;frame(.1);assert(c.value(ticks)==a+36);
+    // A save put in place: its own clock, and not a run from the beginning.
+    ticks=90000;assert(c.value(ticks)==90000);frame(.1);assert(c.value(ticks)==90006&&!c.from_new_game());
+    door=1;frame(1);door=0;assert(c.value(ticks)==90006);
+    // The clock blinks (Claire gives way to Chris) and comes back as it was.
+    const uint32_t left=ticks;ticks=0;frame(1.0/60);ticks=left;frame(1.0/60);assert(c.value(ticks)==90007);
+    reset();frame(1.0/60);assert(c.from_new_game()&&c.value(ticks)==1);
+}
 int main() {
+    lrt_checks();
     option(true);
     for(int fps: {15,30,35,40,59,60,120,144,240}) {
         reset();for(int i=0;i<fps*10;i++)frame(1.0/fps);

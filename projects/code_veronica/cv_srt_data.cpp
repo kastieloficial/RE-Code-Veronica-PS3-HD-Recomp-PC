@@ -3,6 +3,7 @@
  * Kapdap, MIT: https://github.com/kapdap/re-cvx-srt-provider .
  * This is an independent implementation; the external scanner is not linked.
  */
+#include "cv_lrt.h"
 #include "cv_srt.h"
 #include "cv_srt_enemy_hold.h"
 #include <chrono>
@@ -52,7 +53,6 @@ bool has_quantity(int id) {
 }
 struct Seen { int type=0,slot=0,hp=0,alive=0; };
 Seen seen[CV_SRT_MAX_ENEMIES];int previous_room=-1,previous_character=-1;
-int64_t lrt_delta=0,lrt_last=-1;
 int hit_count=0,damage_taken=0,hit_prev_hp=-1,hit_prev_char=-1;
 uint32_t hit_prev_igt=0;
 bool hit_prev_valid=false;
@@ -81,15 +81,8 @@ static int sample_current(cv_srt_state* out) {
     out->valid=1;out->character=character;out->room=room;out->maximum=maxhp;
     const uint32_t igt=vm_read32(CV_SRT_TIME);
     const bool loading=(vm_read8(CV_SRT_DOOR_FLAG)&1)!=0;
-    if(igt==0)lrt_delta=0;
-    if(lrt_last>=0&&loading) {
-        const int64_t add=int64_t(igt)-lrt_last-lrt_delta;
-        if(add>0)lrt_delta+=add;
-    }
-    if(int64_t(igt)-lrt_delta<lrt_last)lrt_delta=0;
-    const int64_t lrt_ticks=std::max<int64_t>(0,int64_t(igt)-lrt_delta);
-    lrt_last=lrt_ticks;
-    out->hp=std::max(0,hp);out->seconds=igt/60;out->lrt_seconds=uint32_t(lrt_ticks/60);out->loading=loading?1:0;
+    const uint32_t lrt_ticks=cv_lrt::counter().value(igt);   // the same clock the Ghost shows
+    out->hp=std::max(0,hp);out->seconds=igt/60;out->lrt_seconds=lrt_ticks/60;out->loading=loading?1:0;
     /* No-Damage / Hit Counter: tracks hits & total HP lost across Claire, Steve, Chris & Wesker.
      * Resets automatically on New Game or save-load rewind; ignores character switches (different max HP). */
     const bool new_run=(igt<120u && hit_prev_igt>180u) || (hit_prev_igt>60u && igt+30u<hit_prev_igt);

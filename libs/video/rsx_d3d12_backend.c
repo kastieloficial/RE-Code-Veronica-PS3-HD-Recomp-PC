@@ -1886,6 +1886,8 @@ static int lighter_probe_key(WPARAM wp, LPARAM lp) {
     return 1;
 }
 static int  s_hide_cursor;
+static volatile LONG s_mouse_look;   /* the free camera holds the mouse: no pointer over the game */
+void rsx_d3d12_mouse_look(int on) { InterlockedExchange(&s_mouse_look, on != 0); }
 static HCURSOR s_custom_cursor = NULL;
 void rsx_d3d12_set_custom_cursor(void* hcursor) { s_custom_cursor = (HCURSOR)hcursor; }
 static int  s_wmode;
@@ -2014,6 +2016,10 @@ static void window_apply_mode_on(HWND hwnd, int mode, int prefer_target)
 }
 static void window_apply_mode(HWND hwnd, int mode) { window_apply_mode_on(hwnd, mode, 0); }
 
+/* The mouse wheel over the game: added up until who draws asks for it (the Ghost's list of rooms). */
+static volatile LONG s_wheel = 0;
+int rsx_d3d12_take_wheel(void) { return (int)InterlockedExchange(&s_wheel, 0); }
+
 static LRESULT CALLBACK d3d12_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
@@ -2031,7 +2037,7 @@ static LRESULT CALLBACK d3d12_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (s_hide_cursor) sync_cursor_visibility(1);
         break;
     case WM_SETCURSOR:
-        if (s_hide_cursor) {
+        if (s_hide_cursor || s_mouse_look) {
             SetCursor(get_blank_cursor());
             return TRUE;
         }
@@ -2040,6 +2046,9 @@ static LRESULT CALLBACK d3d12_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return TRUE;
         }
         break;
+    case WM_MOUSEWHEEL:
+        InterlockedExchangeAdd(&s_wheel, GET_WHEEL_DELTA_WPARAM(wp));
+        return 0;
     case WM_CLOSE:
         s_d3d.window_closed = 1;
         DestroyWindow(hwnd);
@@ -18925,7 +18934,7 @@ int rsx_d3d12_backend_pump_messages(void)
         TranslateMessage(&msg);
         DispatchMessageA(&msg);
     }
-    if (s_hide_cursor && s_d3d.hwnd && GetForegroundWindow() == s_d3d.hwnd) {
+    if ((s_hide_cursor || s_mouse_look) && s_d3d.hwnd && GetForegroundWindow() == s_d3d.hwnd) {
         if (GetCursor() != get_blank_cursor()) SetCursor(get_blank_cursor());
     }
     return s_d3d.window_closed ? -1 : 0;

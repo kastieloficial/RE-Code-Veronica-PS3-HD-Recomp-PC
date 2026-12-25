@@ -24,6 +24,7 @@
 #include "cv_version.h"
 #include "cv_scene_region.h"
 #include "cv_srt.h"
+#include "cv_lrt.h"
 #include "cv_ghost_load.h"
 #include "../../libs/video/rsx_ui_batch.h"
 #include "../../libs/video/rsx_perf_overlay.h"
@@ -124,7 +125,8 @@ struct HudSnapshot {
     float delta_ms = 0.0f;       /* + behind the ghost, - ahead of it */
     float player_part = 0.0f;    /* 0..1 of the ghost's route through the room */
     float ghost_part = 0.0f;
-    std::vector<SplitHistoryEntry> recent;
+    const std::vector<SplitHistoryEntry>* recent = nullptr;   /* every room played, in order */
+    const std::vector<SplitHistoryEntry>* ahead = nullptr;    /* the rooms to come, as they were recorded */
 };
 
 struct Vec3 { float x, y, z; };
@@ -699,14 +701,15 @@ struct State {
     bool  started = false;      /* start_x/z hold where the player got control in this room */
     float start_x = 0.0f, start_z = 0.0f;
 
-    /* Load-Removed Time (LRT) matching cv_srt_data.cpp (CV_SRT_TIME + CV_SRT_DOOR_FLAG):
-     * counts during gameplay, cutscenes & inventory; pauses ONLY on door/room loads & pause. */
+    /* Load-Removed Time (LRT): the ticks of cv_lrt.h, the very clock of the SRT panel.
+     * Counts during gameplay, cutscenes & inventory; stands still in doors and in any pause. */
     double run_lrt_ms = 0.0;        /* cumulative LRT across the whole run */
     double room_entry_lrt_ms = 0.0; /* run_lrt_ms when player entered the current room */
     double room_lrt_ms = 0.0;       /* LRT elapsed inside the current room */
     double last_wall_ms = 0.0;
-    double last_igt_change_ms = 0.0;
-    bool   lrt_running = false;
+    uint32_t lrt_ticks = 0;     /* the clock as last read */
+    double smooth_ms = 0.0;     /* between two of its ticks: for movement, never for a time that is told */
+    double base_ms = 0.0;       /* what the clock already had when a new game's run began: added to what is shown */
     double last_sample_lrt_ms = -100.0;
 
     /* Visit counters per (stage, room, prev_stage, prev_room) in Run mode. */
@@ -717,7 +720,8 @@ struct State {
     RoomGhost best_ghost;
     RoomGhost last_ghost;
     bool lent = false;          /* room by room: best_ghost is from a run that went by this save, not a recording of it */
-    std::vector<SplitHistoryEntry> history;
+    std::vector<SplitHistoryEntry> history, ahead;
+    bool ahead_best = true;
 
     /* Route of the ghost being shown, and where the player is on it. */
     std::vector<float> play_cum, rec_cum;
@@ -774,6 +778,25 @@ static void say(cv_ghost_i18n::Id id) {
     perf_overlay_toast(msg, 1);
 }
 
+/* The rooms after this one in the recording being followed, for the list. */
+static void list_ahead(State& st) {
+    st.ahead.clear();
+    st.ahead_best = st.show_best || !st.two_ghosts;
+    const std::vector<Pass>& run = st.ahead_best ? st.stretch.ref : st.stretch.last;
+    RoomKey here = st.cur_key;
+    here.visit = st.visit;
+    size_t at = 0;
+    while (at < run.size() && !same_key(run[at].key, here)) ++at;
+    for (size_t i = at + 1; i < run.size(); ++i) {
+        SplitHistoryEntry e{};
+        e.key = run[i].key;
+        if (st.practice_mode) e.key.visit = 0;
+        e.room_ms = run[i].dur_ms;
+        e.total_ms = run[i].end_ms() + (float)st.base_ms;
+        st.ahead.push_back(e);
+    }
+}
+
 /* The recordings of the room just entered. Through a door the key says it all.
  * After loading a save there is no door, so the spot where the player stands
  * tells the recordings of different saves apart. */
@@ -820,6 +843,8 @@ static void settle_start(State& st, float px, float py, float pz) {
         st.run_lrt_ms = st.room_lrt_ms;
         st.room_entry_lrt_ms = 0.0;
         st.rec.entry_run_lrt_ms = 0.0f;
+        /* From a new game on, the time told is the one of the SRT, with what passed before the player had control. */
+        st.base_ms = cv_lrt::counter().from_new_game() ? std::max(0.0, st.lrt_ticks / 0.06 - st.run_lrt_ms) : 0.0;
         st.room_igt = vm_read32(CV_SRT_TIME);
         if (st.cur_key.prev_stage == 0xFF && st.cur_key.prev_room == 0xFF) follow_run(st.stretch, st.room_igt, px, py, pz);
         /* Room by room, the first time at this save. */
@@ -833,6 +858,7 @@ static void settle_start(State& st, float px, float py, float pz) {
         (st.practice_mode ? st.best_ghost.duration_ms != st.last_ghost.duration_ms || st.best_ghost.samples.size() != st.last_ghost.samples.size()
                           : last_differs(st.stretch));
     st.settled = true;
+    list_ahead(st);
     if (st.rerec && !same_key(st.rerec_key, st.practice_mode ? st.cur_key : st.stretch.start)) st.rerec = false;
 }
 
@@ -881,6 +907,9 @@ static void finish_and_save_room(State& st, uint8_t to_stage, uint8_t to_room) {
         add_pass(st.stretch, pass, to_stage, to_room, st.room_igt, st.rec, packed);
     }
 
+    std::fprintf(stderr, "[GHOST] room %02X/%02X done: %.2f s, total %.2f s (LRT %.2f, game %.2f)\n", (unsigned)st.cur_key.stage, (unsigned)st.cur_key.room,
+                 dur / 1000.0f, (st.run_lrt_ms + st.base_ms) / 1000.0, st.lrt_ticks / 60.0, st.last_igt_frames / 60.0);
+
     /* What is told to the player: the room's time, or the time since the start when the ghost never waits. */
     const RoomGhost& rival = st.practice_mode ? room_best : st.best_ghost;
     const float start = st.practice_mode ? 0.0f : 1.0f;
@@ -894,13 +923,13 @@ static void finish_and_save_room(State& st, uint8_t to_stage, uint8_t to_room) {
     he.key.visit = st.practice_mode ? 0 : st.visit;
     he.time_ms = mine;
     he.room_ms = dur;
-    he.total_ms = dur + st.rec.entry_run_lrt_ms;
+    he.total_ms = dur + st.rec.entry_run_lrt_ms + (float)st.base_ms;
     he.has_best = had_best;
     he.best_ms = is_new_best ? mine : old_best;
     he.delta_ms = had_best ? (mine - old_best) : 0.0f;
     he.is_new_best = st.practice_mode && is_new_best;   /* gold: a record of the room */
     st.history.push_back(he);
-    if (st.history.size() > 12) st.history.erase(st.history.begin());
+    if (st.history.size() > 5000) st.history.erase(st.history.begin());
 
     wchar_t msg[144], visit[16] = L"";
     if (he.key.visit > 1) std::swprintf(visit, 16, L" #%u", (unsigned)he.key.visit);
@@ -908,7 +937,15 @@ static void finish_and_save_room(State& st, uint8_t to_stage, uint8_t to_room) {
     if (again) std::swprintf(diff, 64, L"  \u00B7  %ls", words(cv_ghost_i18n::HUD_REREC_DONE));   /* F11 did its job, faster or not */
     else if (had_best) std::swprintf(diff, 64, L"  (%ls%.2fs)", mine < old_best ? L"-" : L"+", std::fabs(mine - old_best) / 1000.0f);
     wchar_t room_text[16]; room_name(room_text, st.cur_key);
-    std::swprintf(msg, 144, L"Ghost  \u00B7  %ls%ls: %.2fs%ls", room_text, visit, mine / 1000.0f, diff);
+    const double told = (mine + start * (float)st.base_ms) / 1000.0;
+    wchar_t clock[32];
+    if (told < 60.0) std::swprintf(clock, 32, L"%.2fs", told);
+    else {
+        const unsigned c = (unsigned)(told * 100.0 + 0.5);   /* as in the box: 40:54.78 */
+        if (c >= 360000u) std::swprintf(clock, 32, L"%u:%02u:%02u.%02u", c / 360000u, c / 6000u % 60u, c / 100u % 60u, c % 100u);
+        else std::swprintf(clock, 32, L"%u:%02u.%02u", c / 6000u, c / 100u % 60u, c % 100u);
+    }
+    std::swprintf(msg, 144, L"Ghost  \u00B7  %ls%ls: %ls%ls", room_text, visit, clock, diff);
     if (!st.hidden) perf_overlay_toast(msg, is_new_best || again ? 1 : 3);
     if (again) st.rerec = false;
 }
@@ -931,7 +968,9 @@ inline void reset_run_session(State& st) {
     st.run_lrt_ms = 0.0;
     st.room_entry_lrt_ms = 0.0;
     st.room_lrt_ms = 0.0;
-    st.lrt_running = false;
+    st.smooth_ms = 0.0;
+    st.base_ms = 0.0;
+    st.ahead.clear();
     st.wait_door = false;
     st.settled = false;
     st.started = false;
@@ -970,7 +1009,7 @@ inline HudSnapshot get_hud_snapshot() {
     h.practice_mode = st.practice_mode;
     h.key = st.cur_key;
     h.key.visit = st.practice_mode ? 0 : st.visit;
-    h.lrt_ms = (float)(st.practice_mode ? st.room_lrt_ms : st.run_lrt_ms);
+    h.lrt_ms = (float)(st.practice_mode ? st.room_lrt_ms : st.run_lrt_ms + st.base_ms);
     h.wait_door = st.wait_door;
     h.rerec = rerecording(st);
     h.rerec_next = !h.rerec && rerec_armed(st);
@@ -978,14 +1017,15 @@ inline HudSnapshot get_hud_snapshot() {
     const RoomGhost& ref = shown_ghost(st);
     h.has_ref = ref.valid();
     h.ref_best = &ref == &st.best_ghost;
-    h.ref_ms = h.has_ref ? ref.duration_ms + (st.practice_mode ? 0.0f : ref.entry_run_lrt_ms) : 0.0f;
+    h.ref_ms = h.has_ref ? ref.duration_ms + (st.practice_mode ? 0.0f : ref.entry_run_lrt_ms + (float)st.base_ms) : 0.0f;
     h.ref_room_ms = h.has_ref ? ref.duration_ms : 0.0f;
     h.on_route = h.has_ref && st.live.valid;
     h.has_delta = h.on_route && st.compare;
     h.delta_ms = st.live.delta_ms;
     h.player_part = st.player_part;
     h.ghost_part = st.ghost_part;
-    h.recent = st.history;
+    h.recent = &st.history;
+    h.ahead = &st.ahead;
     return h;
 }
 
@@ -1159,13 +1199,13 @@ inline void tick_and_draw(uint32_t width, uint32_t height, std::vector<rsx_ui_qu
         st.last_wall_ms = t_now;
         return;
     }
+    bool resumed = false;
     if (st.away) {
         /* Back: the same run if the game's own clock simply went on, a new start otherwise. */
         const uint32_t now_igt = vm_read32(CV_SRT_TIME);
         const double most = (t_now - st.away_ms) * 0.06 + 120.0;
         if (g_cv_saves_loaded.load() == st.loads_seen && now_igt >= st.last_igt_frames && now_igt - st.last_igt_frames <= most) {
-            const double played = (now_igt - st.last_igt_frames) / 0.06;
-            if (!(vm_read8(CV_SRT_DOOR_FLAG) & 1u)) { st.room_lrt_ms += played; st.run_lrt_ms += played; }
+            resumed = true;   /* what the clock counted meanwhile is added below */
             st.away = false;
             st.loading = false;
             st.last_wall_ms = t_now;
@@ -1184,9 +1224,6 @@ inline void tick_and_draw(uint32_t width, uint32_t height, std::vector<rsx_ui_qu
     /* Detect New Game / Load Save (IGT went backwards) to reset Run visit counters. */
     const uint32_t igt = vm_read32(CV_SRT_TIME);
     const bool door_loading = (vm_read8(CV_SRT_DOOR_FLAG) & 1u) != 0;
-    const bool igt_advancing = (igt != st.last_igt_frames);
-    if (igt_advancing) st.last_igt_change_ms = t_now;
-    const bool port_paused = (cv_focus_pause_active() != 0);
     const unsigned loads = g_cv_saves_loaded.load();
     if (loads != st.loads_seen || (st.last_igt_frames > 180u && igt + 90u < st.last_igt_frames)) {
         const bool known = st.loading;   /* the clock jumps back a moment after the load was asked for */
@@ -1202,12 +1239,25 @@ inline void tick_and_draw(uint32_t width, uint32_t height, std::vector<rsx_ui_qu
     }
     st.last_igt_frames = igt;
 
+    /* The ticks since the last picture, however long it took. */
+    const uint32_t lrt = cv_lrt::counter().value(igt);
+    uint32_t moved = st.in_room && lrt > st.lrt_ticks ? lrt - st.lrt_ticks : 0u;
+    if (moved > 1200u && !resumed) moved = 0u;   /* not time played: the clock was put somewhere else */
+    const uint32_t before = st.lrt_ticks;
+    st.lrt_ticks = lrt;
+    auto played = [&st](uint32_t ticks) { st.room_lrt_ms += ticks / 0.06; st.run_lrt_ms += ticks / 0.06; };
+
     /* Detect room change as soon as door loading finishes (even if the room opens
      * directly into a cutscene, so cutscene-skip speed counts toward ghost position). */
     const uint8_t stage = vm_read8(CV_SRT_ROOM);
     const uint8_t room  = vm_read8(CV_SRT_ROOM + 1u);
     if (!door_loading && (!st.in_room || stage != st.cur_stage || room != st.cur_room)) {
         if (st.in_room && (stage != st.cur_stage || room != st.cur_room)) {
+            /* Up to the door they were of the room left behind. */
+            const uint32_t shut = cv_lrt::counter().at_door();
+            const uint32_t old_room = shut > before ? std::min(shut - before, moved) : 0u;
+            played(old_room);
+            moved -= old_room;
             finish_and_save_room(st, stage, room);
             const bool waited = st.wait_door;
             st.wait_door = false;
@@ -1223,8 +1273,7 @@ inline void tick_and_draw(uint32_t width, uint32_t height, std::vector<rsx_ui_qu
         st.room_igt = igt;
         st.room_lrt_ms = 0.0;
         st.last_wall_ms = t_now;
-        st.last_igt_change_ms = t_now;
-        st.lrt_running = !port_paused;
+        st.smooth_ms = 0.0;
         st.last_sample_lrt_ms = -100.0;
         st.settled = false;
         st.started = false;
@@ -1253,23 +1302,9 @@ inline void tick_and_draw(uint32_t width, uint32_t height, std::vector<rsx_ui_qu
         }
     }
 
-    /* Advance room & global run LRT matching official SRT LRT: counts during gameplay,
-     * cutscenes & inventory; pauses on door/room loading (CV_SRT_DOOR_FLAG & 1), port pause
-     * (F1 / focus-pause / modal), or in-game pause (IGT stalled > 150 ms). */
-    const bool igt_stalled = !igt_advancing && (t_now - st.last_igt_change_ms) > 150.0;
-    const bool paused = port_paused || igt_stalled;
-    if (st.in_room && !door_loading && !paused && (igt_advancing || st.lrt_running)) {
-        if (st.lrt_running) {
-            const double dt = t_now - st.last_wall_ms;
-            if (dt > 0.0 && dt < 100.0) {
-                st.room_lrt_ms += dt;
-                st.run_lrt_ms  += dt;
-            }
-        }
-        st.lrt_running = true;
-    } else {
-        st.lrt_running = false;
-    }
+    played(moved);
+    /* The clock has 60 ticks a second and the picture may have more: in between, the wall clock carries the movement on, two ticks at most. */
+    st.smooth_ms = std::clamp(st.smooth_ms + (t_now - st.last_wall_ms) - moved / 0.06, 0.0, door_loading || cv_focus_pause_active() ? st.smooth_ms : 34.0);
     st.last_wall_ms = t_now;
 
     uint32_t actor = 0;
@@ -1295,7 +1330,7 @@ inline void tick_and_draw(uint32_t width, uint32_t height, std::vector<rsx_ui_qu
 
     if (!st.settled) {
         if (px == 0.0f && py == 0.0f && pz == 0.0f) return;   /* not placed yet */
-        st.room_lrt_ms = st.run_lrt_ms = st.room_entry_lrt_ms = 0.0;   /* the clock starts when the player has control, however long the load was */
+        st.room_lrt_ms = st.run_lrt_ms = st.room_entry_lrt_ms = st.smooth_ms = 0.0;   /* the clock starts when the player has control, however long the load was */
         st.last_sample_lrt_ms = -100.0;
         settle_start(st, px, py, pz);
         std::fprintf(stderr, "[GHOST] start room=%02X/%02X at (%.0f, %.0f) %s rooms=%zu\n", (unsigned)st.cur_key.stage, (unsigned)st.cur_key.room,
@@ -1313,10 +1348,10 @@ inline void tick_and_draw(uint32_t width, uint32_t height, std::vector<rsx_ui_qu
         }
     }
 
-    const float elapsed_ms = (float)st.room_lrt_ms;
+    const float elapsed_ms = (float)(st.room_lrt_ms + st.smooth_ms);
 
     /* Record at ~30 Hz (every 33 ms of LRT) into RAM, capturing real 18-joint skeleton pose. */
-    if ((st.room_lrt_ms - st.last_sample_lrt_ms) >= 33.0 && st.rec.samples.size() < 36000) {
+    if ((elapsed_ms - st.last_sample_lrt_ms) >= 33.0 && st.rec.samples.size() < 36000) {
         Sample smp{};
         smp.t_ms = elapsed_ms;
         smp.x = px; smp.y = py; smp.z = pz;
@@ -1342,9 +1377,10 @@ inline void tick_and_draw(uint32_t width, uint32_t height, std::vector<rsx_ui_qu
             if (ok) smp.has_bones = 1u;
         }
         st.rec.samples.push_back(smp);
-        st.last_sample_lrt_ms = st.room_lrt_ms;
+        st.last_sample_lrt_ms = elapsed_ms;
     }
 
+    if (st.ahead_best != (st.show_best || !st.two_ghosts)) list_ahead(st);
     const RoomGhost& play = shown_ghost(st);
     /* Room by room (practice_mode), the ghost starts with you at 0.00s on room entry.
      * In the whole run, the ghost runs on GLOBAL run LRT (never waits at the door!):
@@ -1352,7 +1388,7 @@ inline void tick_and_draw(uint32_t width, uint32_t height, std::vector<rsx_ui_qu
      * if you gained 2s earlier, you enter first and the ghost emerges 2s behind you! */
     float ghost_t = elapsed_ms, ghost_d = 0.0f;
     if (play.valid()) {
-        if (!st.practice_mode) ghost_t = (float)(st.run_lrt_ms - (double)play.entry_run_lrt_ms);
+        if (!st.practice_mode) ghost_t = (float)(st.run_lrt_ms + st.smooth_ms - (double)play.entry_run_lrt_ms);
         if (st.play_data != play.samples.data() || st.play_size != play.samples.size()) {
             forget_route(st);
             st.play_data = play.samples.data(); st.play_size = play.samples.size();

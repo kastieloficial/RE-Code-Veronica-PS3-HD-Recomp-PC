@@ -1,3 +1,7 @@
+NOVIDADES DA v3.0.1
+Câmera livre: ligue no launcher (Cheats) e aperte - no jogo. Mouse e WASD ou controle, com caixa de comandos na tela, FOV ajustável e voo devagar. Vem desligada.
+O Speedrun Ghost usa o mesmo tempo do LRT do SRT, e a lista de salas rola com a rodinha do mouse ou pela barrinha. Lista completa no CHANGELOG.md.
+
 NOVIDADES DA v3.0.0
 Muito mais FPS (de 2 a 2,6 vezes o da v2.9.5 nas cenas medidas em 1080p), com a mesma imagem e menos trabalho do processador.
 Launcher, RECOMP SETTINGS, tela de skins e painel do Speedrun Ghost redesenhados. Cheat Inimigos parados. Skins inclusas com metade do tamanho.
