@@ -5,13 +5,13 @@
 #include <vector>
 #include "../../libs/video/rsx_ui_batch.h"
 extern "C" int g_pad_block;
-extern "C" void* rsx_d3d12_window(void);
+extern "C" void* rsx_win_window(void);
 extern "C" void cv_focus_pause_hold(int on);   // cv_focus_pause.cpp
 extern "C" void cv_focus_pause_working(int on);
 namespace cv_port_modal {
 namespace {
 Core core;HWND windows[8]={};void (*closers[8])()={};bool switching=false;
-HWND game() {return static_cast<HWND>(rsx_d3d12_window());}
+HWND game() {return static_cast<HWND>(rsx_win_window());}
 bool ours(HWND h) {if(!h)return false;for(HWND w:windows)if(w&&w==h)return true;return false;}
 // The only writer of the game-facing state.
 void recompute() {g_pad_block=core.pad_block()?1:0;cv_focus_pause_working(core.working!=0?1:0);cv_focus_pause_hold(core.pause()?1:0);}

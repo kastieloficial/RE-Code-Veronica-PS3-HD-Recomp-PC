@@ -43,6 +43,18 @@ def appearance(text,region):
     if pace in text:
         text=text.replace(pace,pace+'\n    cv_appearance::frame(ctx);')
         text=text.replace('#include "cv_cheats_lift.h"','#include "cv_cheats_lift.h"\n#include "cv_appearance_runtime.h"')
-    return text
+    return lean_unit(text)
+# Lab: ppu_lift_lean.h (guest memory separate from the registers, SSSE3 vperm, FMA3).
+spec2=importlib.util.spec_from_file_location('cv_lift_lean',Path(__file__).with_name('cv_lift_lean.py'))
+lift=importlib.util.module_from_spec(spec2)
+spec2.loader.exec_module(lift)
+def lean_unit(text):
+    import sys
+    if '--output' in sys.argv:
+        out=Path(sys.argv[sys.argv.index('--output')+1]);src=Path(sys.argv[sys.argv.index('--input')+1])
+        h=out.with_name('ppu_recomp_lean.h');t=lift.lean_header((src.parent/'ppu_recomp.h').read_text(encoding='utf-8'))
+        out.parent.mkdir(parents=True,exist_ok=True)
+        if not h.exists() or h.read_text(encoding='utf-8')!=t:h.write_text(t,encoding='utf-8',newline='\n')
+    return lift.lean(text)
 
 module.main(appearance)

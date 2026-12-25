@@ -42,7 +42,7 @@
 extern "C" uint8_t* vm_base;
 extern "C" PPU_THREAD_LOCAL ppu_context* g_active_ctx;
 extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
-extern "C" void* rsx_d3d12_window(void);
+extern "C" void* rsx_win_window(void);
 extern "C" void perf_overlay_toast(const wchar_t*,int);   // the notice in the game's corner
 extern "C" void cv_event_log_note(const char*);           // appends a note to event-log.txt when CV_EVENT_LOG=1
 extern "C" void cv_appearance_title_frame(ppu_context*,bool);

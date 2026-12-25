@@ -16,6 +16,7 @@
  *
  * Compiled as C++ (matches the lifted output). Game-agnostic.
  */
+#include "../../libs/video/rsx_getenv_cache.h"   /* getenv() answers once per call site: these paths run thousands of times a second */
 #include "ppu_recomp.h"   /* ppu_context */
 #include "ps3emu/nid.h"   /* ps3_nid_table, ps3_nid_entry */
 #include "ps3emu/milestone.h" /* ps3_msf -- boot milestone log */

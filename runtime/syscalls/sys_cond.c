@@ -5,6 +5,7 @@
  * Keep explicit wait records under a separate lock; signals never need the
  * guest mutex, and a later waiter cannot steal an earlier waiter's wakeup.
  */
+#include "../../libs/video/rsx_getenv_cache.h"   /* getenv() answers once per call site: these paths run thousands of times a second */
 #include "sys_cond.h"
 #include "../memory/vm.h"
 #include <string.h>

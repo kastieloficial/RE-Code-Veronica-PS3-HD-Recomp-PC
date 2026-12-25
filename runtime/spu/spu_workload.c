@@ -5,6 +5,7 @@
  * it with the SPURS task ABI. cellSpurs's AddWorkload/CreateTask call
  * spu_workload_dispatch(); the registry is populated by the title's lifted set.
  */
+#include "../../libs/video/rsx_getenv_cache.h"   /* getenv() answers once per call site: these paths run thousands of times a second */
 #include "spu_workload.h"
 #include "spu_lifted_job.h"   /* spu_run_lifted_job */
 #include "spu_fault_snapshot.h"
@@ -65,6 +66,19 @@ static pthread_mutex_t s_fp_cache_lock = PTHREAD_MUTEX_INITIALIZER;
 #define FPC_UNLOCK_EX() pthread_mutex_unlock(&s_fp_cache_lock)
 #endif
 
+/* Same bytes as the copy? The first 512 whole, then 16 of every 512 (and the
+ * last 16): comparing all ~170 KB on every dispatch, thousands a second, was
+ * ~3% of the main thread, and two SPU programs never differ only in between. */
+static int spu_fp_same(const uint8_t* a, const uint8_t* b, size_t n)
+{
+    static int whole = -1;
+    if (whole < 0) whole = getenv("SPU_FP_WHOLE") ? 1 : 0;
+    if (whole || n <= 1024) return memcmp(a, b, n) == 0;
+    if (memcmp(a, b, 512)) return 0;
+    for (size_t i = 512; i + 16 <= n; i += 512) if (memcmp(a + i, b + i, 16)) return 0;
+    return memcmp(a + n - 16, b + n - 16, 16) == 0;
+}
+
 static uint64_t spu_workload_fingerprint_cached(const void* data, size_t n)
 {
     static int off = -1;
@@ -73,7 +87,7 @@ static uint64_t spu_workload_fingerprint_cached(const void* data, size_t n)
     FPC_LOCK_SH();
     for (unsigned i = 0; i < SPU_FP_CACHE; i++) {
         spu_fp_cache_entry* e = &s_fp_cache[i];
-        if (e->p == data && e->n == n && e->copy && memcmp(e->copy, data, n) == 0) {
+        if (e->p == data && e->n == n && e->copy && spu_fp_same(e->copy, (const uint8_t*)data, n)) {
             uint64_t fp = e->fp;
             FPC_UNLOCK_SH();
             return fp;
@@ -310,6 +324,7 @@ typedef struct {
     uint32_t            taskset_ea;   /* captured race-free at dispatch (globals get clobbered) */
     uint32_t            taskid;
     uint32_t            cv_inflate_ea;
+    int                 gated;        /* holds a turn from spu_gate_* */
     unsigned long long  t_dispatch_us;   /* PS3_SPU_STAT */
 } spu_async_job;
 
@@ -473,10 +488,111 @@ static int spu_img_capped(int image_id)
     }
     return 0;
 }
+static __declspec(thread) int t_spu_gated;
 static void spu_running_set_image(int image_id)
 {
-    t_spu_capped = spu_running_sem() && spu_img_capped(image_id);
+    t_spu_capped = !t_spu_gated && spu_running_sem() && spu_img_capped(image_id);
 }
+/* The turn of a capped task. The semaphore above let every queued task wake
+ * its own host thread only to put it to sleep again waiting for a turn. Here a
+ * task without a turn stays in this list, no thread involved, and the thread
+ * that finishes one runs the next (SPU_GATE=0: the semaphore). */
+static struct { SRWLOCK lock; CONDITION_VARIABLE cv; int running, waiters, handed; struct spu_pool_job * volatile head, *tail; int queued, looking; } s_gate;
+static int s_gate_limit = -1;
+static int spu_gate_for(int image_id)
+{
+    if (s_gate_limit < 0) {
+        const char *off = getenv("SPU_GATE"), *e = getenv("SPU_MAX_RUNNING");
+        s_gate_limit = (off && *off == '0') || !e || atoi(e) < 0 ? 0 : atoi(e);
+    }
+    return s_gate_limit > 0 && spu_img_capped(image_id);
+}
+/* 1: the caller starts it now. 0: queued, the turn that frees up runs it. */
+static int spu_gate_enter(struct spu_pool_job* n)
+{
+    int now;
+    AcquireSRWLockExclusive(&s_gate.lock);
+    now = s_gate.running < s_gate_limit && !s_gate.waiters && s_gate.queued >= s_gate.looking;
+    if (now && s_gate.head) now = 0;
+    if (now) s_gate.running++;
+    else { s_gate.queued++; n->next = NULL; if (s_gate.tail) s_gate.tail->next = n; else s_gate.head = n; s_gate.tail = n; }
+    ReleaseSRWLockExclusive(&s_gate.lock);
+    return now;
+}
+/* Give the turn up: to a task resuming from WAIT_SIGNAL, else to the next in
+ * the list, which is returned with the turn. */
+static struct spu_pool_job* spu_gate_pop(void)
+{
+    struct spu_pool_job* n = s_gate.head;
+    s_gate.head = n->next; if (!s_gate.head) s_gate.tail = NULL;
+    s_gate.queued--;
+    return n;
+}
+static struct spu_pool_job* spu_gate_leave(void)
+{
+    struct spu_pool_job* n = NULL; int wake = 0;
+    AcquireSRWLockExclusive(&s_gate.lock);
+    if (s_gate.waiters > s_gate.handed) { s_gate.handed++; wake = 1; }
+    else if (s_gate.head) n = spu_gate_pop();
+    else s_gate.running--;
+    ReleaseSRWLockExclusive(&s_gate.lock);
+    if (wake) WakeConditionVariable(&s_gate.cv);
+    return n;
+}
+/* After a task: the next one. The main thread hands its tasks out in short
+ * bursts, a few microseconds apart, and sleeping and waking in between cost as
+ * much as a task. So up to SPU_GATE_LOOKERS threads keep their turn and look
+ * for the next task for SPU_GATE_SPIN_US before they give it up. */
+static struct spu_pool_job* spu_gate_next(void)
+{
+    static int us = -1, most = 0; static LONGLONG f = 0;
+    if (us < 0) {
+        const char *e = getenv("SPU_GATE_LOOKERS"), *u = getenv("SPU_GATE_SPIN_US");
+        LARGE_INTEGER q; QueryPerformanceFrequency(&q); f = q.QuadPart;
+        most = e ? atoi(e) : 1; us = u ? atoi(u) : 0;
+    }
+    if (us > 0) {
+        int look = 0; struct spu_pool_job* n = NULL;
+        AcquireSRWLockExclusive(&s_gate.lock);
+        if (s_gate.waiters <= s_gate.handed) {
+            if (s_gate.head) n = spu_gate_pop();
+            else if (s_gate.looking < most) { s_gate.looking++; look = 1; }
+        }
+        ReleaseSRWLockExclusive(&s_gate.lock);
+        if (n) return n;
+        if (look) {
+            LARGE_INTEGER t; QueryPerformanceCounter(&t);
+            const LONGLONG end = t.QuadPart + us * f / 1000000;
+            for (;;) {
+                for (int k = 0; k < 8 && !s_gate.head; k++) YieldProcessor();
+                QueryPerformanceCounter(&t);
+                if (s_gate.head || s_gate.waiters || t.QuadPart >= end) {
+                    AcquireSRWLockExclusive(&s_gate.lock);
+                    if (s_gate.head && s_gate.waiters <= s_gate.handed) n = spu_gate_pop();
+                    if (n || s_gate.waiters || t.QuadPart >= end) { s_gate.looking--; look = 0; }
+                    ReleaseSRWLockExclusive(&s_gate.lock);
+                    if (n) return n;
+                    if (!look) break;
+                }
+            }
+        }
+    }
+    return spu_gate_leave();
+}
+static void spu_gate_resume(void)
+{
+    AcquireSRWLockExclusive(&s_gate.lock);
+    if (s_gate.running < s_gate_limit) s_gate.running++;
+    else {
+        s_gate.waiters++;
+        while (!s_gate.handed) SleepConditionVariableSRW(&s_gate.cv, &s_gate.lock, INFINITE, 0);
+        s_gate.handed--; s_gate.waiters--;
+    }
+    ReleaseSRWLockExclusive(&s_gate.lock);
+}
+static void spu_gate_start(struct spu_pool_job* n);
+static void spu_gate_park(void) { struct spu_pool_job* n = spu_gate_leave(); if (n) spu_gate_start(n); }
+
 void spu_serial_acquire(void){
     if (spu_serial_enabled()) AcquireSRWLockExclusive(&s_spu_serial);
     if (t_spu_capped) WaitForSingleObject(spu_running_sem(), INFINITE);
@@ -538,6 +654,41 @@ static void cv_inflate_trace(const char* phase, uint32_t ea, uint32_t task)
     fprintf(stderr,"\n");
 }
 
+/* ---- Reused local stores ---------------------------------------------------
+ * A task got its 256 KB from calloc and gave it back at the end. A block that
+ * size goes straight to the OS: commit, 64 page faults, zeroing and decommit
+ * for every task, thousands of times a second, with the main thread waiting.
+ * Keep them, last used first, and clear one after its task has published its
+ * completion, so the next task starts on a ready zeroed store. */
+#ifdef _WIN32
+#define SPU_LS_KEEP 48
+static SRWLOCK s_ls_keep_lock = SRWLOCK_INIT;
+static uint8_t* s_ls_keep[SPU_LS_KEEP];
+static int s_ls_keep_n = 0;
+uint8_t* spu_ls_take(void)
+{
+    uint8_t* p = NULL;
+    AcquireSRWLockExclusive(&s_ls_keep_lock);
+    if (s_ls_keep_n > 0) p = s_ls_keep[--s_ls_keep_n];
+    ReleaseSRWLockExclusive(&s_ls_keep_lock);
+    /* one page more than the store: what a wide load at its end may touch */
+    if (!p) p = (uint8_t*)VirtualAlloc(NULL, SPU_LS_SIZE + 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    return p;
+}
+void spu_ls_give(uint8_t* p)
+{
+    if (!p) return;
+    memset(p, 0, SPU_LS_SIZE + 4096);
+    AcquireSRWLockExclusive(&s_ls_keep_lock);
+    if (s_ls_keep_n < SPU_LS_KEEP) { s_ls_keep[s_ls_keep_n++] = p; p = NULL; }
+    ReleaseSRWLockExclusive(&s_ls_keep_lock);
+    if (p) VirtualFree(p, 0, MEM_RELEASE);
+}
+#else
+uint8_t* spu_ls_take(void) { return (uint8_t*)calloc(1, SPU_LS_SIZE); }
+void spu_ls_give(uint8_t* p) { free(p); }
+#endif
+
 static void spu_async_run_impl(spu_async_job* j);
 /* What this host thread is running, and ran before (spu_job_describe). */
 static _Thread_local struct { uint32_t ts, tid, args; int img; unsigned n; } t_job, t_prev_job;
@@ -568,6 +719,15 @@ static void spu_async_run(spu_async_job* j)
      * per 5.3 ms block); started late at normal priority among the busy
      * threads, 15-30 blocks a second came out empty -- sluggish, choppy
      * sound in the 3D cutscenes. */
+    /* A thread that runs the gated tasks one after the other never sleeps, so
+     * Windows never lifts it as it does a thread that just woke, and on a
+     * processor with few cores the game's polling threads starved it while the
+     * main thread waited for exactly these tasks. SPU_GATE_PRIO=0: normal. */
+    if (t_spu_gated && !t_spu_task_boosted) {
+        static int prio = -1;
+        if (prio < 0) { const char* g = getenv("SPU_GATE_PRIO"); prio = !(g && *g == '0'); }
+        if (prio) { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL); t_spu_task_boosted = 1; }
+    }
     { const char* e = getenv("SPU_TASK_PRIO_IMG");
       for (const char* q = e; q && *q; ) {
           if (atoi(q) == j->image_id) {
@@ -608,7 +768,7 @@ static void spu_async_run_impl(spu_async_job* j)
                     j->taskset_ea, j->taskid, j->image_id,
                     ts_slot->loaded ? "REUSE (state retained)" : "first load"); fflush(stderr); }
     } else {
-        ls = (uint8_t*)calloc(1, SPU_LS_SIZE);
+        ls = spu_ls_take();
     }
     if (ls) {
         uint32_t entry = 0;
@@ -662,7 +822,7 @@ static void spu_async_run_impl(spu_async_job* j)
                                                      j->args_ea, 23, 1, j->have_r3 ? j->r3 : 0, 0);
                 fprintf(stderr, "[cri] taskset policy RETURNED rc=%d\n", prc);
                 fflush(stderr);
-                free(ls); free(j); return;
+                spu_ls_give(ls); free(j); return;
             }
             /* YDKJ HLE cri-task path (image 22, cri_mpvps3spurs.elf): the real
              * SPURS kernel/policy would build the task's SpursTasksetContext (LS
@@ -943,7 +1103,7 @@ static void spu_async_run_impl(spu_async_job* j)
         }
         /* Persistent LS is retained in its taskset slot for the next task; a
          * per-dispatch LS is freed. */
-        if (!ts_slot) free(ls);
+        if (!ts_slot) spu_ls_give(ls);
     }
     if (ts_slot) {
 #ifdef _WIN32
@@ -956,21 +1116,24 @@ static void spu_async_run_impl(spu_async_job* j)
 }
 
 #ifdef _WIN32
-static void spu_async_thread_run(LPVOID p) {
+static spu_async_job* spu_async_thread_run(LPVOID p) {
     extern void ps3_samp_spu_thread(int enter);
     ps3_samp_spu_thread(1);
+    const int gated = t_spu_gated = ((spu_async_job*)p)->gated;
     spu_async_run((spu_async_job*)p);
     ps3_samp_spu_thread(0);
     /* Nothing on this stack may stay in the lock-line reserver set. */
     { ULONG_PTR lo, hi; GetCurrentThreadStackLimits(&lo, &hi);
       extern void spu_coh_forget_range(uintptr_t, uintptr_t);
       spu_coh_forget_range((uintptr_t)lo, (uintptr_t)hi); }
+    t_spu_gated = 0;
+    return gated ? (spu_async_job*)spu_gate_next() : NULL;   /* the next one, with our turn */
 }
 static DWORD WINAPI spu_async_thread(LPVOID p)
 {
     /* Stack-overflow reporter headroom: once per newly created host thread. */
     { ULONG g = 256 * 1024; SetThreadStackGuarantee(&g); }
-    spu_async_thread_run(p);
+    do p = spu_async_thread_run(p); while (p);
     return 0;
 }
 
@@ -997,7 +1160,7 @@ static void spu_pool_priority_reset(void)
  * one. Priority above all: a thread a service task or SPU_TASK_PRIO_IMG
  * raised stayed raised for every later batch task, and the pool slowly
  * filled with above-normal threads crowding out the PPU main thread. */
-static void spu_pool_task_reset(void)
+static void spu_pool_task_reset(int keep_priority)
 {
     extern void spu_channels_job_reset(void);
     extern __declspec(thread) uint32_t g_spurs_job_mbox, g_spurs_job_mbox_intr, g_spurs_job_cmd;
@@ -1007,7 +1170,7 @@ static void spu_pool_task_reset(void)
     g_spu_pch_n = 0;
     g_spurs_job_mbox = g_spurs_job_mbox_intr = g_spurs_job_cmd = 0;
     g_spurs_job_mbox_valid = 0;
-    spu_pool_priority_reset();
+    if (!keep_priority) spu_pool_priority_reset();
 }
 
 static INIT_ONCE s_pool_config_once = INIT_ONCE_STATIC_INIT;
@@ -1040,22 +1203,24 @@ static int spu_pool_on(void)
 static void spu_pool_run(spu_pool_job* node)
 {
     spu_async_job* j = (spu_async_job*)node; /* node is the first field */
+again:;
     static __declspec(thread) unsigned named_task = (unsigned)-1;
     if (named_task != j->taskid) {
         ps3_host_thread_name(GetCurrentThread(), "spu:task %u", j->taskid);
         named_task = j->taskid;
     }
-    spu_pool_task_reset();
+    spu_pool_task_reset(j->gated);   /* the previous one here was gated too, or priority is already normal */
     /* Same stack cleanup and sampling boundaries as a detached task; the
      * worker already established stack-overflow headroom when it started. */
-    spu_async_thread_run(j);
+    j = spu_async_thread_run(j);
     /* Leave sleepers at normal priority. Retain the last task's name while
      * idle, so another task with the same id needs no naming syscall. */
-    spu_pool_priority_reset();
+    if (!j) spu_pool_priority_reset();
     if (t_spu_service_named) {
         named_task = (unsigned)-1;
         t_spu_service_named = 0;
     }
+    if (j) goto again;
 }
 
 static int spu_pool_submit(spu_async_job* j, unsigned taskid)
@@ -1075,6 +1240,21 @@ static int spu_pool_submit(spu_async_job* j, unsigned taskid)
         ReleaseSRWLockExclusive(&s_task_pool.lock);
     }
     return accepted;
+}
+static int spu_start_host(spu_async_job* j)
+{
+    const unsigned taskid = j->taskid;
+    if (spu_pool_on() && spu_pool_submit(j, taskid)) return 1;
+    HANDLE th = CreateThread(NULL, 256u << 20, spu_async_thread, j,
+                             STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+    if (!th) return 0;
+    ps3_host_thread_name(th, "spu:task %u", taskid);
+    CloseHandle(th);   /* detached */
+    return 1;
+}
+static void spu_gate_start(struct spu_pool_job* n)
+{
+    while (!spu_start_host((spu_async_job*)n)) Sleep(1);   /* already accepted: it must run */
 }
 #else
 static void* spu_async_thread(void* p) { spu_async_run((spu_async_job*)p); return NULL; }
@@ -1398,6 +1578,7 @@ int spu_taskset_wait_signal(uint32_t taskset_ea, uint32_t taskId)
      * run (and possibly signal us); re-acquired before returning to resume. */
     spu_serial_release();
 #ifdef _WIN32
+    if (t_spu_gated) spu_gate_park();
     LARGE_INTEGER _ws0; QueryPerformanceCounter(&_ws0);
     AcquireSRWLockExclusive(&s_sig_lock);
     while (!spurs_bitset_test(taskset_ea + CSTS_SIGNALLED, taskId)) {
@@ -1432,6 +1613,9 @@ int spu_taskset_wait_signal(uint32_t taskset_ea, uint32_t taskId)
     if (drained) { static int _d = 0; if (_d++ < 24)
         fprintf(stderr, "[spu_workload] task %u (taskset 0x%08X) WS_DRAIN resume "
                 "after %us (no signal)\n", taskId, taskset_ea, secs); fflush(stderr); }
+#ifdef _WIN32
+    if (t_spu_gated) spu_gate_resume();
+#endif
     spu_serial_acquire();       /* resume: re-take the serial lock */
     { extern unsigned long long ps3_ms_now(void);
       s_wait_exit_ms = ps3_ms_now(); }   /* stamp for the next entry's ran= */
@@ -1552,12 +1736,12 @@ int spu_workload_dispatch_task_async(const uint8_t* image, uint32_t image_size,
      * chains are deep host call chains with fat lifted frames -- a 1MB stack
      * blew the guard page (STATUS_GUARD_PAGE_VIOLATION 0x80000001, silent
      * process death) the moment the real decode path first executed. */
-    if (spu_pool_on() && spu_pool_submit(j, (unsigned)taskid)) return 1;
-    HANDLE th = CreateThread(NULL, 256u << 20, spu_async_thread, j,
-                             STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
-    if (!th) { spu_workload_task_unclaim(taskset_ea,taskid); free(j); return 0; }
-    ps3_host_thread_name(th, "spu:task %u", (unsigned)taskid);
-    CloseHandle(th);   /* detached */
+    j->gated = spu_gate_for(image_id);
+    if (j->gated && !spu_gate_enter(&j->pool_job)) return 1;
+    if (!spu_start_host(j)) {
+        if (j->gated) spu_gate_park();
+        spu_workload_task_unclaim(taskset_ea,taskid); free(j); return 0;
+    }
 #else
     /* Same 256 MB reservation, for the same reason: pthread stacks are
      * mmap'd and committed on touch, so this reserves address space rather

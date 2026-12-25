@@ -9,7 +9,7 @@
 #include "ppu_recomp.h"
 #include "cv_version.h"
 extern "C" {
-extern uint8_t* vm_base;extern int g_pad_block;void* rsx_d3d12_window();
+extern uint8_t* vm_base;extern int g_pad_block;void* rsx_win_window();
 uint8_t vm_read8(uint64_t);uint16_t vm_read16(uint64_t);uint32_t vm_read32(uint64_t);void vm_write64(uint64_t,uint64_t);
 uint32_t cv_manual_reload_physical_buttons();uint32_t cv_quick_select_stick();
 void cv_quick_pins_save(uint32_t packed);
@@ -33,7 +33,7 @@ std::atomic<unsigned> generation{0};std::atomic<uint64_t> input_until{0};
 bool readable(uint32_t a,size_t n){if(!vm_base||a>0xfffffff||n>0x10000000-a)return false;const auto* p=vm_base+a;const auto* end=p+n;while(p<end){MEMORY_BASIC_INFORMATION m{};if(!VirtualQuery(p,&m,sizeof m)||m.State!=MEM_COMMIT||(m.Protect&(PAGE_NOACCESS|PAGE_GUARD)))return false;auto* next=(const uint8_t*)m.BaseAddress+m.RegionSize;if(next<=p)return false;p=next;}return true;}
 bool key(int k){return k>0&&(GetAsyncKeyState(k)&0x8000);}
 bool held(const Config& c,unsigned buttons){return key(c.key)||(c.button>=0&&(buttons&(1u<<c.button)));}
-bool live(const cv_items::Inventory& inv){return inv.valid&&inv.playing&&!g_pad_block&&GetForegroundWindow()==(HWND)rsx_d3d12_window();}
+bool live(const cv_items::Inventory& inv){return inv.valid&&inv.playing&&!g_pad_block&&GetForegroundWindow()==(HWND)rsx_win_window();}
 bool rest(uint32_t p){return readable(p,0x400)&&vm_read8(p+0xc)==1&&vm_read8(p+0xd)==0&&vm_read8(p+0xe)<=11&&!(vm_read32(p)&0x10000);}
 bool equip(ppu_context* caller,const View& menu){
  if(menu.selected<0||menu.selected>3)return false;const int index=menu.slots[menu.selected];

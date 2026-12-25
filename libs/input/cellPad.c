@@ -325,6 +325,51 @@ static u8 pad_trigger(int a, const PadPhys* p, int pressed)
  * see pad_phys.c -- each mapped to PS3 actions by button position. */
 static void pad_poll_xinput(void)
 {
+    { static int lab = -1; if (lab < 0) { const char* e = getenv("CV_LAB"); lab = (e && *e == '1') ? 1 : 0; }
+      if (lab) {   /* lab: a neutral pad; START is tapped only until the bench has loaded its save */
+          extern volatile long g_cv_lab_loaded;
+          PadHostState* hs = &s_host_state[0];
+          hs->connected = 1; hs->buttons = 0;
+          hs->analog_lx = hs->analog_ly = hs->analog_rx = hs->analog_ry = 128;
+          hs->trigger_l2 = hs->trigger_r2 = 0;
+          if (!g_cv_lab_loaded && GetTickCount() % 700u < 120u) hs->buttons = CELL_PAD_CTRL_START;
+          /* CV_LAB_MONKEY=<seed>: play by itself (walk, run, act, aim and shoot; no menus), to cross doors */
+          static int mk = -1; static unsigned rnd; static ULONGLONG until; static int dir, act;
+          if (mk < 0) { const char* e = getenv("CV_LAB_MONKEY"); mk = e ? atoi(e) : 0; rnd = 2654435761u * (unsigned)(mk + 1); }
+          if (mk && g_cv_lab_loaded) {
+              const ULONGLONG now = GetTickCount64();
+              if (now >= until) {
+                  rnd = rnd * 1103515245u + 12345u; until = now + 250 + (rnd >> 16) % 1100u;
+                  rnd = rnd * 1103515245u + 12345u; dir = (rnd >> 16) % 8u; act = (rnd >> 24) % 8u;
+              }
+              static const short k[8] = { CELL_PAD_CTRL_UP, CELL_PAD_CTRL_UP, CELL_PAD_CTRL_UP, CELL_PAD_CTRL_UP,
+                  CELL_PAD_CTRL_UP | CELL_PAD_CTRL_LEFT, CELL_PAD_CTRL_UP | CELL_PAD_CTRL_RIGHT, CELL_PAD_CTRL_LEFT, CELL_PAD_CTRL_RIGHT };
+              hs->buttons = act == 7 ? CELL_PAD_CTRL_R1 : (u16)(k[dir] | CELL_PAD_CTRL_SQUARE);
+              if (now % 260u < 90u) hs->buttons |= CELL_PAD_CTRL_CROSS;
+          }
+          /* CV_LAB_KEYS="ms:hexbuttons:ms_held,..", CV_LAB_SHOTS="ms,..", CV_LAB_QUIT=<ms>: a script of buttons and
+           * pictures, timed from the moment the save (or, with CV_LAB_TITLE=1, the title screen) is up */
+          { static ULONGLONG t0; static const char *ks, *ss, *qs; static int rd; static long shot_next = -1;
+            if (!rd) { rd = 1; ks = getenv("CV_LAB_KEYS"); ss = getenv("CV_LAB_SHOTS"); qs = getenv("CV_LAB_QUIT"); }
+            if ((ks || ss) && g_cv_lab_loaded) {
+                if (!t0) t0 = GetTickCount64();
+                const long t = (long)(GetTickCount64() - t0);
+                for (const char* q = ks; q && *q;) {
+                    char* e; const long at = strtol(q, &e, 10), b = *e == ':' ? strtol(e + 1, &e, 16) : 0, d = *e == ':' ? strtol(e + 1, &e, 10) : 100;
+                    if (t >= at && t < at + d) hs->buttons |= (u16)b;
+                    q = *e ? e + 1 : e;
+                }
+                if (shot_next == -1) shot_next = ss && *ss ? strtol(ss, (char**)&ss, 10) : -2;
+                if (shot_next >= 0 && t >= shot_next) {
+                    extern void rsx_win_request_screenshot(void);
+                    rsx_win_request_screenshot();
+                    shot_next = *ss ? strtol(ss + 1, (char**)&ss, 10) : -2;
+                }
+                if (qs && t > atol(qs)) ExitProcess(0);
+            } }
+          pad_set_pressures(hs);
+          return;
+      } }
     pad_map_load();
     for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) {
         PadPhys p;

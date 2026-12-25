@@ -1230,9 +1230,9 @@ static void nv3089_blit(void)
     if(!rsx_live_draw_enabled() && s_nv3089.ds_dx==0x100000u && s_nv3089.dt_dy==0x100000u &&
        s_nv3089.src_dma!=0xFEED0001u && s_gcm2d.dst_dma!=0xFEED0001u &&
        (s_nv3089.fmt&0xFFu)==3u && !s_nv309e.active) {
-        extern int rsx_d3d12_record_blit(u32,u32,u32,u32,u32,u32);
+        extern int rsx_win_record_blit(u32,u32,u32,u32,u32,u32);
         u32 u0=(s_nv3089.in_uv&0xFFFFu)>>4,v0=(s_nv3089.in_uv>>16)>>4;
-        if(rsx_d3d12_record_blit(s_nv3089.in_off+v0*in_pitch+u0*4u,in_pitch,
+        if(rsx_win_record_blit(s_nv3089.in_off+v0*in_pitch+u0*4u,in_pitch,
            s_gcm2d.dst_offset+out_y*dst_pitch+out_x*4u,dst_pitch,out_w,out_h))return;
     }
     #endif

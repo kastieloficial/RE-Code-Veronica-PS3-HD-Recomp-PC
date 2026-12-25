@@ -1,5 +1,5 @@
 #pragma once
-/* Turns a GDI+ bitmap into solid rectangles for the UI quad batch (rsx_d3d12_set_ui_quads and the combat HUD
+/* Turns a GDI+ bitmap into solid rectangles for the UI quad batch (rsx_win_set_ui_quads and the combat HUD
  * overlay): equal pixels of a row merge into one run, runs equal to the row above grow downwards, and colours
  * are quantised more coarsely (steps 4, 8, ... 256) until the quad count fits `budget`.
  * Moved unchanged from cv_combat_hud.cpp so other overlays can use it. */

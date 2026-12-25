@@ -41,9 +41,9 @@ extern "C" void cv_focus_pause_set_manual(int on);
 extern "C" uint8_t* vm_base;
 extern "C" PPU_THREAD_LOCAL ppu_context* g_active_ctx;
 extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
-extern "C" void* rsx_d3d12_window(void);
+extern "C" void* rsx_win_window(void);
 extern "C" void perf_overlay_toast(const wchar_t*,int);
-extern "C" int rsx_d3d12_request_thumbnail(void (*)(void*,const uint32_t*,unsigned,unsigned),void*);
+extern "C" int rsx_win_request_thumbnail(void (*)(void*,const uint32_t*,unsigned,unsigned),void*);
 
 #if defined(CV_REGION_JP)
 #define SAVE_DATA_PTR 0x00AB2AD4u
@@ -526,8 +526,13 @@ LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){switch(msg){
 }
 
 }
+bool cv_archives_travel(unsigned key,unsigned spawn);
+extern "C" volatile long g_cv_lab_loaded;
+void cv_lab_begin();void cv_lab_end();
+extern "C" void rsx_win_request_screenshot(void);
 void cv_save_library_frame(ppu_context* ctx,bool gameplay,bool title,bool cutscene){
  const int now=tf::context_of(gameplay,title&&!gameplay,cutscene&&!gameplay&&!title);context=now;available=now!=tf::CTX_NONE;
+ if(now==tf::CTX_TITLE&&!g_cv_lab_loaded&&std::getenv("CV_LAB_TITLE"))g_cv_lab_loaded=1;
  // Opt-in headless/automated benchmark mode (CV_BENCH_SAVE=<0-based index>, CV_BENCH_SECONDS=<N>).
  if(const char* bsave=std::getenv("CV_BENCH_SAVE");bsave&&*bsave){
   static int bench_state=0; // 0=waiting to load, 1=loaded waiting gameplay, 2=measuring
@@ -541,7 +546,7 @@ void cv_save_library_frame(ppu_context* ctx,bool gameplay,bool title,bool cutsce
      if(now==tf::CTX_TITLE)cv_title_shortcut_started("bench save");
      std::fprintf(stderr,"[BENCH] auto-loaded save #%d (stage=%u room=%u var=%u)\n",idx,entries[idx].stage,entries[idx].room,entries[idx].variant);
      std::fflush(stderr);
-     bench_state=1;
+     bench_state=1;g_cv_lab_loaded=1;
      return;
     }
    }
@@ -549,14 +554,40 @@ void cv_save_library_frame(ppu_context* ctx,bool gameplay,bool title,bool cutsce
    std::fflush(stderr);
    ExitProcess(2);
   }else if(bench_state==1&&now==tf::CTX_GAMEPLAY){
+   static ULONGLONG since=0;if(!since)since=GetTickCount64();
+   const char* warm=std::getenv("CV_LAB_WARMUP");
+   if(GetTickCount64()-since<ULONGLONG(warm?std::max(0,std::atoi(warm)):0)*1000ull)return;
    bench_t0=GetTickCount64();
-   bench_state=2;
+   bench_state=2;cv_lab_begin();
    std::fprintf(stderr,"[BENCH] gameplay started, measuring...\n");
    std::fflush(stderr);
   }else if(bench_state==2){
+   // CV_LAB_CYCLE=<s>, CV_LAB_LIST=<i,j,..>: load the next save of the list every <s> seconds, dressed in CV_LAB_CLAIRE / CV_LAB_CHRIS (skin names)
+   static const int cycle=[]{const char* e=std::getenv("CV_LAB_CYCLE");return e?std::atoi(e):0;}();
+   static ULONGLONG next=0;static size_t turn=0;static std::vector<int> list;
+   if(cycle>0){
+    if(!next){next=GetTickCount64();if(const char* l=std::getenv("CV_LAB_LIST"))for(const char* q=l;*q;){list.push_back(*q=='w'?-1-int(std::strtoul(q+1,nullptr,16)):std::atoi(q));while(*q&&*q!=',')++q;if(*q)++q;}}
+    if(!list.empty()&&GetTickCount64()>=next&&now==tf::CTX_GAMEPLAY&&!(cv_save_outfit::busy&&cv_save_outfit::busy())){
+     next=GetTickCount64()+ULONGLONG(cycle)*1000;const int k=list[turn++%list.size()];Data d;
+     if(k<0){const unsigned w=unsigned(-1-k);   // w9050: walk through a door to rm_9050
+      const unsigned key=((w>>12)&15)<<16|(((w>>8)&15)*10+((w>>4)&15))<<8|(w&15);
+      std::fprintf(stderr,"[LAB] cycle %zu door to rm_%04X %s\n",turn,w,cv_archives_travel(key,0)?"ok":"refused");}
+     else
+     if(k>=0&&k<int(entries.size())&&read(entries[k],d)&&valid_slot(d)){
+      cv_save_outfit::Outfit o;const char *a=std::getenv("CV_LAB_CLAIRE"),*b=std::getenv("CV_LAB_CHRIS");
+      if(a&&*a){o.kind[0]=cv_save_outfit::CLAIRE_SKIN;o.skin[0]=cv_save_outfit::hash(a);}
+      if(b&&*b){o.kind[1]=cv_save_outfit::CHRIS_SKIN;o.skin[1]=cv_save_outfit::hash(b);}
+      if((a&&*a)||(b&&*b))d.outfit=cv_save_outfit::encode(o);
+      std::fprintf(stderr,"[LAB] cycle %zu save #%d\n",turn,k);restore(ctx,d);return;
+     }
+    }
+   }
    const char* bsec=std::getenv("CV_BENCH_SECONDS");
    const ULONGLONG limit=ULONGLONG(std::max(3,bsec?std::atoi(bsec):15))*1000ull;
    if(GetTickCount64()-bench_t0>=limit){
+    static ULONGLONG ended=0;
+    if(!ended){ended=GetTickCount64();cv_lab_end();rsx_win_request_screenshot();return;}
+    if(GetTickCount64()-ended<2000)return;   // the screenshot is written by its own thread
     std::fprintf(stderr,"[BENCH] completed %llus in gameplay, exiting cleanly\n",(unsigned long long)(limit/1000ull));
     std::fflush(stderr);std::fflush(stdout);
     ExitProcess(0);
@@ -578,7 +609,7 @@ void cv_save_library_frame(ppu_context* ctx,bool gameplay,bool title,bool cutsce
  if(!valid_slot(p.data)){busy=false;publish(tr(ui::UNAVAILABLE),false);return;}
  if(cv_save_outfit::capture)p.data.outfit=cv_save_outfit::capture();
  const uintptr_t id=++sequence;{std::lock_guard<std::mutex> lock(photo_lock);photo_id=0;photo.clear();}
- rsx_d3d12_request_thumbnail(thumbnail,reinterpret_cast<void*>(id));
+ rsx_win_request_thumbnail(thumbnail,reinterpret_cast<void*>(id));
  try{std::thread([p=std::move(p),id](){bool ok=false;try{ok=write_save(p.data,p.replace,id);}catch(...){ok=false;}
   // The menu consumes completion before accepting another write, so an old
   // completion cannot pause a newer request between its snapshot and picture.
@@ -591,11 +622,11 @@ void cv_archives_show(int page_,int lang,int opening_input){if(busy)return;langu
  cv_port_ui::fonts_available();   // the embedded fonts load before any Graphics of this window exists
  if(!window){WNDCLASSW wc{};wc.style=CS_DBLCLKS;wc.lpfnWndProc=proc;wc.hInstance=GetModuleHandleW(nullptr);wc.hCursor=LoadCursorW(nullptr,MAKEINTRESOURCEW(32512));wc.lpszClassName=L"CVSaveLibrary";wc.hIcon=LoadIconW(wc.hInstance,MAKEINTRESOURCEW(1));RegisterClassW(&wc);
   // Owned by the game window, never TOPMOST: above the game, below other programs.
-  window=CreateWindowExW(WS_EX_TOOLWINDOW,wc.lpszClassName,L"Code: Veronica",WS_POPUP|WS_CLIPCHILDREN,0,0,au::W,au::H,(HWND)rsx_d3d12_window(),nullptr,wc.hInstance,nullptr);
+  window=CreateWindowExW(WS_EX_TOOLWINDOW,wc.lpszClassName,L"Code: Veronica",WS_POPUP|WS_CLIPCHILDREN,0,0,au::W,au::H,(HWND)rsx_win_window(),nullptr,wc.hInstance,nullptr);
   if(!window)return;
   search=CreateWindowExW(0,L"EDIT",L"",WS_CHILD|ES_AUTOHSCROLL,0,0,100,25,window,reinterpret_cast<HMENU>(INT_PTR(400)),wc.hInstance,nullptr);
  }
- HWND game=(HWND)rsx_d3d12_window();
+ HWND game=(HWND)rsx_win_window();
  scale=cv_port_ui::scale_for(game,au::W,au::H);
  const int width=int(std::lround(au::W*scale)),height=int(std::lround(au::H*scale));const RECT where=cv_port_ui::center_on_game(game,width,height);
  SetWindowPos(window,nullptr,where.left,where.top,width,height,SWP_NOACTIVATE|SWP_NOZORDER);

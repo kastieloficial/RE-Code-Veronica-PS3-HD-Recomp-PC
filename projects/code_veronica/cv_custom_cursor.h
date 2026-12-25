@@ -20,7 +20,7 @@
 #include <cstring>
 #include <cwchar>
 
-extern "C" void rsx_d3d12_set_custom_cursor(void* hcursor);
+extern "C" void rsx_win_set_custom_cursor(void* hcursor);
 void cv_cursor_fx_set_style(int style);   /* cv_cursor_fx.cpp: the click ring */
 
 namespace cv_custom_cursor {
@@ -247,7 +247,7 @@ inline void refresh(HWND window, bool hover) {
 
 inline void apply_to_game(int style) {
     g_style = clamp_style(style);
-    rsx_d3d12_set_custom_cursor(get(style, false));
+    rsx_win_set_custom_cursor(get(style, false));
     cv_cursor_fx_set_style(clamp_style(style));
 }
 

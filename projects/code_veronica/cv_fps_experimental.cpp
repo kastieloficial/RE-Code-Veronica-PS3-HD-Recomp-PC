@@ -48,13 +48,13 @@ static constexpr uint32_t bio_update_address=0x00210070;
 #endif
 void CV_BIO_UPDATE(ppu_context*);
 extern "C" void ppu_register_function(uint64_t,void (*)(ppu_context*));
-extern "C" void rsx_d3d12_pose_scene(uint32_t);
-extern "C" void rsx_d3d12_camera_cut(void);
-extern "C" void rsx_d3d12_camera_hold(int);
+extern "C" void rsx_win_pose_scene(uint32_t);
+extern "C" void rsx_win_camera_cut(void);
+extern "C" void rsx_win_camera_hold(int);
 // CV_EVENT_LOG dev memory scan (cv_hang_watch.cpp).
 void cv_scan_snapshot(int);void cv_scan_report(std::FILE*);void cv_scan_followup(std::FILE*,const char*);void cv_scan_free();
 extern "C" void perf_overlay_toast(const wchar_t*,int);
-extern "C" int rsx_d3d12_pose_replay_enabled(void);
+extern "C" int rsx_win_pose_replay_enabled(void);
 extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
 static void drain_scene(ppu_context* ctx) {
     while(g_trampoline_fn) {auto fn=g_trampoline_fn;g_trampoline_fn=nullptr;fn(ctx);}
@@ -85,7 +85,7 @@ namespace {
 // The renderer presents every native 30 Hz frame twice (interpolated, then
 // recorded): the guest keeps its own pacing, one update and one draw a tick.
 bool replay() {
-    static const bool on=rsx_d3d12_pose_replay_enabled()!=0;
+    static const bool on=rsx_win_pose_replay_enabled()!=0;
     return on;
 }
 }
@@ -158,7 +158,7 @@ void fast_forward_alfred_lift(ppu_context* ctx) {
     }
     if(timer_on&&saved_left&&vm_read32(system+0x1B170))vm_write32(system+0x1B174,saved_left);
     if(ticks) {
-        rsx_d3d12_camera_cut();
+        rsx_win_camera_cut();
         char note[96];std::snprintf(note,sizeof note,"[EVENT-SKIP] countdown lift: pre-Alfred ride fast-forwarded (%u ticks)",ticks);
         std::printf("%s\n",note);std::fflush(stdout);
         native_event_log_note(note);
@@ -293,7 +293,7 @@ void bio_update_30hz(ppu_context* ctx) {
         static const uint32_t markers[]={0x3D650,0x3C4FC,0x3A4D0,0x3E814};
         uint32_t c=vm_read8(CV_SRT_CHARACTER),scene=0;
         if(c<4&&vm_read32(CV_SRT_RDX)==markers[c])scene=0x80000000u|(uint32_t(vm_read8(CV_SRT_ROOM))<<16)|(uint32_t(vm_read8(CV_SRT_ROOM+1))<<8)|c;
-        rsx_d3d12_pose_scene(scene);
+        rsx_win_pose_scene(scene);
     }
     if(!profile_enabled())return;
     using Clock=std::chrono::steady_clock;

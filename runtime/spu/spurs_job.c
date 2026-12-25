@@ -35,6 +35,7 @@
  * exact.
  */
 
+#include "../../libs/video/rsx_getenv_cache.h"   /* getenv() answers once per call site: these paths run thousands of times a second */
 #include "spu_coherency.h"
 #include "spu_workload.h"
 #include "spu_context.h"
@@ -170,7 +171,8 @@ int spu_run_spurs_job(spu_lifted_entry_fn entry, int image_id,
         return -1;
     }
 
-    uint8_t* ls = (uint8_t*)calloc(1, SPU_LS_SIZE);
+    extern uint8_t* spu_ls_take(void); extern void spu_ls_give(uint8_t*);
+    uint8_t* ls = spu_ls_take();
     if (!ls) return -1;
 
     /* ---- binary at LS 0 (PIC, so delta 0 keeps the lifted addresses) ---- */
@@ -337,7 +339,7 @@ int spu_run_spurs_job(spu_lifted_entry_fn entry, int image_id,
     extern void spu_ctx_pool_put(spu_context*);
     /* Pooled, not a stack local: see spu_ctx_pool_get. */
     spu_context* const _ctxp = spu_ctx_pool_get();
-    if (!_ctxp) { free(ls); return -1; }
+    if (!_ctxp) { spu_ls_give(ls); return -1; }
 #define ctx (*_ctxp)
     spu_context_init_ls(&ctx, 0, ls);   /* runs on `ls` in place */
     ctx.image_id = image_id;
@@ -403,7 +405,7 @@ int spu_run_spurs_job(spu_lifted_entry_fn entry, int image_id,
 
     spu_coh_unregister(&ctx);   /* out of the reserver set */
     spu_ctx_pool_put(_ctxp);
-    free(ls);
+    spu_ls_give(ls);
     return 0;
 #undef ctx
 }

@@ -34,7 +34,7 @@ extern "C" {
     extern uint8_t* vm_base;
 }
 
-extern "C" void* rsx_d3d12_window(void);
+extern "C" void* rsx_win_window(void);
 extern "C" int   cv_focus_pause_active(void);
 std::wstring cv_key_cap_label(int vk);
 
@@ -1061,7 +1061,7 @@ inline void tick_and_draw(uint32_t width, uint32_t height, std::vector<rsx_ui_qu
 
     /* Keys count only while the game itself is in front: not while one is being chosen
      * in the launcher or typed in another window. */
-    const HWND gw = (HWND)rsx_d3d12_window();
+    const HWND gw = (HWND)rsx_win_window();
     const bool in_front = !gw || GetForegroundWindow() == gw;
     auto pressed = [in_front](int vk, bool& prev) {
         const bool down = in_front && vk > 0 && (GetAsyncKeyState(vk) & 0x8000) != 0;

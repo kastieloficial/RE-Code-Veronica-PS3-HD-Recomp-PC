@@ -85,7 +85,7 @@ extern "C" void cv_fps_register_game_update();
 #ifdef _WIN32
 #ifdef _WIN32
 #include "cv_port_modal.h"
-extern "C" void rsx_d3d12_present_modal(void);
+extern "C" void rsx_win_present_modal(void);
 extern "C" const rsx_ui_sprite* (*g_rsx_modal_hook)(uint32_t,uint32_t,const uint32_t**,uint32_t*,uint32_t*,uint64_t*);
 extern "C" const rsx_ui_sprite* cv_port_modal_mirror_hook(uint32_t,uint32_t,const uint32_t**,uint32_t*,uint32_t*,uint64_t*);
 #endif
@@ -124,6 +124,8 @@ extern int32_t g_sys_process_exit_code;
 
 /* Host-provided symbols the runtime and the HLE libraries link against. */
 uint8_t* vm_base = nullptr;
+/* Guest memory as the lifted units name it (ppu_lift_lean.h): the import slot of vm_arena. */
+extern "C" { uint8_t* __imp_vm_arena = nullptr; int g_ppu_fma3 = 0; }
 
 /* LiveSplit (livesplit/recvx-ps3recomp.asl) finds the game through this
  * export: a signature, where guest memory starts (guest address 0 -- the
@@ -169,14 +171,15 @@ unsigned cellGcm_flip_request_count(void);
  * toolkit's boot harness make. All three expose the same three entry points,
  * so the frame clock below is backend-agnostic. */
 #if defined(_WIN32)
-extern "C" int  rsx_d3d12_backend_init(uint32_t w, uint32_t h, const char* title);
-extern "C" void rsx_d3d12_backend_present(void);
-extern "C" int  rsx_d3d12_backend_pump_messages(void);
-extern "C" int  rsx_d3d12_vblank_lock(unsigned* count);
-#  define rsx_backend_init    rsx_d3d12_backend_init
-#  define rsx_backend_present rsx_d3d12_backend_present
-#  define rsx_backend_pump    rsx_d3d12_backend_pump_messages
-#  define RSX_BACKEND_NAME    "D3D12"
+extern "C" int         rsx_win_backend_init(uint32_t w, uint32_t h, const char* title);
+extern "C" void        rsx_win_backend_present(void);
+extern "C" int         rsx_win_backend_pump_messages(void);
+extern "C" const char* rsx_win_backend_name(void);
+extern "C" int         rsx_win_vblank_lock(unsigned* count);
+#  define rsx_backend_init    rsx_win_backend_init
+#  define rsx_backend_present rsx_win_backend_present
+#  define rsx_backend_pump    rsx_win_backend_pump_messages
+#  define RSX_BACKEND_NAME    rsx_win_backend_name()
 #elif defined(__APPLE__)
 extern "C" int  rsx_metal_backend_init(uint32_t w, uint32_t h, const char* title);
 extern "C" void rsx_metal_backend_present(void);
@@ -393,12 +396,12 @@ static DWORD WINAPI frame_clock(LPVOID)
         }
         int fired = 0;
         /* VSync on: the guest vblank follows the monitor's real refresh
-         * (rsx_d3d12_vblank_lock), one guest vblank per `vdiv` refreshes, so
+         * (rsx_win_vblank_lock), one guest vblank per `vdiv` refreshes, so
          * each frame starts right after a refresh instead of at a random phase
          * of an independent 60 Hz timer. Otherwise the timer below. */
 #ifdef _WIN32
         unsigned vbl_now = 0;
-        const int vdiv = rsx_ok ? rsx_d3d12_vblank_lock(&vbl_now) : 0;
+        const int vdiv = rsx_ok ? rsx_win_vblank_lock(&vbl_now) : 0;
         if (vdiv && !vbl_locked) vbl_last = vbl_now;
         vbl_locked = vdiv != 0;
         int due = 0;
@@ -478,7 +481,7 @@ static DWORD WINAPI frame_clock(LPVOID)
             }
 #ifdef _WIN32
             else if (paused && (cv_port_modal::mirror_take_dirty() || cv_srt_pause_poll())) {
-                rsx_d3d12_present_modal();
+                rsx_win_present_modal();
             }
 #endif
         }
@@ -548,6 +551,11 @@ static bool alloc_guest_vm(void)
     vm_base = (uint8_t*)calloc(1, 0xE0000000u);
     ppu_vm_size = 0xE0000000u;
 #endif
+    __imp_vm_arena = vm_base;
+#ifdef _WIN32
+    { int c[4]; __cpuid(c, 1);
+      g_ppu_fma3 = ((c[2] >> 12) & 1) && IsProcessorFeaturePresent(39 /* PF_AVX_INSTRUCTIONS_AVAILABLE */); }
+#endif
     return vm_base != nullptr;
 }
 
@@ -575,7 +583,7 @@ extern "C" void cv_discord_start(const char* title_id);   /* cv_discord.cpp */
 
 #include "cv_ptbr_spacing.h"
 
-extern "C" void rsx_d3d12_disable_forced_anisotropy(void);
+extern "C" void rsx_win_disable_forced_anisotropy(void);
 extern "C" void cv_modern_boot();
 extern "C" void cv_host_tuning_init(void);   /* cv_host_tuning.cpp */
 extern "C" void cv_hang_watch_init(void);    /* cv_hang_watch.cpp: hang-log.txt */
@@ -608,7 +616,7 @@ int main(int argc, char** argv)
 #ifdef _WIN32
     cv_modern_boot();
     _putenv_s("RSX_ANISO","0");
-    rsx_d3d12_disable_forced_anisotropy();
+    rsx_win_disable_forced_anisotropy();
     /* Started by a double-click, this process owns its console: send the log
      * to run-log.txt beside the executable and drop the black window. (The
      * launcher script redirects the log itself and shares its console.) */
@@ -820,6 +828,12 @@ int main(int argc, char** argv)
         if (fc && (!pe || *pe != '0')) SetThreadPriority(fc, THREAD_PRIORITY_ABOVE_NORMAL);
     }
     ps3_host_thread_name(GetCurrentThread(), "ppu:main");
+    /* The game's main thread sets the frame rate, yet ran below the video,
+     * audio and SPU threads (all above normal). CV_MAIN_PRIO: 0 normal,
+     * 1 above normal, 2 highest (default; it sleeps
+     * whenever it waits for the others). */
+    { const char* e = getenv("CV_MAIN_PRIO"); const int v = e && *e ? atoi(e) : 2;
+      if (v > 0) SetThreadPriority(GetCurrentThread(), v > 1 ? THREAD_PRIORITY_HIGHEST : THREAD_PRIORITY_ABOVE_NORMAL); }
 
     printf("\n[boot] dispatching entry OPD 0x%08X (stack top 0x%08X)\n\n",
            entry, STACK_TOP);

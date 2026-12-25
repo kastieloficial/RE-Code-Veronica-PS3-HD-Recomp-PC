@@ -11,7 +11,7 @@
 extern "C" {
 extern uint8_t* vm_base;
 uint32_t vm_read32(uint64_t);uint8_t vm_read8(uint64_t);void vm_write32(uint64_t,uint32_t);void vm_write8(uint64_t,uint8_t);void vm_write64(uint64_t,uint64_t);
-uint32_t cv_combat_hud_pad();extern int g_pad_block;void* rsx_d3d12_window();
+uint32_t cv_combat_hud_pad();extern int g_pad_block;void* rsx_win_window();
 uint32_t cv_manual_reload_physical_buttons();
 extern PPU_THREAD_LOCAL ppu_context* g_active_ctx;
 extern PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
@@ -65,7 +65,7 @@ extern "C" unsigned cv_manual_reload_filter_buttons(unsigned buttons){const int 
 void cv_manual_reload_frame(ppu_context* ctx){
  static unsigned seen=~0u;if(seen!=binding_generation){seen=binding_generation;was=false;requested=0;}
  if(!cv_manual_reload_get()){was=false;requested=0;filter_until=0;return;}
- const bool focused=GetForegroundWindow()==(HWND)rsx_d3d12_window();
+ const bool focused=GetForegroundWindow()==(HWND)rsx_win_window();
  const auto inv=cv_items::read();
  bool aiming=false;
  if(focused&&!g_pad_block&&inv.valid&&inv.playing&&readable(player_ptr,4)){

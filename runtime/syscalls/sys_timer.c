@@ -2,6 +2,7 @@
  * ps3recomp - Timer and time syscalls (implementation)
  */
 
+#include "../../libs/video/rsx_getenv_cache.h"   /* getenv() answers once per call site: these paths run thousands of times a second */
 #include "sys_timer.h"
 #include "sys_event.h"
 #include "../memory/vm.h"
@@ -359,6 +360,10 @@ int64_t sys_timer_usleep(ppu_context* ctx)
         ensure_qpc_init();
         LARGE_INTEGER qpc_start, qpc_now;
         QueryPerformanceCounter(&qpc_start);
+        /* lab: CV_POLL30_US=<n> shortens the game's 30 us polling sleep (the frame job wait) */
+        { static int p30 = -1;
+          if (p30 < 0) { const char* e = getenv("CV_POLL30_US"); p30 = e ? atoi(e) : 3; }
+          if (p30 > 0 && usec == 30) usec = (uint64_t)p30; }
         const int64_t qpc_deadline = qpc_start.QuadPart +
             (int64_t)((usec * (uint64_t)s_qpc_freq.QuadPart) / 1000000ULL);
         do {

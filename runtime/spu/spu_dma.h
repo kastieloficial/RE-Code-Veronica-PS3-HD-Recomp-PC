@@ -345,6 +345,10 @@ static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
                        || ((uint64_t)lsa + (uint64_t)size > (uint64_t)SPU_LS_SIZE)
                        || ((uint32_t)ea >= 0xF0000000u)
                        || (mfc_is_put(cmd) && (uint32_t)ea < 0x10000u);
+          /* lab: CV_LAB_SNAP=<n>: a snapshot of the n-th good transfer of image 10 at pc 0x9FF8 */
+          { static long s_snap = -2; if (s_snap == -2) { const char* e = getenv("CV_LAB_SNAP"); s_snap = e ? atol(e) : -1; }
+            if (s_snap > 0 && spu->image_id == 10 && spu->gpr[0]._u32[0] == 0xA090 && !malformed && --s_snap == 0) {
+                extern void spu_job_describe(const void* ctx); spu_job_describe(spu); } }
           if (malformed) {
               static int _n = 0;
               if (_n++ < 8)

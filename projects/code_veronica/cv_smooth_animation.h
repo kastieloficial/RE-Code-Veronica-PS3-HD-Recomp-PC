@@ -590,7 +590,7 @@ bool scene_model_read(uint32_t actor,ProbeModel& next) {
 // 001BE1A0 queues the HD room mask; 00204208 normally commits it two
 // engine updates later. A newly rendered cut must use that mask immediately.
 void scene_room_cut() {
-    rsx_d3d12_camera_cut();
+    rsx_win_camera_cut();
     // 0022C108 selects the HD FOV using cached IDs BEFORE updating them.
     // Seed both IDs at a cut so its first new view also gets the new FOV.
     const uint32_t cameras=vm_read32(CV_SCENE_CAMERA_MANAGER);

@@ -31,7 +31,7 @@
 #include "cv_focus_pause.h"
 
 extern "C" {
-void* rsx_d3d12_window(void);
+void* rsx_win_window(void);
 void  ps3_guest_clock_hold(int on);
 void  cellAudio_set_paused(int on);
 long long ps3_guest_qpc(void);
@@ -216,7 +216,7 @@ extern "C" int cv_focus_pause_poll(void)
     static const int forced = env_choice("CV_FOCUS_PAUSE");
     static const bool selftest = env_choice("CV_FOCUS_PAUSE_SELFTEST") == 1;
     static const ULONGLONG t0 = now;
-    HWND game = static_cast<HWND>(rsx_d3d12_window());
+    HWND game = static_cast<HWND>(rsx_win_window());
     cv_focus::Sample s;
     s.game_window = game && IsWindow(game);
     if (s.game_window) {

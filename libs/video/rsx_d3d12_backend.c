@@ -557,13 +557,17 @@ static inline u64 vf_parity_bytes(void) {
  * overlap (pose_overlap_on) uses a third, so the producer can record the
  * next batch while the GPU still draws the previous one. Decided once,
  * before the buffers are allocated; CV_POSE_TRIPLE=0 keeps two. */
+static int s_vp_sets_interp;   /* 3 = the interpolation path asked for three */
 static int vp_sets(void) {
     static int sets;
     if(!sets) {
         const char *ri=getenv("CV_RENDER_INTERPOLATION"),*fps=getenv("CV_FPS_TEST_60"),*raw=getenv("CV_FPS_BENCHMARK_RAW");
         const char *overlap=getenv("CV_POSE_OVERLAP"),*triple=getenv("CV_POSE_TRIPLE");
         int interp=ri&&!strcmp(ri,"1")&&fps&&!strcmp(fps,"1")&&!(raw&&!strcmp(raw,"1"));
-        sets=interp&&!pose_compute_mode()&&!(overlap&&!strcmp(overlap,"0"))&&!(triple&&!strcmp(triple,"0"))?3:2;
+        sets=interp&&!pose_compute_mode()&&!(overlap&&!strcmp(overlap,"0"))&&!(triple&&!strcmp(triple,"0"))?3:2; s_vp_sets_interp=sets;
+        /* Without interpolation the producer waited for the GPU to finish the batch
+         * before last: at 4K that idled both sides. A third set removes the wait. */
+        { const char* v=getenv("CV_VP_SETS"); if(sets==2&&v&&*v=='3')sets=3; }
     }
     return sets;
 }
@@ -1894,6 +1898,7 @@ static u32  s_win_w = 1280, s_win_h = 720;   /* render size, for the framed wind
 void (*g_rsx_menu_hook)(void);               /* Insert: the title's options menu */
 void (*g_rsx_key_hook)(unsigned vk);         /* any other key pressed (not repeats): the title's hotkeys */
 static void mc_request(void);
+void (*g_rsx_present_hook)(void) = NULL;   /* performance lab (cv_lab.cpp) */
 static volatile LONG s_shot_request;   /* F10 or a controller chord, taken by shot_record() */
 void rsx_d3d12_request_screenshot(void) { InterlockedExchange(&s_shot_request, 1); }
 volatile LONG g_rsx_shot_key = VK_F10;   /* the screenshot key; the launcher may move it (cv_port_hotkeys.h) */
@@ -1981,6 +1986,13 @@ static void window_apply_mode_on(HWND hwnd, int mode, int prefer_target)
     RECT wr = {0, 0, cw, ch};
     AdjustWindowRect(&wr, style & ~WS_VISIBLE, FALSE);
     const int ww = wr.right - wr.left, wh = wr.bottom - wr.top;
+    { const char* lab = getenv("CV_LAB");   /* lab: outside every monitor, never activated */
+      if (lab && *lab == '1') {
+          SetWindowLongPtrA(hwnd, GWL_EXSTYLE, WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+          SetWindowLongPtrA(hwnd, GWL_STYLE, style);
+          SetWindowPos(hwnd, HWND_BOTTOM, -20000, -20000, ww, wh, SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOACTIVATE);
+          return;
+      } }
     SetWindowLongPtrA(hwnd, GWL_STYLE, style);
     SetWindowPos(hwnd, HWND_NOTOPMOST, wa.left + ((wa.right - wa.left) - ww) / 2,
                  wa.top + ((wa.bottom - wa.top) - wh) / 2, ww, wh, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
@@ -6885,6 +6897,21 @@ static int fp_build_pso(FpJob* j)
          * text -- and the on-disk shader cache -- of every other program
          * stays as it was. Same length: patched in place. */
         if (nk > 128) { char* d = strstr(hlsl, "fp_k[128]"); if (d) memcpy(d, "fp_k[512]", 9); }
+        /* The two blurs of the shadow maps (5 taps along one axis, over every
+         * texel of the map) sample texel centres on the other axis, and on
+         * both when RES_SCALE is whole: read the one or two texels that carry
+         * weight, not four. What is skipped would weigh less than half a step
+         * of the 8-bit weights of hardware filtering. Only these programs, so
+         * the shader cache of every other one stays valid. */
+        if (uhash == 0xCAF19AC3u || uhash == 0x3FEC3441u)
+            hlsl_replace_all(hlsl, hlsl_cap, "    float2 a = rsx_pair16(",
+                "    int2 q = clamp((int2)round(p), 0, hi); bool2 on = abs(p - round(p)) < 1.0 / 512.0;\n"
+                "    [branch] if (on.x && on.y) return rsx_pair16(t.Load(int3(q, 0))) / 65535.0;\n"
+                "    [branch] if (on.y) return lerp(rsx_pair16(t.Load(int3(clamp(i.x, 0, hi.x), q.y, 0))),"
+                " rsx_pair16(t.Load(int3(clamp(i.x + 1, 0, hi.x), q.y, 0))), f.x) / 65535.0;\n"
+                "    [branch] if (on.x) return lerp(rsx_pair16(t.Load(int3(q.x, clamp(i.y, 0, hi.y), 0))),"
+                " rsx_pair16(t.Load(int3(q.x, clamp(i.y + 1, 0, hi.y), 0))), f.y) / 65535.0;\n"
+                "    float2 a = rsx_pair16(");
     }
     /* sRGB colour output (cull bit 0x200, SET_SHADER_PACKER): encode every
      * export the way RSX does on write. Programs that write H-register
@@ -9625,6 +9652,71 @@ int rsx_d3d12_record_blit(u32 src,u32 sp,u32 dst,u32 dp,u32 w,u32 h)
  * offset is the same buffer (surface and texture registers share the offset
  * space; location bits differ but one title doesn't alias local vs main at
  * one offset), which sidesteps guessing the surface's context DMA location. */
+/* ---- Late copies of small targets (off_rt_writeback_*) ---------------------
+ * A copy reaches guest memory a frame or more after the title asked for the
+ * draws. To the title those draws are done as soon as the FIFO is parsed, so
+ * at a door it frees the targets, loads the next room over them -- a shader's
+ * record, a material -- and the late copy painted black (0xFF000000) over it.
+ * An SPU then read such a record, asked for 4 GB from address 0xFF000000 over
+ * its own local store, and the scene stayed black. So the bytes at the place
+ * are kept when its draw is parsed, and a copy whose place holds anything else
+ * by the time it is ready is dropped. CV_WB_GUARD=0: write it anyway.
+ *
+ * And the place itself: an offset means one address in video memory and, when
+ * its megabyte is IO-mapped, another one in main memory. cellGcmResolveOffset
+ * guesses by table. Code Veronica also puts these targets inside its frame
+ * buffers (offset 0x0128A000, pitch 5120), and that megabyte is mapped to its
+ * heap: 90 black lines went to 0x4108A000 every frame, over the records of its
+ * shaders. The surface's own DMA context says which memory it is: use that. */
+#define WB_MAX_PIXELS 16384u
+#define WB_SEEN 24
+typedef struct { u32 off, w, h, gp, ea; u64 stamp; u8* px; } WbSeen;
+static volatile long s_rt_main_used;     /* a colour target in main memory was seen: guess by table for the initial contents */
+static u32 rt_guest_ea(u32 off, int in_main)
+{
+    extern u32 cellGcmResolveOffset(u32); extern u32 cellGcmResolveIO(u32); extern u32 cellGcmResolveLocated(int, u32);
+    if (in_main) { const u32 ea = cellGcmResolveIO(off); return ea ? ea : 0xFFFFFFFFu; }
+    const u32 ea = cellGcmResolveLocated(1, off), old = cellGcmResolveOffset(off);
+    static int n = 0;
+    if (ea != old && n < 8) { n++; fprintf(stderr, "[RT-PLACE] target 0x%08X is in video memory (0x%08X), not at 0x%08X%c", off, ea, old, 10); }
+    return ea;
+}
+static WbSeen s_wb_seen[WB_SEEN];
+static SRWLOCK s_wb_seen_lock = SRWLOCK_INIT;
+static u64 s_wb_stamp;
+static DXGI_FORMAT rsx_surface_dxgi(u32 fmt);
+static void wb_see(u32 off, u32 w, u32 h, u32 pitch, int in_main)      /* FIFO thread: a small target is drawn to */
+{
+    extern uint8_t* vm_base;
+    if (in_main) s_rt_main_used = 1;
+    if (!off || !w || !h || (u64)w * h > WB_MAX_PIXELS || !vm_base) return;
+    const u32 gp = pitch ? pitch : w * 4, ea = rt_guest_ea(off, in_main);
+    if (gp < w * 4 || ea == 0xFFFFFFFFu) return;
+    AcquireSRWLockExclusive(&s_wb_seen_lock);
+    WbSeen* e = NULL;
+    for (int i = 0; i < WB_SEEN; i++) if (s_wb_seen[i].px && s_wb_seen[i].off == off && s_wb_seen[i].w == w && s_wb_seen[i].h == h) { e = &s_wb_seen[i]; break; }
+    if (!e) { e = &s_wb_seen[0]; for (int i = 1; i < WB_SEEN; i++) if (s_wb_seen[i].stamp < e->stamp) e = &s_wb_seen[i]; }
+    if (!e->px) e->px = (u8*)malloc(WB_MAX_PIXELS * 4u);
+    if (e->px) {
+        e->off = off; e->w = w; e->h = h; e->gp = gp; e->ea = ea; e->stamp = ++s_wb_stamp;
+        for (u32 y = 0; y < h; y++) memcpy(e->px + (u64)y * w * 4, vm_base + ea + (u64)y * gp, (size_t)w * 4);
+    }
+    ReleaseSRWLockExclusive(&s_wb_seen_lock);
+}
+/* Under s_wb_seen_lock: the record of this place while it is still untouched, else NULL. */
+static WbSeen* wb_untouched(u32 off, u32 w, u32 h)
+{
+    extern uint8_t* vm_base;
+    for (int i = 0; i < WB_SEEN; i++) {
+        WbSeen* e = &s_wb_seen[i];
+        if (!e->px || e->off != off || e->w != w || e->h != h) continue;
+        const u8* g = vm_base + e->ea; const u32 gp = e->gp;
+        for (u32 y = 0; y < h; y++) if (memcmp(e->px + (u64)y * w * 4, g + (u64)y * gp, (size_t)w * 4)) return NULL;
+        return e;
+    }
+    return NULL;
+}
+
 static u32 current_rt_off(u32* out_w, u32* out_h, u32 out_mrt[3])
 {
     extern int cellGcmOffsetIsDisplay(u32 offset);
@@ -9665,6 +9757,7 @@ static u32 current_rt_off(u32* out_w, u32* out_h, u32 out_mrt[3])
           s_c_off[0] = st->surface_color_offset[0]; s_c_off[1] = st->surface_color_offset[1];
           s_c_off[2] = st->surface_color_offset[2]; s_c_off[3] = st->surface_color_offset[3];
           s_c_cw = st->surface_clip_w; s_c_ch = st->surface_clip_h; s_c_fmt = st->surface_format;
+          if (ret && rsx_surface_dxgi(st->surface_format) == DXGI_FORMAT_R8G8B8A8_UNORM) wb_see(ret, w, h, st->surface_color_pitch[sel], st->surface_color_dma[sel] == 0xFEED0001u);
           s_c_ret = ret; s_c_w = w; s_c_h = h;
           s_c_mrt[0] = mrt0; s_c_mrt[1] = mrt1; s_c_mrt[2] = mrt2;
           s_rt_ok = 1;
@@ -9952,7 +10045,7 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt)
                   (want_fmt == DXGI_FORMAT_R32G32B32A32_FLOAT) ? 16u :
                   (want_fmt == DXGI_FORMAT_R32_FLOAT) ? 4u : 4u;
         u32 pitch = (pw * bpp + 255) & ~255u;
-        u32 src = cellGcmResolveOffset(off);
+        u32 src = s_rt_main_used ? cellGcmResolveOffset(off) : rt_guest_ea(off, 0);
         const double _f0 = perf_now();
         /* Black start, an all-zero guest surface, or no guest copy at all: a
          * clear gives the same image without a staging buffer, a CPU pass over
@@ -10401,6 +10494,24 @@ static void off_rt_writeback_flush(void)
         if (gp < r->w * 4) continue;
         u8* mp = NULL; D3D12_RANGE rr = {0, (SIZE_T)pitch * r->h};
         if (FAILED(r->wb->lpVtbl->Map(r->wb, 0, &rr, (void**)&mp)) || !mp) continue;
+        static int guard = -1;
+        if (guard < 0) { const char* e = getenv("CV_WB_GUARD"); guard = !(e && *e == '0'); }
+        AcquireSRWLockExclusive(&s_wb_seen_lock);
+        WbSeen* seen = wb_untouched(r->off, r->w, r->h);
+        if (seen && guard) {
+            if (ea != seen->ea || gp != seen->gp) {
+                static int n = 0;
+                if (n++ < 12) fprintf(stderr, "[RTWB] copy %ux%u of 0x%08X: written at 0x%08X pitch %u; the table said 0x%08X pitch %u%c", r->w, r->h, r->off, seen->ea, seen->gp, ea, gp, 10);
+            }
+            ea = seen->ea; gp = seen->gp;
+        }
+        if (!seen) {
+            static int n = 0;
+            if (n++ < 40) {
+                fprintf(stderr, "[RTWB] late copy of 0x%08X %ux%u %s: the game already uses this memory for something else%c",
+                        r->off, r->w, r->h, guard ? "dropped" : "WRITTEN", 10); }
+        }
+        if (seen || !guard) {
         for (u32 y = 0; y < r->h; y++) {
             const u8* s = mp + (u64)y * pitch;
             u8* d = vm_base + ea + (u64)y * gp;
@@ -10408,7 +10519,10 @@ static void off_rt_writeback_flush(void)
                 d[x*4+0] = s[x*4+3]; d[x*4+1] = s[x*4+0];
                 d[x*4+2] = s[x*4+1]; d[x*4+3] = s[x*4+2];
             }
+            if (seen) memcpy(seen->px + (u64)y * r->w * 4, d, (size_t)r->w * 4);   /* our own change is not the title's */
         }
+        }
+        ReleaseSRWLockExclusive(&s_wb_seen_lock);
         D3D12_RANGE wr = {0, 0};
         r->wb->lpVtbl->Unmap(r->wb, 0, &wr);
         { static int n = 0; if (n++ < 8)
@@ -15500,6 +15614,7 @@ skip_dump_consider: ;
               : s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, 0,
                                                  s_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
           if (_ph == DXGI_ERROR_DEVICE_REMOVED || _ph == DXGI_ERROR_DEVICE_RESET) dred_report("Present");
+          if (g_rsx_present_hook) g_rsx_present_hook();
           perf_overlay_frame(); present_pace_note(); }   /* skipped for an offscreen-only batch */
 
     if (cv_diag) cv_present_ms = (perf_now() - cv_present_start) * 1000.0;
@@ -15804,7 +15919,7 @@ int rsx_d3d12_pose_replay_enabled(void)
         const int fsr = fg && !strcmp(fg, "1");
         const int fsr_replay = fsr && (!g || !*g || !strcmp(g, "replay"));
         const int fsr_30 = fsr && g && !strcmp(g, "30");
-        on = vp_sets() == 3 && !(r && !strcmp(r, "0")) && (!fsr || fsr_replay || fsr_30);
+        on = vp_sets() == 3 && s_vp_sets_interp == 3 && !(r && !strcmp(r, "0")) && (!fsr || fsr_replay || fsr_30);
         s_replay_second = !fsr_30;
         fprintf(stderr, "[POSE-REPLAY] v2 %s; native 30 Hz guest draws, each batch presented %s; FSR=%d%c",
                 on ? "on" : "off", s_replay_second ? "interpolated then recorded" : "once (FSR doubles)", fsr, 10);
@@ -17485,6 +17600,31 @@ static u32 upload_tris_vp_indexed(const rsx_state* state, u32 first, u32 count)
 static u32 s_carry_epoch, s_carry_next = ~0u, s_carry_start, s_carry_len;
 /* cont: this entry continues the previous one's strip (a joined run), so its
  * open segment is carried even without primitive restart. */
+#include <smmintrin.h>
+/* Triangles t.. of one 16-bit strip segment as (index, record) triplets, with
+ * the parity flip: three big-endian indices per shuffle. Leaves the last
+ * triangle (an 8-byte load there would read past the segment) and whatever
+ * does not fit to the plain loop; returns the triangles written. */
+static inline u32 strip16_emit(u32* rec, const u8* seg_ib, u32 t, u32 seg_len, u32 room_tris, u32 cur, u32* vmin, u32* vmax)
+{
+    if (t + 3 >= seg_len) return 0;
+    u32 n = seg_len - 3 - t; if (n > room_tris) n = room_tris;
+    const __m128i even = _mm_setr_epi8(1,0,-1,-1, 3,2,-1,-1, 5,4,-1,-1, 5,4,-1,-1);
+    const __m128i odd  = _mm_setr_epi8(1,0,-1,-1, 5,4,-1,-1, 3,2,-1,-1, 3,2,-1,-1);
+    const __m128i c = _mm_set1_epi32((int)cur);
+    __m128i lo = _mm_set1_epi32((int)*vmin), hi = _mm_set1_epi32((int)*vmax);
+    for (u32 i = 0; i < n; i++, rec += 6) {
+        const __m128i raw = _mm_loadl_epi64((const __m128i*)(seg_ib + (u64)(t + i) * 2));
+        const __m128i v = _mm_shuffle_epi8(raw, ((t + i) & 1) ? odd : even);
+        _mm_storeu_si128((__m128i*)rec, _mm_unpacklo_epi32(v, c));
+        _mm_storel_epi64((__m128i*)(rec + 4), _mm_unpackhi_epi32(v, c));
+        lo = _mm_min_epu32(lo, v); hi = _mm_max_epu32(hi, v);
+    }
+    lo = _mm_min_epu32(lo, _mm_shuffle_epi32(lo, 0x4E)); lo = _mm_min_epu32(lo, _mm_shuffle_epi32(lo, 0xB1));
+    hi = _mm_max_epu32(hi, _mm_shuffle_epi32(hi, 0x4E)); hi = _mm_max_epu32(hi, _mm_shuffle_epi32(hi, 0xB1));
+    *vmin = (u32)_mm_cvtsi128_si32(lo); *vmax = (u32)_mm_cvtsi128_si32(hi);
+    return n;
+}
 static u32 upload_strip_vp_indexed(const rsx_state* state, u32 first, u32 count, int fan, int cont)
 {
     VP_FETCH_BEGIN();
@@ -17537,10 +17677,19 @@ static u32 upload_strip_vp_indexed(const rsx_state* state, u32 first, u32 count,
         u8* vbase = vf_parity_base();
         u32* rec = (u32*)vbase + (u64)r0 * 2;
         u32 vmin = s_vf_vmin, vmax = s_vf_vmax;
+        const __m128i sent_be = _mm_set1_epi16((short)(u16)(((sentinel & 0xFFu) << 8) | ((sentinel >> 8) & 0xFFu)));
         for (u32 k = k0; k <= total && o + 3 <= tris * 3; k++) {
+            if (!restart) { seg_len += total - k; k = total; }
+            else if (idx16) while (k + 8 <= total && !_mm_movemask_epi8(_mm_cmpeq_epi16(sent_be,
+                                _mm_loadu_si128((const __m128i*)(idx_base + (u64)(base + k) * 2))))) { k += 8; seg_len += 8; }
             u32 idx = k < total ? read_idx_ptr(idx_base, idx16, base + k) : 0;
             if (k < total && !(restart && idx == sentinel)) { seg_len++; continue; }
-            for (u32 t = (seg == 0 ? skip : 0); t + 2 < seg_len && o + 3 <= tris * 3; t++) {
+            u32 t = (seg == 0 ? skip : 0);
+            if (idx16 && !fan) {
+                const u32 n = strip16_emit(rec + (u64)o * 2, idx_base + (u64)(base + seg) * 2, t, seg_len, tris - o / 3, cur_u, &vmin, &vmax);
+                t += n; o += n * 3;
+            }
+            for (; t + 2 < seg_len && o + 3 <= tris * 3; t++) {
                 u32 i0 = fan ? 0 : t, i1 = t + 1, i2 = t + 2;
                 if (!fan && (t & 1)) { u32 tmp = i1; i1 = i2; i2 = tmp; }
                 u32 v0 = read_idx_ptr(idx_base, idx16, base + seg + i0);

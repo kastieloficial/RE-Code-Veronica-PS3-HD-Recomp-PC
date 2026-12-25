@@ -17,7 +17,7 @@
 #include "modern_bindings.h"
 #include "../../libs/codec/audio_gain.h"
 extern "C" {
-extern uint8_t* vm_base;extern int g_pad_block;void* rsx_d3d12_window();
+extern uint8_t* vm_base;extern int g_pad_block;void* rsx_win_window();
 uint32_t vm_read32(uint64_t);uint16_t vm_read16(uint64_t);uint8_t vm_read8(uint64_t);
 void vm_write32(uint64_t,uint32_t);void vm_write16(uint64_t,uint16_t);void vm_write8(uint64_t,uint8_t);
 uint32_t cv_modern_axes();
@@ -28,7 +28,7 @@ std::atomic<int> modern{0};std::atomic<unsigned> generation{0};
 unsigned seen=~0u;Hold held;uint32_t actor=0;bool steer=false;float wanted=0;
 bool readable(uint32_t a,unsigned n){MEMORY_BASIC_INFORMATION m{};return a>=0x10000&&n&&uint64_t(a)+n<=0x100000000ull&&VirtualQuery(vm_base+a,&m,sizeof(m))&&m.State==MEM_COMMIT&&!(m.Protect&(PAGE_NOACCESS|PAGE_GUARD))&&uintptr_t(vm_base)+uint64_t(a)+n<=uintptr_t(m.BaseAddress)+m.RegionSize;}
 float real(uint32_t a){uint32_t w=vm_read32(a);float f;memcpy(&f,&w,4);return f;}
-bool focused(){return !g_pad_block&&GetForegroundWindow()==static_cast<HWND>(rsx_d3d12_window());}
+bool focused(){return !g_pad_block&&GetForegroundWindow()==static_cast<HWND>(rsx_win_window());}
 void reset(){held.reset();steer=false;}
 std::wstring ini(){wchar_t path[32768];GetModuleFileNameW(nullptr,path,32768);return (std::filesystem::path(path).parent_path()/L"cv_launcher.ini").wstring();}
 // Optional inventory improvements (both opt-in, off by default, independent):
@@ -148,11 +148,79 @@ extern "C" uint32_t cv_controls_previous(uint32_t previous){
  return previous;
 }
 extern "C" std::atomic<int> g_hold_door_release_frames;
+#ifndef CV_DISTRIBUTION
+void briefcase_diag_tick(uint32_t pad){
+ static int en=-1;
+ if(en<0){const char* e=std::getenv("CV_BRIEFCASE_DIAG");en=(e&&*e&&*e!='0')?1:0;}
+ if(!en)return;
+ static FILE* fp=nullptr;
+ static uint64_t t0=0;
+ static uint32_t tick=0;
+ if(!fp){
+  fp=std::fopen("briefcase-diag.txt","a");
+  if(!fp)return;
+  t0=GetTickCount64();
+  const char* fi=std::getenv("CV_FAST_INVENTORY");
+  const char* f60=std::getenv("CV_FPS_TEST_60");
+  const char* ds=std::getenv("CV_FAST_DOOR_MODE");
+  const char* hd=std::getenv("CV_HOLD_DOOR");
+  const char* vf=std::getenv("RSX_GPU_VFETCH");
+  std::fprintf(fp,"\n=== BRIEFCASE-DIAG START title=%s fast_inv=%s fps60=%s door_skip=%s hold_door=%s vfetch=%s ===\n",
+               CV_TITLE_ID,fi?fi:"0",f60?f60:"0",ds?ds:"0",hd?hd:"0",vf?vf:"0");
+  std::fflush(fp);
+ }
+ ++tick;
+ const uint32_t state=vm_read32(CV_SCENE_SYSTEM);
+ if(!readable(state,0x9C))return;
+ const int st=int((int8_t)vm_read8(state+0x95));
+ const int rm=int(vm_read8(state+0x96));
+ const int sub=int(vm_read8(state+0x97));
+ const uint32_t f50=vm_read32(state+0x50);
+ const uint32_t tasks=vm_read32(state+0x64);
+ const uint32_t blocked=vm_read32(state+0x68);
+ const uint32_t f70=vm_read32(state+0x70);
+ const uint32_t f74=vm_read32(state+0x74);
+ uint32_t inv0=0,inv4=0,inv44=0,inv54=0;
+ uint8_t i98=0,i99=0;
+ if(readable(CV_SCENE_INVENTORY,0xA0)){
+  inv0=vm_read32(CV_SCENE_INVENTORY+0x00);
+  inv4=vm_read32(CV_SCENE_INVENTORY+0x04);
+  inv44=vm_read32(CV_SCENE_INVENTORY+0x44);
+  inv54=vm_read32(CV_SCENE_INVENTORY+0x54);
+  i98=vm_read8(CV_SCENE_INVENTORY+0x98);
+  i99=vm_read8(CV_SCENE_INVENTORY+0x99);
+ }
+ static bool f9_was=false;
+ const bool f9_now=(GetAsyncKeyState(VK_F9)&0x8000)!=0;
+ const bool f9_edge=f9_now&&!f9_was;
+ f9_was=f9_now;
+ static int p_st=-999,p_rm=-1,p_sub=-1;
+ static uint32_t p_f50=~0u,p_t=~0u,p_b=~0u,p_f70=~0u,p_f74=~0u,p_i0=~0u,p_i4=~0u,p_i44=~0u,p_i54=~0u,p_pad=~0u;
+ static uint8_t p_98=0xFF,p_99=0xFF;
+ const bool changed=(st!=p_st||rm!=p_rm||sub!=p_sub||f50!=p_f50||tasks!=p_t||blocked!=p_b||
+                     f70!=p_f70||f74!=p_f74||inv0!=p_i0||inv4!=p_i4||inv44!=p_i44||inv54!=p_i54||
+                     i98!=p_98||i99!=p_99||pad!=p_pad);
+ if(f9_edge){
+  std::fprintf(fp,"[t=%llu #%u] === F9 MARK === st=%d rm=%d sub=%d\n",
+               (unsigned long long)(GetTickCount64()-t0),tick,st,rm,sub);
+  std::fflush(fp);
+ }
+ if(changed){
+  p_st=st;p_rm=rm;p_sub=sub;p_f50=f50;p_t=tasks;p_b=blocked;p_f70=f70;p_f74=f74;
+  p_i0=inv0;p_i4=inv4;p_i44=inv44;p_i54=inv54;p_98=i98;p_99=i99;p_pad=pad;
+  std::fprintf(fp,"[t=%llu #%u] st=%d rm=%d sub=%d pad=%04X act=%08X (t=%08X b=%08X) f50=%08X f70=%08X f74=%08X inv=[%08X %08X sel=%08X/%08X rep=%u/%u]\n",
+               (unsigned long long)(GetTickCount64()-t0),tick,st,rm,sub,pad&0xFFFFu,
+               tasks&~blocked,tasks,blocked,f50,f70,f74,inv0,inv4,inv44,inv54,i98,i99);
+  std::fflush(fp);
+ }
+}
+#endif
 extern "C" uint32_t cv_controls_input(uint32_t pad){
  if(g_hold_door_release_frames.exchange(0,std::memory_order_relaxed)>0)pad&=~0x0200u;
  pad=fast_inventory_tick(pad);
 #ifndef CV_DISTRIBUTION
  audio_diag_tick();   // dev: CV_AUDIO_LOG room/sound states and F9 marks
+ briefcase_diag_tick(pad);
 #endif
  steer=false;if(seen!=generation){seen=generation;reset();}
  if(!modern||!focused()||cv_quick::consumes_stick()){reset();return pad;}

@@ -12,7 +12,7 @@ void inspection_before(bool enabled) {
     inspection.valid=enabled&&system&&scene_read(inspection.scene);
     if(!same||!inspection.valid)inspection.pending=inspection.hd_pending=0;
     if(inspection.hd_pending)--inspection.hd_pending;
-    if(!inspection.hd_pending)rsx_d3d12_camera_hold(0);
+    if(!inspection.hd_pending)rsx_win_camera_hold(0);
     if(!inspection.valid)return;
     inspection.mode=vm_read32(system+0x74);
     inspection.camera_type=vm_read32(CV_SCENE_CAMERA);
@@ -20,14 +20,14 @@ void inspection_before(bool enabled) {
 }
 bool inspection_after() {
     if(!inspection.valid||!scene_matches(inspection.scene)) {
-        inspection.valid=false;inspection.pending=inspection.hd_pending=0;rsx_d3d12_camera_hold(0);return false;
+        inspection.valid=false;inspection.pending=inspection.hd_pending=0;rsx_win_camera_hold(0);return false;
     }
     const uint32_t system=inspection.scene[1],mode=vm_read32(system+0x74);
     const uint32_t tasks=vm_read32(system+0x64)&~vm_read32(system+0x68);
     // Bit 0x2000 changes ownership for detail views; 0x100/0x200 vary by
     // room. Keep low-bit special camera modes and load/render paths excluded.
     if(!(tasks&0x80)||(tasks&0x1803F)||(vm_read32(system+0x6C)&0x300)||
-       (mode&7)) {inspection.pending=inspection.hd_pending=0;rsx_d3d12_camera_hold(0);return false;}
+       (mode&7)) {inspection.pending=inspection.hd_pending=0;rsx_win_camera_hold(0);return false;}
     if(!(inspection.mode&7)&&((inspection.mode^mode)&0x2000))inspection.pending=3;
     // After loading, ownership may already be clear. The first text detail
     // view still changes camera type, without toggling the ownership bit.
@@ -61,7 +61,7 @@ void inspection_hd_update(ppu_context* ctx) {
         if(!arrived) {
             // This batch combines the old scene with new inspection state.
             // Execute its work, but keep the last complete image on screen.
-            rsx_d3d12_camera_hold(1);
+            rsx_win_camera_hold(1);
             const uint32_t system=inspection.scene[1],control=vm_read32(system+0x70);
             const uint32_t detail=(vm_read32(system+0x74)&0x2000)?1u:0u;
             vm_write32(system+0x70,(control&~1u)|detail);
@@ -79,8 +79,8 @@ void inspection_hd_update(ppu_context* ctx) {
         // Original FOV selection reads this cached detail flag before updating it.
         vm_write8(hd+0x180,(vm_read32(inspection.scene[1]+0x70)&1)?1:0);
         inspection.hd_pending=0;
-        rsx_d3d12_camera_hold(0);
-        rsx_d3d12_camera_cut();
+        rsx_win_camera_hold(0);
+        rsx_win_camera_cut();
         for(unsigned i=0;i<3;i++) {
             vm_write32(hd+0x140+4*i,vm_read32((CV_SCENE_CAMERA+0x24)+4*i));
             vm_write32(hd+0x160+4*i,vm_read32((CV_SCENE_CAMERA+0x18)+4*i));

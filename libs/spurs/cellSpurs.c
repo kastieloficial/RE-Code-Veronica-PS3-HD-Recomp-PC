@@ -9,6 +9,7 @@
  * callbacks, those can be invoked through the task submission path.
  */
 
+#include "../video/rsx_getenv_cache.h"   /* getenv() answers once per call site: these paths run thousands of times a second */
 #include "cellSpurs.h"
 #include "../../runtime/platform/win32_compat.h"
 #include "../../runtime/platform/host_thread_name.h"
@@ -3577,6 +3578,18 @@ s32 cellSpursJoinTask2(CellSpursTaskset* taskset, u32 id, u32 out)
             spu_fault_event("joined", (u32)(uintptr_t)taskset, id, 0, (u32)rc);
             break;
         }
+        /* lab: CV_JOIN_SPIN_US=<n> looks for the finish this long before sleeping */
+        { static int spin_us = -1;
+          if (spin_us < 0) { const char* e = getenv("CV_JOIN_SPIN_US"); spin_us = e ? atoi(e) : 0; }
+          if (spin_us > 0) {
+              LARGE_INTEGER t, f; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t);
+              const LONGLONG end = t.QuadPart + (LONGLONG)spin_us * f.QuadPart / 1000000;
+              do {
+                  for (int k = 0; k < 16 && s_task2_gen == gen; ++k) YieldProcessor();
+                  QueryPerformanceCounter(&t);
+              } while (s_task2_gen == gen && t.QuadPart < end);
+              if (s_task2_gen != gen) continue;
+          } }
         WaitOnAddress(&s_task2_gen, &gen, sizeof gen, 2);
     }
     ps3_tl_main_end(14);

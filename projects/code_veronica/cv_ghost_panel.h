@@ -11,7 +11,7 @@
 #include <string>
 
 std::wstring cv_key_cap_label(int vk);
-extern "C" void* rsx_d3d12_window(void);
+extern "C" void* rsx_win_window(void);
 
 namespace cv_ghost_panel {
 using namespace Gdiplus;
@@ -521,7 +521,7 @@ inline void box_quads(uint32_t width, uint32_t height, std::vector<rsx_ui_quad>&
     float cur_py = std::round(max_y * (float(pos_ny) / 1000.f));
 
     /* Free drag directly on the game window (just like SRT free placement). */
-    HWND gw = (HWND)rsx_d3d12_window();
+    HWND gw = (HWND)rsx_win_window();
     const bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
     if (gw && IsWindow(gw) && GetForegroundWindow() == gw) {
         RECT cr{}; POINT pt{};

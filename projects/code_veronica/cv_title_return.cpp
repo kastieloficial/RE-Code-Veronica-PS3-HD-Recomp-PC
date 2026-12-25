@@ -20,7 +20,7 @@
 extern "C" uint8_t* vm_base;
 extern "C" PPU_THREAD_LOCAL ppu_context* g_active_ctx;
 extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
-extern "C" void* rsx_d3d12_window(void);
+extern "C" void* rsx_win_window(void);
 extern "C" void perf_overlay_toast(const wchar_t*,int);
 extern "C" void cv_stats_reset_confirmed(void);   // launcher.cpp: the play-time statistics count returns to the title
 void CV_FN_STOP_BANK(ppu_context*);           // (sound manager, bank): stops that bank's voices
@@ -212,7 +212,7 @@ LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp) {
     return DefWindowProcW(h,msg,wp,lp);
 }
 void place_window() {
-    HWND game=static_cast<HWND>(rsx_d3d12_window());
+    HWND game=static_cast<HWND>(rsx_win_window());
     scale=cv_port_ui::scale_for(game,ui::W,ui::H);
     const int w=int(std::lround(ui::W*scale)),h=int(std::lround(ui::H*scale));
     const RECT r=cv_port_ui::center_on_game(game,w,h);
@@ -233,7 +233,7 @@ void cv_title_return_toggle(int language,int opening_input) {
         WNDCLASSW wc{};wc.lpfnWndProc=proc;wc.hInstance=GetModuleHandleW(nullptr);wc.hCursor=LoadCursorW(nullptr,MAKEINTRESOURCEW(32512));
         wc.lpszClassName=L"CVTitleReturn";wc.hIcon=LoadIconW(wc.hInstance,MAKEINTRESOURCEW(1));RegisterClassW(&wc);
         // Owned by the game window, never TOPMOST: above the game, below other programs.
-        window=CreateWindowExW(WS_EX_TOOLWINDOW,wc.lpszClassName,L"Code: Veronica",WS_POPUP,0,0,ui::W,ui::H,static_cast<HWND>(rsx_d3d12_window()),nullptr,wc.hInstance,nullptr);
+        window=CreateWindowExW(WS_EX_TOOLWINDOW,wc.lpszClassName,L"Code: Veronica",WS_POPUP,0,0,ui::W,ui::H,static_cast<HWND>(rsx_win_window()),nullptr,wc.hInstance,nullptr);
         if(!window)return;
     }
     cv_port_ui::fonts_available();   // the embedded fonts load before any Graphics of this window exists

@@ -51,12 +51,16 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--spu-dir', required=True, type=Path)
     ap.add_argument('--out-dir', required=True, type=Path)
+    ap.add_argument('--opt-dir', type=Path, help='take the images cv_spu_fast.py optimized from here')
     args = ap.parse_args()
+    def src_dir(d):
+        o = args.opt_dir / d.name if args.opt_dir else d
+        return o if (o / 'spu_recomp.c').is_file() else d
 
     images = sorted(p.parent for p in args.spu_dir.glob('*/spu_recomp.c'))
     if not images:
         sys.exit(f'No lifted SPU images in {args.spu_dir}')
-    sources = {d: (d / 'spu_recomp.c').read_text(encoding='utf-8') for d in images}
+    sources = {d: (src_dir(d) / 'spu_recomp.c').read_text(encoding='utf-8') for d in images}
 
     names, owner = set(), {}
     for d, src in sources.items():
@@ -75,7 +79,7 @@ def main():
     changed = 0
     for d, src in sources.items():
         changed += write(args.out_dir / d.name / 'spu_recomp.c', rename(src, names))
-        header = d / 'spu_recomp.h'
+        header = src_dir(d) / 'spu_recomp.h'
         if header.is_file():
             changed += write(args.out_dir / d.name / 'spu_recomp.h',
                              rename(header.read_text(encoding='utf-8'), names))

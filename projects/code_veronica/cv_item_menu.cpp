@@ -28,7 +28,7 @@
 #pragma comment(lib,"gdiplus.lib")
 #pragma comment(lib,"dwmapi.lib")
 using namespace Gdiplus;
-extern "C" void* rsx_d3d12_window(void);
+extern "C" void* rsx_win_window(void);
 extern "C" void perf_overlay_toast(const wchar_t* text,int on);    // the notice in the game's corner
 
 namespace cv_item_menu {
@@ -979,7 +979,7 @@ void activate(int id) {
     }
 }
 void place_window() {
-    HWND game=static_cast<HWND>(rsx_d3d12_window());
+    HWND game=static_cast<HWND>(rsx_win_window());
     scale=cv_port_ui::scale_for(game,W,H);
     const int w=int(std::lround(W*scale)),h=int(std::lround(H*scale));
     const RECT r=cv_port_ui::center_on_game(game,w,h);
@@ -1095,7 +1095,7 @@ void cv_item_menu_toggle(const std::wstring& game,int language) {
         wc.lpszClassName=L"CVItemMenu";wc.hIcon=LoadIconW(wc.hInstance,MAKEINTRESOURCEW(1));RegisterClassW(&wc);
         // Owned by the game window (not the launcher), no TOPMOST: above the game, below other programs.
         window=CreateWindowExW(WS_EX_TOOLWINDOW,L"CVItemMenu",L"Code: Veronica",WS_POPUP,
-                               0,0,W,H,static_cast<HWND>(rsx_d3d12_window()),nullptr,wc.hInstance,nullptr);
+                               0,0,W,H,static_cast<HWND>(rsx_win_window()),nullptr,wc.hInstance,nullptr);
         if(!window)return;
     }
     cv_port_ui::fonts_available();   // the embedded fonts load here, before any Graphics of the menu exists (GDI+ private fonts must be added first)

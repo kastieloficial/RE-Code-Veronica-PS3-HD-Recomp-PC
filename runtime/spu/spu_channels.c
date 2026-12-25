@@ -12,6 +12,7 @@
  * embed one), in a small lazily-populated registry.
  */
 
+#include "../../libs/video/rsx_getenv_cache.h"   /* getenv() answers once per call site: these paths run thousands of times a second */
 #include "spu_dma.h"
 #include "spu_coherency.h" /* lock-line lock + PPU-write coherence bitmap */
 #include "spu_helpers.h"   /* spu_splat_u32 / spu_ls_read128 (SMC microstep) */
@@ -322,17 +323,46 @@ int spu_run_with_halt(void (*entry)(spu_context*), spu_context* ctx)
  * SPU_POLL_WAIT=0 turns it off. */
 #define SPU_POLL_N 16
 volatile long long g_spu_poll_sleeps;
+static int s_poll_n = SPU_POLL_N, s_spin_us, s_spin_max;
+static unsigned s_tsc_us;
+static volatile long s_spinners;
+static void spu_poll_config(void)
+{
+    const char *u = getenv("CV_POLL_SPIN_US"), *m = getenv("CV_POLL_SPINNERS"), *n = getenv("CV_POLL_N");
+    LARGE_INTEGER f, a, b; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&a);
+    const unsigned long long t = __rdtsc();
+    do QueryPerformanceCounter(&b); while ((b.QuadPart - a.QuadPart) * 1000 < f.QuadPart);   /* 1 ms, once */
+    s_tsc_us = (unsigned)((__rdtsc() - t) / 1000);
+    if (n) s_poll_n = atoi(n);
+    s_spin_max = m ? atoi(m) : 2; s_spin_us = u ? atoi(u) : 0;
+}
 static void spu_getllar_poll_wait(spu_context* ctx, uint32_t ea, const uint8_t* mem)
 {
     static int on = -1;
-    if (on < 0) { const char* e = getenv("SPU_POLL_WAIT"); on = (e && *e == '0') ? 0 : 1; }
+    if (on < 0) { const char* e = getenv("SPU_POLL_WAIT"); spu_poll_config(); on = (e && *e == '0') ? 0 : 1; }
     if (!on) return;
     if (ea != t_poll_ea || !ctx->resv_valid || ctx->resv_ea != ea ||
         memcmp(mem, ctx->resv_line, MFC_ATOMIC_LINE) != 0) {
         t_poll_ea = ea; t_poll_n = 0;
         return;
     }
-    if (++t_poll_n < SPU_POLL_N) return;
+    if (++t_poll_n < s_poll_n) return;
+    /* The writer is usually microseconds away (the tasks of a frame hand each
+     * other their turn through this line), and a sleep costs both sides a trip
+     * through the kernel. So watch the reservation for CV_POLL_SPIN_US first,
+     * without the lock-line lock and at most CV_POLL_SPINNERS tasks at once. */
+    if (s_spin_us > 0) {
+        if (_InterlockedIncrement(&s_spinners) <= s_spin_max) {
+            const unsigned long long end = __rdtsc() + (unsigned long long)s_spin_us * s_tsc_us;
+            int changed = 0;
+            do {
+                for (int k = 0; k < 24 && *(volatile int*)&ctx->resv_valid; k++) _mm_pause();
+                changed = !*(volatile int*)&ctx->resv_valid || memcmp(mem, ctx->resv_line, MFC_ATOMIC_LINE) != 0;
+            } while (!changed && __rdtsc() < end);
+            _InterlockedDecrement(&s_spinners);
+            if (changed) { t_poll_n = 0; return; }
+        } else _InterlockedDecrement(&s_spinners);
+    }
     _InterlockedIncrement(&ctx->ch_waiters);
     AcquireSRWLockExclusive((SRWLOCK*)&ctx->ch_wait_lock);
     if (ctx->resv_valid && memcmp(mem, ctx->resv_line, MFC_ATOMIC_LINE) == 0) {
@@ -3128,3 +3158,48 @@ void spu_trace_rt(spu_context* ctx, uint32_t rt)
 #ifdef __cplusplus
 }
 #endif
+
+/* ---- Code Veronica: the record of a fragment program in the draw task ------
+ * The draw task (image 9, function 0x9F78) copies a 20-byte record {.., address
+ * at +4, .., size at +12} of the program of each draw, takes size bytes from the
+ * ring all tasks share and copies the program there. One record that holds
+ * something else (seen: opaque black pixels, 0xFF000000 in every word) moved
+ * the shared ring by 4 GB: from then on every program of the frame was written
+ * over random memory and the scene stayed black. Such a draw now takes the
+ * last good program this task used, and says where the record came from. */
+void cv_fp_record_check(spu_context* ctx)
+{
+    extern uint8_t* vm_base;
+    static __declspec(thread) uint32_t t_ea, t_size;
+    const uint32_t ea = ctx->gpr[81]._u32[0], size = ctx->gpr[82]._u32[0];
+    const uint8_t* c = ctx->ls + 0x238B0;      /* program already in the local store: 0 on a new task */
+    const uint32_t have = ((uint32_t)c[0] << 24) | ((uint32_t)c[1] << 16) | ((uint32_t)c[2] << 8) | c[3];
+    static int test = -1;                      /* CV_FP_RECORD_TEST=<n>: spoil every n-th record */
+    static volatile long seen;
+    if (test < 0) { const char* e = getenv("CV_FP_RECORD_TEST"); test = e ? atoi(e) : 0; }
+    const int spoil = test > 0 && _InterlockedIncrement(&seen) % test == 0;
+    if (__builtin_expect(size >= 16 && size <= 0x8000u && !(size & 15) && !(ea & 15) && ea >= 0x10000u && ea < 0xF0000000u && !spoil, 1)) {
+        t_ea = ea; t_size = size;
+        return;
+    }
+    static volatile long said;
+    if (_InterlockedIncrement(&said) <= 16) {
+        #define LS32(a) (((uint32_t)ctx->ls[(a) & SPU_LS_MASK] << 24) | ((uint32_t)ctx->ls[((a) + 1) & SPU_LS_MASK] << 16) | ((uint32_t)ctx->ls[((a) + 2) & SPU_LS_MASK] << 8) | ctx->ls[((a) + 3) & SPU_LS_MASK])
+        const uint32_t rec = LS32(0x23310), at = ctx->gpr[28]._u32[0], st = ctx->gpr[34]._u32[0] - 40u, cmd = ctx->gpr[83]._u32[0];
+        char b[700]; int n = snprintf(b, sizeof b, "[fp-record] bad program record: ea=0x%08X size=0x%X | record from 0x%08X, local copy 0x%05X:", ea, size, rec, at);
+        for (uint32_t i = 0; i < 20; i += 4) n += snprintf(b + n, sizeof b - n, " %08X", LS32(at + i));
+        n += snprintf(b + n, sizeof b - n, " | there now:");
+        uint8_t now[20]; SIZE_T got = 0;
+        if (rec >= 0x10000u && ReadProcessMemory(GetCurrentProcess(), vm_base + rec, now, 20, &got) && got == 20)
+            for (int i = 0; i < 20; i += 4) n += snprintf(b + n, sizeof b - n, " %02X%02X%02X%02X", now[i], now[i+1], now[i+2], now[i+3]);
+        n += snprintf(b + n, sizeof b - n, " | state:");
+        for (uint32_t i = 0; i < 48; i += 4) n += snprintf(b + n, sizeof b - n, " %08X", LS32(st + i));
+        n += snprintf(b + n, sizeof b - n, " | command:");
+        for (uint32_t i = 0; i < 16; i += 4) n += snprintf(b + n, sizeof b - n, " %08X", LS32(cmd + i));
+        fprintf(stderr, "%s\n", b); fflush(stderr);
+        #undef LS32
+        if (!spoil) { extern void spu_job_describe(const void*); spu_job_describe(ctx); }
+    }
+    const int ok = have && have == t_ea;       /* else: 16 bytes of whatever is there; the renderer refuses it and skips the draw */
+    for (int i = 0; i < 4; i++) { ctx->gpr[81]._u32[i] = have; ctx->gpr[82]._u32[i] = ok ? t_size : 16u; }
+}

@@ -32,6 +32,6 @@ struct TextBatch {
   const auto& r=raster(value);if(r.width*scale>max_width)scale=max_width/r.width;if(centered)x-=r.width*scale/2;
   for(int pass=0;pass<2;pass++)for(const auto& c:r.cells)quads.push_back({x+(c.x+(pass?0:2))*scale,y+(c.y+(pass?0:2))*scale,c.w*scale,scale,pass?color:(color&0xFF000000u),c.corners});
  }
- void submit(const ppu_context*){rsx_d3d12_set_ui_quads(quads.data(),uint32_t(quads.size()));}
+ void submit(const ppu_context*){rsx_win_set_ui_quads(quads.data(),uint32_t(quads.size()));}
 };
 }

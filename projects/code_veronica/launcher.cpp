@@ -54,6 +54,7 @@
 #include "analog_i18n.h"
 #include "launcher_i18n.h"
 #include "cv_door_skip_i18n.h"
+#include "cv_renderer_text.h"
 #include "cv_original_language.h"
 #include "cv_native_language_overlay.h"
 #include "launcher_design_i18n.h"
@@ -110,24 +111,24 @@ using namespace Gdiplus;
 
 /* runtime hooks for the live options menu (rsx_d3d12_backend.c, cellPad.c) */
 extern "C" {
-void  rsx_d3d12_set_window_mode(int mode);
-void  rsx_d3d12_set_monitor(const char* device);
-void  rsx_d3d12_set_res_scale(float f);
-void  rsx_d3d12_set_aa(int mode);
-void  rsx_d3d12_set_color_adjust(int brightness, int contrast);
-void  rsx_d3d12_set_saturation(int saturation);
-void  rsx_d3d12_set_sharpness(int pct);
-void  rsx_d3d12_set_vsync(int on);
-void  rsx_d3d12_set_vblank_target(int hz);
-void  rsx_d3d12_set_fps_cap(int hz);
+void  rsx_win_set_window_mode(int mode);
+void  rsx_win_set_monitor(const char* device);
+void  rsx_win_set_res_scale(float f);
+void  rsx_win_set_aa(int mode);
+void  rsx_win_set_color_adjust(int brightness, int contrast);
+void  rsx_win_set_saturation(int saturation);
+void  rsx_win_set_sharpness(int pct);
+void  rsx_win_set_vsync(int on);
+void  rsx_win_set_vblank_target(int hz);
+void  rsx_win_set_fps_cap(int hz);
 void  cv_set_fps_cap(float hz);
 void  cv_set_vblank_hz(double hz);
-void  rsx_d3d12_set_frame_pace(int hz);
-void  rsx_d3d12_close(void);
-void* rsx_d3d12_window(void);
+void  rsx_win_set_frame_pace(int hz);
+void  rsx_win_close(void);
+void* rsx_win_window(void);
 extern void (*g_rsx_menu_hook)(void);
 extern void (*g_rsx_key_hook)(unsigned vk);
-extern "C" void rsx_d3d12_request_screenshot(void);
+extern "C" void rsx_win_request_screenshot(void);
 extern int g_pad_shortcut_chords;
 void  perf_overlay_toast(const wchar_t* text, int on);
 void  cv_focus_pause_enable(int on);               /* cv_focus_pause.cpp */
@@ -393,6 +394,7 @@ struct Settings {
     int overlay_corner = 1, overlay_layout = 0;   /* 0 tl, 1 tr, 2 bl, 3 br; 0 a row, 1 a column */
     int overlay_size = 1, overlay_text_only = 0;  /* 0 small, 1 medium, 2 large; 1: no box behind the numbers */
     int shader_compiler=0; // 0 DXC default, 1 FXC compatibility; restart required
+    int renderer=0;        // 0 DirectX 12 (default), 1 DirectX 11 (experimental); restart required
     bool shader_opt[6] = { true, true, true, true, true, true };   /* k_shader_opts, Desempenho page */
     std::wstring tex_dir;              /* texture mods (Mods page); empty: "mods/textures" beside the exe */
     std::wstring tex_dump_dir;         /* where dumps go; empty: <tex_dir>\<version>\dump */
@@ -460,6 +462,8 @@ const char* k_mode_env[] = { "window", "borderless", "fullscreen" };
 std::wstring res_name(int i) { return i == 1 ? T(S_RES_NATIVE) : k_res[i].name; }
 std::wstring mode_name(int i) { return T(S_MODE_WINDOW + i); }
 std::wstring aa_name(int i) { return T(S_AA_OFF + i); }
+std::wstring renderer_name(int i) { return cv_renderer_text::get(g_lang, i == 1 ? cv_renderer_text::Dx11 : cv_renderer_text::Dx12); }
+const wchar_t* renderer_label() { return cv_renderer_text::get(g_lang, cv_renderer_text::Label); }
 std::wstring pose_device_name(int i){return T(i?S_POSE_GPU:S_POSE_CPU);}
 bool frame_generation_allowed(){const char* d=getenv("CV_FPS_DIAGNOSTIC"),*p=getenv("CV_FSR_DIAGNOSTIC");return !(d&&!strcmp(d,"1"))||(p&&!strcmp(p,"1"));}
 /* Present-slot rate for the precise frame pacing option: 0 = off (option off, FPS comparison, or frame generation running). */
@@ -959,6 +963,7 @@ Settings load_settings()
     for (int i = 0; i < NSHADER_OPTS; i++)
         s.shader_opt[i] = _wtoi(ini_get(L"shaders", k_shader_opts[i].key, L"1").c_str()) != 0;
     s.shader_compiler=ini_get(L"shaders",L"compilador",L"dxc")==L"fxc"?1:0;
+    s.renderer=ini_get(L"tela",L"renderizador",L"dx12")==L"dx11"?1:0;
     s.tex_dir = ini_get(L"texturas", L"pasta", L"");
     s.tex_dump_dir = ini_get(L"texturas", L"pasta_extraidas", L"");
     s.skin_dir = ini_get(L"skins", L"pasta", L"");
@@ -1106,6 +1111,7 @@ void save_settings(const Settings& s)
     for (int i = 0; i < NSHADER_OPTS; i++)
         ini_set(L"shaders", k_shader_opts[i].key, s.shader_opt[i] ? L"1" : L"0");
     ini_set(L"shaders",L"compilador",s.shader_compiler?L"fxc":L"dxc");
+    ini_set(L"tela",L"renderizador",s.renderer?L"dx11":L"dx12");
     ini_set(L"texturas", L"pasta", s.tex_dir);
     ini_set(L"texturas", L"pasta_extraidas", s.tex_dump_dir);
     ini_set(L"skins", L"pasta", s.skin_dir);
@@ -1305,7 +1311,7 @@ std::wstring hk_key(int id) { return std::wstring{ HK_MARK, wchar_t(0xE100 + g.s
 /* ids */
 enum {
     ID_NAV = 100,               /* + page */
-    ID_DD_MODE = 200, ID_DD_RES = 201, ID_DD_AA = 202, ID_DD_LANG = 203, ID_DD_FPS = 204, ID_DD_MONITOR = 205, ID_DD_SHARP = 206, ID_DD_POSE_DEVICE = 207, ID_GRAPHICS_FRAME_GEN = 208, ID_GRAPHICS_VSYNC = 209, ID_GRAPHICS_FILM = 210, ID_DD_GAME_TEXT = 211, ID_GRAPHICS_SHADOWS=212, ID_DD_COMBAT_HUD=213, ID_DD_MANUAL_RELOAD=214, ID_DD_ORIGINAL_LANGUAGE=215, ID_GRAPHICS_SMOOTH=216, ID_GRAPHICS_DOF=217, ID_GRAPHICS_LETTERBOX=218, ID_GRAPHICS_FRAME_PACE=219, ID_DD_ITEM = 300,  /* + item index */
+    ID_DD_MODE = 200, ID_DD_RES = 201, ID_DD_AA = 202, ID_DD_LANG = 203, ID_DD_FPS = 204, ID_DD_MONITOR = 205, ID_DD_SHARP = 206, ID_DD_POSE_DEVICE = 207, ID_GRAPHICS_FRAME_GEN = 208, ID_GRAPHICS_VSYNC = 209, ID_GRAPHICS_FILM = 210, ID_DD_GAME_TEXT = 211, ID_GRAPHICS_SHADOWS=212, ID_DD_COMBAT_HUD=213, ID_DD_MANUAL_RELOAD=214, ID_DD_ORIGINAL_LANGUAGE=215, ID_GRAPHICS_SMOOTH=216, ID_GRAPHICS_DOF=217, ID_GRAPHICS_LETTERBOX=218, ID_GRAPHICS_FRAME_PACE=219, ID_DD_RENDERER=230, ID_DD_ITEM = 300,  /* + item index */
     ID_DD_UP = 390, ID_DD_DOWN = 391, ID_DD_THUMB = 392, ID_DD_TRACK = 393,
     ID_PLAY = 400, ID_RESUME, ID_QUIT,
     ID_GAME_BROWSE = 500, ID_GAME_OPEN, ID_RAP_BROWSE, ID_RAP_OPEN, ID_SAVE_BROWSE, ID_SAVE_OPEN, ID_SAVE_DEFAULT,
@@ -2287,9 +2293,12 @@ void draw_inicio(Graphics& gr,const Font& head,const Font& body,const Font&,cons
   SolidBrush vink(C_DIM);
   gr.DrawString(vsync_hint[g_lang>=0&&g_lang<LANG_COUNT?g_lang:1],-1,&hint_font,RectF(vhx,vhy,cw-32,48),&vsf,&vink);
   /* "Ritmo de quadros preciso" was removed: its CPU wait before Present(1) could miss a vblank and judder (VSync alone paces). */}
+ /* DirectX 11 is an opt-in for weak PCs; DirectX 12 stays the default. Applied on the next start. */
+ setting(2,4,renderer_label(),renderer_name(g.s.renderer),g.running?-1:ID_DD_RENDERER,!g.running);
  text(gr,cv_enhanced_text::get(g_lang,cv_enhanced_text::RestartApply),x,749,hint_font,C_DIM,StringAlignmentNear,w,24);
  text(gr,cv_dof_help(g_lang),x,779,hint_font,C_DIM,StringAlignmentNear,w,32);
  std::wstring note=(g.s.fps>=FPS_UNLIMITED_IDX)?fps_unlocked_note(g_lang):T(g.s.fps?S_FPS_NOTE_60:S_FPS_NOTE_30);if(g.s.fps>=1&&g.s.frame_generation&&frame_generation_allowed())note+=L"\n"+std::wstring(T(S_FPS_NOTE_FG));if(g.s.vsync&&!(g.s.fps>=1&&g.s.frame_generation&&frame_generation_allowed()))note+=L"\n"+std::wstring(T(S_FPS_NOTE_VSYNC));
+ if(g.s.renderer==1)note+=L"\n"+std::wstring(cv_renderer_text::get(g_lang,cv_renderer_text::Note));
  StringFormat sf;sf.SetLineAlignment(StringAlignmentNear);if(g_lang==LANG_AR)sf.SetFormatFlags(StringFormatFlagsDirectionRightToLeft);SolidBrush ink(C_DIM);
  /* The note grows with VSync and frame pacing on: size it to its text so no paragraph is clipped and the page scrolls to it. */
  RectF note_size;gr.MeasureString(note.c_str(),-1,&hint_font,RectF(0,0,w,100000.f),&sf,&note_size);const float note_h=std::max(60.f,note_size.Height+4);
@@ -5303,6 +5312,7 @@ void paint(HDC hdc)
         else if(g.open_dd==ID_DD_TROPHY_FILTER){items={trophy_text(tt::All),trophy_text(tt::Unlocked),trophy_text(tt::Locked)};sel=trophy_filter;}
         else if (g.open_dd == ID_DD_RES) { for (int i = 0; i < 5; i++) items.push_back(res_name(i)); sel = g.s.res; }
         else if (g.open_dd == ID_DD_AA) { for (int i = 0; i < 3; i++) items.push_back(aa_name(i)); sel = g.s.aa; }
+        else if (g.open_dd == ID_DD_RENDERER) { for (int i = 0; i < 2; i++) items.push_back(renderer_name(i)); sel = g.s.renderer; }
         else if(g.open_dd==ID_DD_POSE_DEVICE){for(int i=0;i<2;i++)items.push_back(pose_device_name(i));sel=g.s.pose_device;}
         else if (g.open_dd == ID_DD_FPS) {
             const int start_i = (g.running && g.applied_fps >= 1) ? 1 : 0;
@@ -5531,27 +5541,27 @@ void apply_live(bool restore_menu = true)
     if (!g.running) return;
     if (g.s.mode != g.applied_mode) {
         g.applied_mode = g.s.mode;
-        rsx_d3d12_set_window_mode(g.s.mode);
+        rsx_win_set_window_mode(g.s.mode);
         if (restore_menu) SetTimer(g.hwnd, 2, 200, NULL);   /* then put the menu back on top */
     }
     if (g.s.monitor != g.applied_monitor) {
         g.applied_monitor = g.s.monitor;
         std::string dev; dev.reserve(g.s.monitor.size());
         for (wchar_t ch : g.s.monitor) dev.push_back(ch < 128 ? char(ch) : '?');
-        rsx_d3d12_set_monitor(dev.c_str());
+        rsx_win_set_monitor(dev.c_str());
         if (restore_menu) SetTimer(g.hwnd, 2, 200, NULL);
     }
     if (g.s.res != g.applied_res) {
         g.applied_res = g.s.res;
-        rsx_d3d12_set_res_scale((float)atof(k_res[g.s.res].scale));
+        rsx_win_set_res_scale((float)atof(k_res[g.s.res].scale));
     }
     if (g.s.aa != g.applied_aa) {
         g.applied_aa = g.s.aa;
-        rsx_d3d12_set_aa(g.s.aa);
+        rsx_win_set_aa(g.s.aa);
     }
-    rsx_d3d12_set_color_adjust(g.s.brightness, g.s.contrast);
-    rsx_d3d12_set_saturation(g.s.saturation);
-    rsx_d3d12_set_sharpness(g.s.sharpness);
+    rsx_win_set_color_adjust(g.s.brightness, g.s.contrast);
+    rsx_win_set_saturation(g.s.saturation);
+    rsx_win_set_sharpness(g.s.sharpness);
     if (g.applied_fps >= 1 && g.s.fps >= 1 && g.s.fps != g.applied_fps && !opt30_comparison()) {
         g.applied_fps = g.s.fps;
         const int cap_hz = k_fps_caps[std::clamp(g.s.fps, 1, FPS_COUNT - 1)];
@@ -5559,11 +5569,11 @@ void apply_live(bool restore_menu = true)
         /* Keep VBLANK_HZ at 1000 for >60 FPS so main.cpp's 1ms timer never
          * under-clocks the exact RTSS-style Present() limiter (e.g. 116 vs 120). */
         cv_set_vblank_hz(cap_hz == 60 ? 60.0 : 1000.0);
-        rsx_d3d12_set_vblank_target(cap_hz);
-        rsx_d3d12_set_fps_cap(cap_hz);
+        rsx_win_set_vblank_target(cap_hz);
+        rsx_win_set_fps_cap(cap_hz);
     }
-    if(!opt30_comparison()&&!(g.s.fps>=1&&g.s.frame_generation&&frame_generation_allowed()))rsx_d3d12_set_vsync(g.s.vsync);
-    rsx_d3d12_set_frame_pace(frame_pace_target(g.s));
+    if(!opt30_comparison()&&!(g.s.fps>=1&&g.s.frame_generation&&frame_generation_allowed()))rsx_win_set_vsync(g.s.vsync);
+    rsx_win_set_frame_pace(frame_pace_target(g.s));
     g_pad_shortcut_chords=1;
     cellpad_set_map(&g.s.btn[0][0], &g.s.key[0][0]);
     set_map_env();
@@ -5586,9 +5596,9 @@ void hide_menu()
     g.cap = CAP_NONE; g.open_dd = -1;
     SetWindowPos(g.hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     if(g.s.enhancements[E_HIDE])ShowWindow(g.hwnd, SW_HIDE);
-    if (HWND gw = (HWND)rsx_d3d12_window()) {
+    if (HWND gw = (HWND)rsx_win_window()) {
         if(!g.s.enhancements[E_HIDE]&&g.s.mode!=0)ShowWindow(g.hwnd,SW_MINIMIZE);
-        SetForegroundWindow(gw);
+        if (const char* lab = getenv("CV_LAB"); !(lab && *lab == '1')) SetForegroundWindow(gw);
     }
 }
 void toggle_menu() { if (GetForegroundWindow() == g.hwnd) hide_menu(); else show_menu(); }
@@ -5651,7 +5661,7 @@ void quit_game()
 {
     cv_focus_pause_set_manual(0);
     InterlockedExchange(&g_quit_all, 1);
-    if (rsx_d3d12_window()) rsx_d3d12_close();
+    if (rsx_win_window()) rsx_win_close();
     else { stats_stop(); ExitProcess(0); }   /* still booting: nothing to close yet */
 }
 void start_game();
@@ -5792,6 +5802,7 @@ void click(int id)
             else if(g.open_dd==ID_DD_TROPHY_FILTER)trophy_filter=i;
             else if(g.open_dd==ID_SHADER_COMPILER)g.s.shader_compiler=i!=0;
             else if (g.open_dd == ID_DD_RES) g.s.res = i;
+            else if (g.open_dd == ID_DD_RENDERER) { if (!g.running) g.s.renderer = i != 0 ? 1 : 0; }
             else if (g.open_dd == ID_DD_AA) g.s.aa = i;
             else if (g.open_dd == ID_DD_FPS && !opt30_comparison()) {
                 const int start_i = (g.running && g.applied_fps >= 1) ? 1 : 0;
@@ -5862,6 +5873,7 @@ void click(int id)
     if(id==ID_QUICK_EDIT_KEY_CLEAR){g.s.quick.edit_key=0;changed();return;}if(id==ID_QUICK_EDIT_BUTTON_CLEAR){g.s.quick.edit_button=-1;changed();return;}
     if(id==ID_QUICK_CONFIRM_KEY_CLEAR){g.s.quick.confirm_key=0;changed();return;}if(id==ID_QUICK_CONFIRM_BUTTON_CLEAR){g.s.quick.confirm_button=-1;changed();return;}
     if(id==ID_SHADER_COMPILER){g.open_dd=id;g.dd_scroll=0;InvalidateRect(g.hwnd,nullptr,FALSE);return;}
+    if(id==ID_DD_RENDERER&&!g.running){g.open_dd=id;g.dd_scroll=0;InvalidateRect(g.hwnd,nullptr,FALSE);return;}
     if(id==ID_QUICK_ON){g.s.quick.on=!g.s.quick.on;changed();return;}
     if(id>=ID_QUICK_SLOT&&id<ID_QUICK_SLOT+4){g.open_dd=id;g.dd_scroll=0;InvalidateRect(g.hwnd,nullptr,FALSE);return;}
     if(id==ID_QUICK_KEY||id==ID_QUICK_BUTTON||(id>=ID_QUICK_DIR&&id<ID_QUICK_DIR+4)){g.cap=id==ID_QUICK_KEY?CAP_QUICK_KEY:id==ID_QUICK_BUTTON?CAP_QUICK_BTN:CAP_QUICK_DIR;g.cap_slot=id-ID_QUICK_DIR;g.cap_since=GetTickCount64();SetFocus(g.hwnd);for(int i=0;i<PAD_PHYS_MAX;i++){PadPhys p{};pad_phys_poll(i,&p);g.pad_prev[i]=p.buttons;}InvalidateRect(g.hwnd,nullptr,FALSE);return;}
@@ -5902,7 +5914,7 @@ void click(int id)
         changed();
     }
     else if (id >= ID_PATCH && id < ID_PATCH + NPATCHES) { g.s.patch[id - ID_PATCH] ^= true; changed(); }
-    else if (id == ID_DD_ORIGINAL_LANGUAGE || id == ID_DD_MANUAL_RELOAD || id == ID_DD_COMBAT_HUD || id == ID_DD_GAME_TEXT || id == ID_DD_TROPHY_CORNER || id == ID_DD_TROPHY_FILTER || id == ID_DD_MODE || id == ID_DD_MONITOR || id == ID_DD_RES || id == ID_DD_AA || id == ID_DD_FPS || id == ID_DD_POSE_DEVICE || id == ID_DD_SHARP || id == ID_DD_LANG || id == ID_DD_CURSOR || id==ID_DD_SRT_ENEMIES || id==ID_DD_SRT_CORNER || id==ID_DD_SRT_LANGUAGE || id == ID_DD_OV_CORNER || id == ID_DD_OV_LAYOUT || id == ID_DD_OV_SIZE || id == ID_DD_OV_BG || id == ID_DD_SRT_INVPOS || id == ID_DD_SRT_WINDOW || id == ID_DD_SRT_BOSSBAR || id == ID_DD_GHOST_MODE || id == ID_DD_GHOST_CORNER || id == ID_DD_GHOST_ROWS || id == ID_DD_GHOST_FIGURE || id == ID_DD_GHOST_TRAIL) {
+    else if (id == ID_DD_ORIGINAL_LANGUAGE || id == ID_DD_MANUAL_RELOAD || id == ID_DD_COMBAT_HUD || id == ID_DD_GAME_TEXT || id == ID_DD_TROPHY_CORNER || id == ID_DD_TROPHY_FILTER || id == ID_DD_MODE || id == ID_DD_MONITOR || id == ID_DD_RES || id == ID_DD_RENDERER || id == ID_DD_AA || id == ID_DD_FPS || id == ID_DD_POSE_DEVICE || id == ID_DD_SHARP || id == ID_DD_LANG || id == ID_DD_CURSOR || id==ID_DD_SRT_ENEMIES || id==ID_DD_SRT_CORNER || id==ID_DD_SRT_LANGUAGE || id == ID_DD_OV_CORNER || id == ID_DD_OV_LAYOUT || id == ID_DD_OV_SIZE || id == ID_DD_OV_BG || id == ID_DD_SRT_INVPOS || id == ID_DD_SRT_WINDOW || id == ID_DD_SRT_BOSSBAR || id == ID_DD_GHOST_MODE || id == ID_DD_GHOST_CORNER || id == ID_DD_GHOST_ROWS || id == ID_DD_GHOST_FIGURE || id == ID_DD_GHOST_TRAIL) {
         g.open_dd = id; g.dd_scroll = 0;
         if (id == ID_DD_LANG && g_lang_pick >= 0)   /* open with the chosen language in view */
             for (int i = 0; i < LANG_COUNT; i++)
@@ -6437,7 +6449,7 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
             if(scombo&~g.srt_combo_prev)toggle_srt();g.srt_combo_prev=scombo;
             uint32_t shot=0;   /* R1+R2+L1+L2+R3: a screenshot, as F10 */
             for(int i=0;i<PAD_PHYS_MAX;i++){PadPhys p{};if(pad_phys_poll(i,&p)&&cv_launcher_controls::chord_active(p.buttons,cv_launcher_controls::shot_chord))shot|=1u<<i;}
-            if(shot&~g.shot_combo_prev)rsx_d3d12_request_screenshot();g.shot_combo_prev=shot;
+            if(shot&~g.shot_combo_prev)rsx_win_request_screenshot();g.shot_combo_prev=shot;
             if(g.s.pause_button>=0&&g.s.pause_button<PB_COUNT&&g.cap!=CAP_PAUSE_BTN){
                 uint32_t pb=0;const uint32_t bit=1u<<g.s.pause_button;
                 for(int i=0;i<PAD_PHYS_MAX;i++){PadPhys p{};if(pad_phys_poll(i,&p)&&(p.buttons&bit))pb|=1u<<i;}
@@ -6800,6 +6812,8 @@ void start_game()
     /* Match the tested normal CMD when opening the executable directly.
      * An explicit compiler override remains available to diagnostic launchers. */
     set_env("SHADER_COMPILER",s.shader_compiler?"fxc":"dxc");
+    if(!getenv("CV_RENDERER"))set_env("CV_RENDERER",s.renderer?"dx11":"dx12");
+    std::fprintf(stderr,"[RENDERER] requested=%s (default=dx12)\n",s.renderer?"dx11":"dx12");
     std::fprintf(stderr,"[SUPPORT-SHADERS] requested=%s; change requires restart; separate compiler caches\n",s.shader_compiler?"fxc":"dxc");
     /* SPU task threads are reused instead of one CreateThread per task
      * (~2000 tasks/s in the heavy JP room): ~50 -> ~53 real FPS uncapped.
@@ -6869,10 +6883,10 @@ void start_game()
     set_env("CV_BRIGHTNESS", std::to_string(s.brightness));
     set_env("CV_CONTRAST", std::to_string(s.contrast));
     set_env("CV_SATURATION", std::to_string(s.saturation));
-    rsx_d3d12_set_color_adjust(s.brightness, s.contrast);
-    rsx_d3d12_set_saturation(s.saturation);
+    rsx_win_set_color_adjust(s.brightness, s.contrast);
+    rsx_win_set_saturation(s.saturation);
     set_env("CV_SHARPNESS", std::to_string(s.sharpness));
-    rsx_d3d12_set_sharpness(s.sharpness);
+    rsx_win_set_sharpness(s.sharpness);
     set_icon_env();
     set_rumble_env();
     s.patch[0] = (s.door_skip_mode > 0);
@@ -6909,8 +6923,21 @@ void start_game()
     set_env_default("PS3_ATRAC_STANDIN", "1");
     /* The tuning the launcher script carries, for a direct start. */
     set_env_default("SPU_INTERP_UNLIFTED", "1");
-    set_env_default("SPU_MAX_RUNNING", "10");
-    set_env_default("PPU_BOOST_NAMES", "snddrv");
+    {   /* SPU tasks running at once: what the main, video and audio threads
+         * leave free. More only fight over the same lock lines and starve the
+         * thread that waits for them (measured with 4, 8 and 12 logical
+         * processors: 2, 4 and 6 were best). */
+        DWORD_PTR mine = 0, sys = 0; int n = 0;
+        if (GetProcessAffinityMask(GetCurrentProcess(), &mine, &sys)) for (; mine; mine &= mine - 1) n++;
+        set_env_default("SPU_MAX_RUNNING", std::to_string(std::clamp(n - 4, 2, 6)).c_str());
+        set_env_default("SPU_GATE_SPIN_US", n >= 8 ? "60" : "0");
+        /* The tasks of a frame hand their turn to each other, and the main
+         * thread waits for the last: look for that long before sleeping. */
+        set_env_default("CV_POLL_SPIN_US", n >= 6 ? "100" : "0");
+        set_env_default("CV_POLL_SPINNERS", "6");
+        set_env_default("CV_JOIN_SPIN_US", n >= 6 ? "50" : "0");
+    }
+    set_env_default("PPU_BOOST_NAMES", "snddrv,nativeFiber");
     set_env_default("CV_AV_CONTINUOUS_PTS", "1");
     set_env_default("PS3_VERBOSE", "0");
     set_env_default("SCREEN_AS_TEX", "0");
@@ -6978,8 +7005,10 @@ DWORD WINAPI launcher_thread(void*)
                              ww, wh, NULL, NULL, wc.hInstance, NULL);
     cv_srt_set_position_notify([](){if(g.hwnd)PostMessageW(g.hwnd,WM_SRT_POSITIONS,0,0);});
     BOOL dark = TRUE; DwmSetWindowAttribute(g.hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
+    if (const char* lab = getenv("CV_LAB"); !(lab && *lab == '1')) {   /* the lab runs without showing itself */
     ShowWindow(g.hwnd, SW_SHOW);
     SetForegroundWindow(g.hwnd);
+    }
     SetTimer(g.hwnd, 1, 30, NULL);
     {   /* Updates: delete what an install replaced, say it happened, look for a newer release. */
         wchar_t self[MAX_PATH]; GetModuleFileNameW(NULL, self, MAX_PATH);
@@ -7120,30 +7149,30 @@ extern "C" void cv_pc_settings_change(int which,int value)
     if(which==0) {
         packed=(packed&~0x70)|(value<<4);
         ini_set(L"tela",L"resolucao",std::to_wstring(value));
-        rsx_d3d12_set_res_scale(float(atof(k_res[value].scale)));
+        rsx_win_set_res_scale(float(atof(k_res[value].scale)));
     } else if(which==1) {
         packed=(packed&~0x300)|(value<<8);
-        ini_set(L"tela",L"antialias",std::to_wstring(value)); rsx_d3d12_set_aa(value);
+        ini_set(L"tela",L"antialias",std::to_wstring(value)); rsx_win_set_aa(value);
     } else if(which==2) {
         packed=(packed&~3)|value;
-        ini_set(L"tela",L"modo",std::to_wstring(value)); rsx_d3d12_set_window_mode(value);
+        ini_set(L"tela",L"modo",std::to_wstring(value)); rsx_win_set_window_mode(value);
     } else if(which==3) {
         const int brightness=-80+value;
         packed=(packed&~(255<<10))|(value<<10);
         ini_set(L"tela",L"brilho",std::to_wstring(brightness));
-        rsx_d3d12_set_color_adjust(brightness,50+((packed>>18)&255));
+        rsx_win_set_color_adjust(brightness,50+((packed>>18)&255));
     } else if(which==4) {
         const int contrast=50+value;
         packed=(packed&~(255<<18))|(value<<18);
         ini_set(L"tela",L"contraste",std::to_wstring(contrast));
-        rsx_d3d12_set_color_adjust(-80+((packed>>10)&255),contrast);
+        rsx_win_set_color_adjust(-80+((packed>>10)&255),contrast);
     } else if(which==5) {
         ini_set(L"tela",L"saturacao",std::to_wstring(value));
         cv_pc_fallback_saturation=value;
-        rsx_d3d12_set_saturation(value);
+        rsx_win_set_saturation(value);
     } else if(which==6) {
         cv_pc_fallback_effects=(cv_pc_settings_effects_read()&~127)|value;
-        ini_set(L"tela",L"nitidez",std::to_wstring(value));rsx_d3d12_set_sharpness(value);
+        ini_set(L"tela",L"nitidez",std::to_wstring(value));rsx_win_set_sharpness(value);
     }
     cv_pc_fallback_settings=packed;
 }

@@ -19,8 +19,8 @@
 
 extern "C" uint8_t* vm_base;
 extern "C" void ppu_register_function(uint64_t, void (*)(ppu_context*));
-extern "C" void rsx_d3d12_camera_cut(void);
-extern "C" void rsx_d3d12_set_cutscene_skip_hold_hook(int (*hold_fn)(void));
+extern "C" void rsx_win_camera_cut(void);
+extern "C" void rsx_win_set_cutscene_skip_hold_hook(int (*hold_fn)(void));
 extern "C" void cell_pad_set_cutscene_skip_hooks(unsigned (*report_fn)(unsigned, int), int (*is_skipping_fn)(void));
 
 #if defined(CV_REGION_JP)
@@ -271,7 +271,7 @@ int cv_cutscene_skip_active(){
     lab109Segment=0;lab009Event2Mode=false;
     labDoorArmed=false;labDoorMode=0;
     labSelectCooldownUntil=GetTickCount64()+800;
-    rsx_d3d12_camera_cut();InterlockedExchange(&labVisualState,2);
+    rsx_win_camera_cut();InterlockedExchange(&labVisualState,2);
     return 0;
 }
 static bool labSkip109Or10A(){
@@ -2114,5 +2114,5 @@ void cv_cutscene_skip_register_hooks(){
     ppu_register_function(CV_SKIP_ADDR_YIELD,lab009Yield);
     ppu_register_function(CV_SKIP_ADDR_OP8D,lab009Skip8D);
     cell_pad_set_cutscene_skip_hooks(cv_cutscene_skip_report,cv_cutscene_skip_is_skipping);
-    rsx_d3d12_set_cutscene_skip_hold_hook(cv_cutscene_skip_visual_hold);
+    rsx_win_set_cutscene_skip_hold_hook(cv_cutscene_skip_visual_hold);
 }

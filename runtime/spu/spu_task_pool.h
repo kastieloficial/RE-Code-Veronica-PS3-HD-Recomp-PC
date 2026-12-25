@@ -11,6 +11,23 @@
 #define SPU_POOL_CREATE_THREAD CreateThread
 #endif
 
+/* Lab experiment: SPU_POOL_SPIN_US=<n> lets an idle worker look for its next
+ * job for up to n microseconds before it sleeps (0 = sleep at once, as before).
+ * Only the most recently idle worker is picked next (LIFO), so at most
+ * SPU_POOL_SPINNERS workers spin at a time. */
+static inline LONGLONG spu_pool_us(LONGLONG us)
+{
+    static LONGLONG f = 0;
+    if (!f) { LARGE_INTEGER q; QueryPerformanceFrequency(&q); f = q.QuadPart; }
+    return us * f / 1000000;
+}
+static inline int spu_pool_env(const char* name, int def)
+{
+    const char* e = getenv(name);
+    return e && *e ? atoi(e) : def;
+}
+static volatile LONG s_spu_pool_spinners;
+
 typedef struct spu_pool_job { struct spu_pool_job* next; } spu_pool_job;
 typedef struct spu_pool_worker spu_pool_worker;
 typedef struct {
@@ -31,7 +48,8 @@ struct spu_pool_worker {
     spu_task_pool* pool;
     CONDITION_VARIABLE cv;
     spu_pool_worker *next_idle, *next_worker;
-    int scheduled;
+    volatile LONG scheduled;
+    int sleeping;
 };
 
 static DWORD WINAPI spu_task_pool_worker(LPVOID arg)
@@ -40,6 +58,7 @@ static DWORD WINAPI spu_task_pool_worker(LPVOID arg)
     spu_task_pool* p = w->pool;
     { ULONG guarantee = 256 * 1024; SetThreadStackGuarantee(&guarantee); }
     AcquireSRWLockExclusive(&p->lock);
+    int spun = 0;
     for (;;) {
         while (!w->scheduled) {
 #ifdef SPU_POOL_TEST
@@ -50,8 +69,28 @@ static DWORD WINAPI spu_task_pool_worker(LPVOID arg)
                 return 0;
             }
 #endif
+            static int spin_us = -1, spin_max = 0;
+            if (spin_us < 0) { spin_max = spu_pool_env("SPU_POOL_SPINNERS", 2); spin_us = spu_pool_env("SPU_POOL_SPIN_US", 0); }
+            if (spin_us > 0 && !spun) {
+                spun = 1;
+                if (InterlockedIncrement(&s_spu_pool_spinners) <= spin_max) {
+                    ReleaseSRWLockExclusive(&p->lock);
+                    LARGE_INTEGER t; QueryPerformanceCounter(&t);
+                    const LONGLONG end = t.QuadPart + spu_pool_us(spin_us);
+                    do {
+                        for (int k = 0; k < 16 && !w->scheduled; ++k) YieldProcessor();
+                        QueryPerformanceCounter(&t);
+                    } while (!w->scheduled && t.QuadPart < end);
+                    AcquireSRWLockExclusive(&p->lock);
+                }
+                InterlockedDecrement(&s_spu_pool_spinners);
+                continue;
+            }
+            w->sleeping = 1;
             SleepConditionVariableSRW(&w->cv, &p->lock, INFINITE, 0);
+            w->sleeping = 0;
         }
+        spun = 0;
         w->scheduled = 0;
         spu_pool_job* job = p->head;
         p->head = job->next;
@@ -120,8 +159,13 @@ static int spu_task_pool_submit(spu_task_pool* p, spu_pool_job* job,
     spu_pool_worker* w = p->idle;
     p->idle = w->next_idle;
     w->scheduled = 1;
-    WakeConditionVariable(&w->cv);
-    ReleaseSRWLockExclusive(&p->lock);
+    { static int after = -1;   /* lab: wake after the lock is free, so the worker does not wake into a held lock */
+      if (after < 0) after = spu_pool_env("SPU_POOL_WAKE_AFTER", 1);
+      const int asleep = w->sleeping;
+      if (!after) WakeConditionVariable(&w->cv);
+      ReleaseSRWLockExclusive(&p->lock);
+      if (after && asleep) WakeConditionVariable(&w->cv);
+    }
     return 1;
 }
 #endif

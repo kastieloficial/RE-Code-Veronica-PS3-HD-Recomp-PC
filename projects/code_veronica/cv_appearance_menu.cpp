@@ -45,7 +45,7 @@ extern "C" int cv_pc_settings_saturation_read(void);
 extern "C" int cv_pc_settings_effects_read(void);
 extern "C" void cv_pc_settings_change(int which, int value);
 extern "C" uint32_t cellGcm_flip_submit_count(void);
-extern "C" void* rsx_d3d12_window(void);
+extern "C" void* rsx_win_window(void);
 extern "C" int g_pad_block;
 
 namespace {
@@ -313,7 +313,7 @@ int keyboard_tab(unsigned port,bool interactive){
   const uint32_t buttons=tab_buttons(port);
   edge=buttons&~tab_pad[port];tab_pad[port]=buttons;
  }
- bool active=interactive&&GetForegroundWindow()==static_cast<HWND>(rsx_d3d12_window());
+ bool active=interactive&&GetForegroundWindow()==static_cast<HWND>(rsx_win_window());
  return tab_direction(edge,active&&(GetAsyncKeyState('Q')&0x8000),active&&(GetAsyncKeyState('E')&0x8000));
 }
 // The same rule as the Arquivos screen: CV_BUTTON_ICONS (ps, xbox, switch, keyboard) wins; otherwise the last
@@ -586,7 +586,7 @@ bool extra_input(ppu_context* ctx,uint32_t input,uint32_t repeat){
  * the menu found when it ran the frame before (see CV_FN_MENU_INPUT). The
  * backend draws our batch over this same frame of the game's. */
 void draw_entry(const ppu_context* caller,uint32_t screen,uint32_t fade_bits) {
-    if(screen!=0) { rsx_d3d12_set_ui_quads(nullptr,0); return; }
+    if(screen!=0) { rsx_win_set_ui_quads(nullptr,0); return; }
     TextBatch batch; batch.text(cv_enhanced_language()==0?"CONFIGURA\xC3\x87\xC3\x95" "ES DO RECOMP":"RECOMP SETTINGS",32,310,selected_color(pc_selected));
     /* The black layer: the rows darken under it as it thickens. */
     float fade; std::memcpy(&fade,&fade_bits,4);
@@ -608,7 +608,7 @@ void draw_settings(const ppu_context* caller) {
     const char* aa[]={off.c_str(),"FXAA","SMAA"};
     const std::string modes[]={tr(cv_enhanced_text::Window),tr(cv_enhanced_text::Borderless),tr(cv_enhanced_text::Fullscreen)};
     const char* mode[]={modes[0].c_str(),modes[1].c_str(),modes[2].c_str()};
-    rsx_d3d12_set_ui_retained(1);
+    rsx_win_set_ui_retained(1);
     TextBatch batch;
     draw_tabs(batch);
     cv_appearance::frame(const_cast<ppu_context*>(caller),true);
@@ -649,9 +649,9 @@ void consume(uint32_t input,uint32_t repeat) {vm_write32(input,0);vm_write32(rep
 
 void CV_FN_MENU_RESET(ppu_context* ctx) {
     pad_keyboard_reserve(0,0);
-    rsx_d3d12_set_ui_retained(0);
+    rsx_win_set_ui_retained(0);
     pc_selected=pc_open=drawing_main=false; pc_row=0;pc_tab=0;tab_q=tab_e=pc_keyboard_tabs=false;tab_pad.fill(0);
-    rsx_d3d12_set_ui_quads(nullptr,0);
+    rsx_win_set_ui_quads(nullptr,0);
     CV_OG_MENU_RESET(ctx);
 }
 void CV_FN_MENU_COLOR(ppu_context* ctx) {
@@ -661,7 +661,7 @@ void CV_FN_MENU_COLOR(ppu_context* ctx) {
 static std::atomic<ULONGLONG> g_option_active_until{0};
 void CV_FN_MENU_INPUT(ppu_context* ctx) {
     g_option_active_until.store(GetTickCount64() + 140, std::memory_order_relaxed);
-    if(!enabled()) {pad_keyboard_reserve(0,0);rsx_d3d12_set_ui_retained(0);CV_OG_MENU_INPUT(ctx);return;}
+    if(!enabled()) {pad_keyboard_reserve(0,0);rsx_win_set_ui_retained(0);CV_OG_MENU_INPUT(ctx);return;}
     const uint32_t port=uint32_t(ctx->gpr[3]);
     if(port>6) {CV_OG_MENU_INPUT(ctx);return;}
     const bool interactive=ctx->gpr[4]!=0 && vm_read32(kDialog)==0;
@@ -676,8 +676,8 @@ void CV_FN_MENU_INPUT(ppu_context* ctx) {
         if(input&kCancel || ((input&kConfirm)&&menu_back())) {
             if(pc_tab==3&&!cv_appearance::busy())commit_appearance_draft(ctx);
             draft.active=false;
-            rsx_d3d12_set_ui_retained(0);
-            rsx_d3d12_set_ui_quads(nullptr,0);
+            rsx_win_set_ui_retained(0);
+            rsx_win_set_ui_quads(nullptr,0);
             pad_keyboard_reserve(0,0);
             pc_open=false;pc_selected=true;vm_write32(kCursor,5);sound(ctx,0);
             consume(input_address,repeat_address);input=0;repeat=0;ctx->gpr[4]=0;
@@ -753,8 +753,8 @@ void close_title_skins(ppu_context* ctx,bool commit,bool play_sfx){
  if(commit&&ctx&&!cv_appearance::busy())commit_appearance_draft(ctx);
  draft.active=false;
  title_skins_open=false;
- rsx_d3d12_set_ui_retained(0);
- rsx_d3d12_set_ui_quads(nullptr,0);
+ rsx_win_set_ui_retained(0);
+ rsx_win_set_ui_quads(nullptr,0);
  if(cv_port_modal::mask()==0)g_pad_block=0;
  if(play_sfx&&ctx)sound(ctx,0);
 }
@@ -791,7 +791,7 @@ void draw_title_skins_button(const ppu_context* caller,float bx,bool hovered){
 
 void draw_title_skins_panel(const ppu_context* caller){
  using namespace cv_menu_text;
- rsx_d3d12_set_ui_retained(1);
+ rsx_win_set_ui_retained(1);
  TextBatch batch;
  // Full-screen translucent dark backdrop over the title art
  batch.quads.push_back({0.f,0.f,640.f,480.f,0xDC080A10u,0xFFFFFFFFu});
@@ -811,16 +811,16 @@ void draw_title_skins_panel(const ppu_context* caller){
 extern "C" void cv_appearance_title_frame(ppu_context* ctx, bool title_ready){
  if(!enabled()||pc_open||cv_port_modal::mask()!=0){
   if(title_skins_open)close_title_skins(ctx,true,false);
-  if(title_hint_drawn){rsx_d3d12_set_ui_quads(nullptr,0);title_hint_drawn=false;}
+  if(title_hint_drawn){rsx_win_set_ui_quads(nullptr,0);title_hint_drawn=false;}
   return;
  }
  if(!title_ready){
   if(title_skins_open)close_title_skins(ctx,true,false);
-  if(title_hint_drawn){rsx_d3d12_set_ui_quads(nullptr,0);title_hint_drawn=false;}
+  if(title_hint_drawn){rsx_win_set_ui_quads(nullptr,0);title_hint_drawn=false;}
   title_tab_prev=title_mouse_prev=title_north_prev=false;
   return;
  }
- const HWND gw=static_cast<HWND>(rsx_d3d12_window());
+ const HWND gw=static_cast<HWND>(rsx_win_window());
  const bool front=(!gw||GetForegroundWindow()==gw);
  // Poll physical controllers for Y/Triangle (open) and navigation when open
  uint32_t pad_btns=0;

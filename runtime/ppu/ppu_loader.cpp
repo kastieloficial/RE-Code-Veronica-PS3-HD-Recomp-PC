@@ -20,6 +20,7 @@
 
 /* Hoisted: code below was added above the original include block, so these
  * have to be visible from here rather than 160 lines further down. */
+#include "../../libs/video/rsx_getenv_cache.h"   /* getenv() answers once per call site: these paths run thousands of times a second */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1654,7 +1655,7 @@ static int vm_diag_init(void)
     };
     int on = 0;
     for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
-        if (getenv(names[i])) { on = 1; break; }
+        if ((getenv)(names[i])) { on = 1; break; }
     const char* f = getenv("PS3_VM_DIAG");
     if (f && *f) on = (*f != '0');
     fprintf(stderr, "[vm] guest memory accessors: %s path%c", on ? "diagnostic" : "fast", 10);

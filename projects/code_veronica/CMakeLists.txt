@@ -91,6 +91,13 @@ option(CV_CPU_UNIFIED "One executable with AVX2 and SSE4.1 SPU code, chosen at s
 if(CV_CPU_COMPAT OR NOT WIN32 OR NOT (CMAKE_C_COMPILER_ID MATCHES "Clang" AND MSVC))
     set(CV_CPU_UNIFIED OFF)
 endif()
+# cpu_tier.cpp already refuses a processor without SSE4.1, so the unified build
+# may use it everywhere (PPU code, RSX, runtime), not only in the SPU code. The
+# check itself runs before anything else and stays at the baseline.
+if(CV_CPU_UNIFIED)
+    add_compile_options("-msse4.1")
+    set_property(SOURCE cpu_tier.cpp APPEND PROPERTY COMPILE_OPTIONS "-mno-sse3")
+endif()
 
 add_subdirectory("${PS3RECOMP_DIR}" "${CMAKE_BINARY_DIR}/ps3recomp_sdk"
                  EXCLUDE_FROM_ALL)
@@ -211,31 +218,32 @@ if(PORT_ENABLE_SPU)
         # page a few thousand iterations in.
         list(APPEND SPU_SOURCES ${SPU_LIFTED}
              "${PS3RECOMP_DIR}/runtime/spu/spu_dispatch_mt.c")
-        # Build-local SPU trampoline elimination + superblock stitching for spu_0009 (graphics) and spu_0022 (audio)
-        foreach(SPU_OPT_IMG IN ITEMS spu_0009_at_00940C00 spu_0022_at_00A2ED80)
-            set(SPU_IMG_ORIG "${SPU_DIR}/${SPU_OPT_IMG}/spu_recomp.c")
-            if(EXISTS "${SPU_IMG_ORIG}")
-                find_package(Python3 COMPONENTS Interpreter REQUIRED)
-                set(SPU_IMG_OPT "${CMAKE_CURRENT_BINARY_DIR}/spu_opt/${SPU_OPT_IMG}/spu_recomp.c")
-                set(SPU_IMG_EXTRA "")
-                if(SPU_OPT_IMG STREQUAL "spu_0022_at_00A2ED80")
-                    set(SPU_IMG_EXTRA "--allow-irq")
-                endif()
-                add_custom_command(
-                    OUTPUT "${SPU_IMG_OPT}"
-                    COMMAND "${Python3_EXECUTABLE}" -I
-                            "${CMAKE_CURRENT_SOURCE_DIR}/tools/cv_spu_fast.py"
-                            --input "${SPU_IMG_ORIG}"
-                            --output "${SPU_IMG_OPT}"
-                            --prefix "${SPU_OPT_IMG}"
-                            ${SPU_IMG_EXTRA}
-                    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/cv_spu_fast.py"
-                            "${SPU_IMG_ORIG}"
-                    COMMENT "Optimizing SPU ${SPU_OPT_IMG} (superblock + musttail + inline drain)"
-                    VERBATIM)
-                list(REMOVE_ITEM SPU_SOURCES "${SPU_IMG_ORIG}")
-                list(APPEND SPU_SOURCES "${SPU_IMG_OPT}")
+        # Build-local SPU trampoline elimination + superblock stitching, every image
+        find_package(Python3 COMPONENTS Interpreter REQUIRED)
+        set(SPU_OPT_DIR "${CMAKE_CURRENT_BINARY_DIR}/spu_opt")
+        set(SPU_OPT_OUTPUTS "")
+        foreach(SPU_IMG_ORIG IN LISTS SPU_LIFTED)
+            get_filename_component(SPU_OPT_IMG "${SPU_IMG_ORIG}" DIRECTORY)
+            get_filename_component(SPU_OPT_IMG "${SPU_OPT_IMG}" NAME)
+            set(SPU_IMG_OPT "${SPU_OPT_DIR}/${SPU_OPT_IMG}/spu_recomp.c")
+            set(SPU_IMG_EXTRA "")
+            if(SPU_OPT_IMG MATCHES "^spu_002[02]_at_")   # the two that take interrupts
+                set(SPU_IMG_EXTRA "--allow-irq")
             endif()
+            add_custom_command(
+                OUTPUT "${SPU_IMG_OPT}"
+                COMMAND "${Python3_EXECUTABLE}" -I
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tools/cv_spu_fast.py"
+                        --input "${SPU_IMG_ORIG}"
+                        --output "${SPU_IMG_OPT}"
+                        ${SPU_IMG_EXTRA}
+                DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/cv_spu_fast.py"
+                        "${SPU_IMG_ORIG}"
+                COMMENT "Optimizing SPU ${SPU_OPT_IMG} (superblock + musttail + inline drain)"
+                VERBATIM)
+            list(REMOVE_ITEM SPU_SOURCES "${SPU_IMG_ORIG}")
+            list(APPEND SPU_SOURCES "${SPU_IMG_OPT}")
+            list(APPEND SPU_OPT_OUTPUTS "${SPU_IMG_OPT}")
         endforeach()
         # Generated beside the lift; each is present only once its generator
         # has been run, so each is included only if it is actually here.
@@ -274,8 +282,9 @@ if(PORT_ENABLE_SPU)
                 COMMAND "${Python3_EXECUTABLE}" -I
                         "${CMAKE_CURRENT_SOURCE_DIR}/tools/spu_cpu_variant.py"
                         --spu-dir "${SPU_DIR}" --out-dir "${SPU_VARIANT_DIR}"
+                        --opt-dir "${SPU_OPT_DIR}"
                 DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/spu_cpu_variant.py"
-                        "${SPU_DIR}/spu_workloads.c" ${SPU_LIFTED} ${SPU_LIFTED_HEADERS}
+                        "${SPU_DIR}/spu_workloads.c" ${SPU_LIFTED} ${SPU_LIFTED_HEADERS} ${SPU_OPT_OUTPUTS}
                 COMMENT "Generating the SSE4.1 copy of the lifted SPU code"
                 VERBATIM)
             list(APPEND SPU_SOURCES "${SPU_VARIANT_DIR}/spu_workloads_avx2.c")
@@ -323,7 +332,7 @@ if(WIN32)
         add_custom_command(OUTPUT "${CV_MENU_PATCHED}"
             COMMAND "${Python3_EXECUTABLE}" "${CV_MENU_HOOK_SCRIPT}"
                     --input "${CV_MENU_UNIT}" --output "${CV_MENU_PATCHED}" --region "${CV_REGION_LC}"
-            DEPENDS "${CV_MENU_UNIT}" "${CV_MENU_HOOK_SCRIPT}" "${PS3RECOMP_DIR}/tools/cv_native_menu_hooks.py" VERBATIM)
+            DEPENDS "${CV_MENU_UNIT}" "${CV_MENU_HOOK_SCRIPT}" "${PS3RECOMP_DIR}/tools/cv_native_menu_hooks.py" "${PS3RECOMP_DIR}/tools/cv_lift_lean.py" VERBATIM)
         list(REMOVE_ITEM RECOMP_SOURCES "${CV_MENU_UNIT}" "${RECOMP_DIR}/${CV_MENU_UNIT_NAME}")
         list(APPEND RECOMP_SOURCES "${CV_MENU_PATCHED}")
     endforeach()
@@ -333,6 +342,8 @@ add_executable(${PROJECT_NAME}
     $<$<PLATFORM_ID:Windows>:cpu_tier.cpp>
     $<$<PLATFORM_ID:Windows>:cv_host_tuning.cpp>
     $<$<PLATFORM_ID:Windows>:cv_hang_watch.cpp>
+    $<$<PLATFORM_ID:Windows>:cv_hotspot.cpp>
+    $<$<PLATFORM_ID:Windows>:cv_lab.cpp>
     $<$<BOOL:${CV_CPU_UNIFIED}>:spu_cpu_select.c>
     $<$<PLATFORM_ID:Windows>:cv_discord.cpp>
     launcher.cpp
@@ -587,6 +598,10 @@ endif()
 option(PPU_VM_INLINE "Inline guest memory access in lifted code" ON)
 if(PPU_VM_INLINE)
     set_property(SOURCE ${RECOMP_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS PPU_VM_INLINE=1)
+    option(PPU_VM_LEAN "Lifted accesses without the diagnostic checks" ON)
+    if(PPU_VM_LEAN)
+        set_property(SOURCE ${RECOMP_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS PPU_VM_LEAN=1)
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------

@@ -40,7 +40,7 @@ extern "C" int cv_pc_settings_saturation_read(void);
 extern "C" int cv_pc_settings_effects_read(void);
 extern "C" void cv_pc_settings_change(int which, int value);
 extern "C" uint32_t cellGcm_flip_submit_count(void);
-extern "C" void* rsx_d3d12_window(void);
+extern "C" void* rsx_win_window(void);
 
 namespace {
 constexpr uint32_t kCursor=CV_MENU_CURSOR, kInput=CV_MENU_INPUT, kRepeat=CV_MENU_REPEAT;
@@ -170,7 +170,7 @@ int keyboard_tab(unsigned port,bool interactive){
   const uint32_t buttons=tab_buttons(port);
   edge=buttons&~tab_pad[port];tab_pad[port]=buttons;
  }
- bool active=interactive&&GetForegroundWindow()==static_cast<HWND>(rsx_d3d12_window());
+ bool active=interactive&&GetForegroundWindow()==static_cast<HWND>(rsx_win_window());
  return tab_direction(edge,active&&(GetAsyncKeyState('Q')&0x8000),active&&(GetAsyncKeyState('E')&0x8000));
 }
 // The same rule as the Arquivos screen: CV_BUTTON_ICONS (ps, xbox, switch, keyboard) wins; otherwise the last
@@ -221,7 +221,7 @@ bool extra_input(ppu_context* ctx,uint32_t input,uint32_t repeat){
  * the menu found when it ran the frame before (see CV_FN_MENU_INPUT). The
  * backend draws our batch over this same frame of the game's. */
 void draw_entry(const ppu_context* caller,uint32_t screen,uint32_t fade_bits) {
-    if(screen!=0) { rsx_d3d12_set_ui_quads(nullptr,0); return; }
+    if(screen!=0) { rsx_win_set_ui_quads(nullptr,0); return; }
     TextBatch batch; batch.text(cv_original_language::port_menu_title(CV_TITLE_ID,false,menu_environment("PS3_SYSTEM_LANGUAGE").c_str()),32,310,selected_color(pc_selected));
     /* The black layer: the rows darken under it as it thickens. */
     float fade; std::memcpy(&fade,&fade_bits,4);
@@ -282,7 +282,7 @@ void consume(uint32_t input,uint32_t repeat) {vm_write32(input,0);vm_write32(rep
 void CV_FN_MENU_RESET(ppu_context* ctx) {
     pad_keyboard_reserve(0,0);
     pc_selected=pc_open=drawing_main=false; pc_row=0;pc_tab=0;tab_q=tab_e=pc_keyboard_tabs=false;tab_pad.fill(0);
-    rsx_d3d12_set_ui_quads(nullptr,0);
+    rsx_win_set_ui_quads(nullptr,0);
     CV_OG_MENU_RESET(ctx);
 }
 void CV_FN_MENU_COLOR(ppu_context* ctx) {
