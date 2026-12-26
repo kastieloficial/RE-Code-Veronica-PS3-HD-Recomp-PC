@@ -36,6 +36,7 @@ struct Config {
     int enemies=3,scale=100,corner=0,opacity=70,boss_bar=0;   // boss_bar: 0 in the panel, 1 top centre, 2 bottom centre
     std::wstring credit=L"by Kastiel",game_root;
     std::array<std::wstring,18> words={L"Health",L"Game time",L"Saves",L"Retries",L"Enemies",L"Inventory",L"Equipped",L"Fine",L"Caution",L"Danger",L"Poison",L"Gas",L"Dead",L"Waiting for a game",L"Empty",L"Boss",L"Phase",L"LRT time"};
+    bool operator==(const Config&) const=default;
 };
 SRWLOCK config_lock=SRWLOCK_INIT;Config config;uint64_t generation=0;
 std::atomic<void(*)(void)> position_notify{nullptr};bool positions_pending=false;
@@ -263,12 +264,14 @@ void prepare_atlas(int small_w,int wide_w,const std::vector<int>& small_types,in
 }
 struct Canvas {
     cv_srt_i18n::Language lang;
+    bool mute=false;   // follow the layout, paint nothing
     float scale,opacity;Bitmap bitmap;Graphics g;Color cream{255,216,207,192},dim{255,149,142,134},red{255,163,51,44},gold{255,201,162,74};
     Canvas(int w,int h,float scale,int background_opacity,cv_srt_i18n::Language language):lang(language),scale(scale),opacity(background_opacity/100.f),bitmap(int(std::ceil(w*scale)),int(std::ceil(h*scale)),PixelFormat32bppARGB),g(&bitmap) {g.Clear(Color(0,0,0,0));g.ScaleTransform(scale,scale);g.SetSmoothingMode(SmoothingModeAntiAlias);g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);}
-    void box(float x,float y,float w,float h,Color color) {SolidBrush b(color);g.FillRectangle(&b,x,y,w,h);}
+    void box(float x,float y,float w,float h,Color color) {if(mute)return;SolidBrush b(color);g.FillRectangle(&b,x,y,w,h);}
     void background(float x,float y,float w,float h,Color color) {box(x,y,w,h,Color(BYTE(std::lround(color.GetA()*opacity)),color.GetR(),color.GetG(),color.GetB()));}
-    void line(float x,float y,float x2,float y2,Color c,float size=1) {Pen p(c,size);g.DrawLine(&p,x,y,x2,y2);}
+    void line(float x,float y,float x2,float y2,Color c,float size=1) {if(mute)return;Pen p(c,size);g.DrawLine(&p,x,y,x2,y2);}
     void text(const std::wstring& value,float x,float y,float w,float size,Color c,bool bold=false,bool right=false,bool serif=false,float h=30,bool wrap=false,bool ellipsis=true,bool centred=false,bool shrink_to_fit=false) {
+        if(mute)return;
         // Resolve text at 2x into a cached, native-pixel tile. Only the text is
         // supersampled: the panel, game and per-frame ECG keep their own cost.
         using Key=std::tuple<std::wstring,std::wstring,int,int,int,int,uint32_t>;
@@ -341,6 +344,7 @@ struct Canvas {
     // pixels the photo is resolved at 44x44 and enlarged in blocks: its cost
     // stays near 2000 quads at 4K and 200%, instead of tens of thousands.
     void photo(Bitmap* image,float x,float y,float size,Color frame) {
+        if(mute)return;
         box(x-1,y-1,size+2,size+2,frame);
         const int detail=44;const GraphicsState saved=g.Save();g.SetPixelOffsetMode(PixelOffsetModeHalf);
         if(size*scale<=detail) {
@@ -366,6 +370,7 @@ struct Canvas {
         if(filled) {SolidBrush b(c);g.FillPolygon(&b,p,4);} else {Pen pen(c,1);g.DrawPolygon(&pen,p,4);}
     }
     bool icon(int id,float x,float y,float w,float h) {
+        if(mute)return true;
         Bitmap* image=item_images.get(id);if(!image)return false;
         const float fit=std::min(w/image->GetWidth(),h/image->GetHeight());
         const float iw=image->GetWidth()*fit,ih=image->GetHeight()*fit;
@@ -386,6 +391,7 @@ struct Canvas {
         text(upper(label),18,y,268,14.5f,red,true,false,false,22);line(18,y+23,286,y+23,Color(255,67,39,35));
     }
     void bar(float x,float y,float w,float h,float ratio,Color c) {
+        if(mute)return;
         const float r=std::clamp(ratio,0.f,1.f),fw=w*r;
         // Dark outer shadow + subtle metallic rim + recessed channel gradient
         box(x+1,y+1,w+2,h+2,Color(150,0,0,0));
@@ -860,13 +866,14 @@ void compose(bool with_panel,bool with_centre,bool with_inventory) {
 // Extra antialias/shadow shades can create many runs at large HUD scales:
 // they are coarsened only when the result would not fit `budget`, instead of
 // dropping the tail at the backend's 131072-quad limit.
-void rasterize(Bitmap& bitmap,float x0,float y0,std::vector<rsx_ui_quad>& out,size_t budget) {
+bool rasterize(Bitmap& bitmap,float x0,float y0,std::vector<rsx_ui_quad>& out,size_t budget) {   // false: coarsened to fit
     const int pw=int(bitmap.GetWidth()),ph=int(bitmap.GetHeight());
     BitmapData pixels{};Rect r(0,0,pw,ph);out.clear();
-    if(bitmap.LockBits(&r,ImageLockModeRead,PixelFormat32bppARGB,&pixels)!=Ok)return;
+    if(bitmap.LockBits(&r,ImageLockModeRead,PixelFormat32bppARGB,&pixels)!=Ok)return false;
+    bool exact=true;
     struct Run {int x,end;uint32_t color;size_t quad;};
     for(unsigned step=0;;step=step?step*2:4) {
-      out.clear();
+      out.clear();exact=step==0;
       auto color_at=[&](uint32_t color) {
         if(!step || !(color>>24) || (color&0xffffff)==0x0c0c0e ||
            color==0xffa3332c || color==0xff282322 || color==0xff000000)return color;
@@ -880,6 +887,7 @@ void rasterize(Bitmap& bitmap,float x0,float y0,std::vector<rsx_ui_quad>& out,si
       std::vector<Run> previous,current;
       for(int row=0;row<ph;row++) {
         const auto* px=reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(pixels.Scan0)+row*pixels.Stride);
+        if(row&&!std::memcmp(px,reinterpret_cast<const uint8_t*>(px)-pixels.Stride,size_t(pw)*4)) {for(const Run& same:previous)out[same.quad].h+=1.f;continue;}
         current.clear();size_t search=0;
         for(int x=0;x<pw;) {
             const uint32_t color=color_at(px[x]);int end=x+1;while(end<pw&&color_at(px[end])==color)end++;
@@ -898,6 +906,7 @@ void rasterize(Bitmap& bitmap,float x0,float y0,std::vector<rsx_ui_quad>& out,si
       if(out.size()<=budget || step>=256)break;
     }
     bitmap.UnlockBits(&pixels);
+    return exact;
 }
 // The art of one bar, placed with its frame's top-left at (x, y) in screen
 // pixels: the empty channel under, the animated life & chunks in between, and the frame on top.
@@ -916,7 +925,32 @@ std::wstring engraved(const std::wstring& name) {
     return out;
 }
 
+/* What the last build drew, on this thread. Once a second only the clocks
+ * change: the rest of the panel is then taken from here and they are drawn on
+ * it, and the inventory is kept as it is while its own items are the same. The
+ * result is the same to the pixel as drawing everything again (15 ms at 1440p,
+ * enough to be felt by the frames drawn meanwhile). */
+bool copy_pixels(Bitmap& from,Bitmap& to) {
+    Rect r(0,0,int(from.GetWidth()),int(from.GetHeight()));BitmapData a{},b{};
+    if(from.LockBits(&r,ImageLockModeRead,PixelFormat32bppARGB,&a)!=Ok)return false;
+    const bool ok=to.LockBits(&r,ImageLockModeWrite,PixelFormat32bppARGB,&b)==Ok;
+    if(ok) {
+        for(int y=0;y<r.Height;y++)std::memcpy(static_cast<uint8_t*>(b.Scan0)+y*b.Stride,static_cast<const uint8_t*>(a.Scan0)+y*a.Stride,size_t(r.Width)*4);
+        to.UnlockBits(&b);
+    }
+    from.UnlockBits(&a);return ok;
+}
+struct BuiltParts {
+    cv_srt_state state{};Config cfg;uint32_t w=0,h=0;std::unique_ptr<Bitmap> panel;
+    cv_srt_item items[CV_SRT_INVENTORY_SIZE]{};int equipped=0;uint32_t inventory_w=0,inventory_h=0;Config inventory_cfg;
+    bool inventory_ok=false;std::vector<rsx_ui_quad> inventory;PanelBounds inventory_bounds;
+};thread_local std::unique_ptr<BuiltParts> built_parts;
+
 void build(const cv_srt_state& st,const Config& cfg,uint32_t width,uint32_t height) {
+    if(!built_parts)built_parts=std::make_unique<BuiltParts>();
+    BuiltParts& kept=*built_parts;
+    cv_srt_state still=st;still.seconds=still.lrt_seconds=0;   // all the panel shows but its clocks
+    const bool only_clocks=kept.panel&&st.valid&&kept.w==width&&kept.h==height&&!std::memcmp(&kept.state,&still,sizeof still)&&kept.cfg==cfg;
     panel_layer={};centre_layer={};inventory_layer={};panel_bounds[1]={};
     static ULONG_PTR token=0;if(!token) {GdiplusStartupInput input;GdiplusStartup(&token,&input,nullptr);}
     Bitmap measure_bitmap(1,1,PixelFormat32bppARGB);Graphics measure_graphics(&measure_bitmap);
@@ -1023,13 +1057,15 @@ void build(const cv_srt_state& st,const Config& cfg,uint32_t width,uint32_t heig
     struct PendingBar {float x,y,ratio;int type;};std::vector<PendingBar> panel_bars;
     struct PanelBossText {float under;std::wstring pct,life;};std::vector<PanelBossText> panel_boss_texts;
     Canvas c(logical_width,h,scale,cfg.opacity,cfg.lang);
+    c.mute=only_clocks;
+    struct Clock {std::wstring text;float y;Color ink;};std::vector<Clock> clocks;
     auto panel=[&](Canvas& c,float x,float ph,float pw=304) {
         c.background(x,0,pw,ph,Color(255,12,12,14));
         if(!cfg.border)return;
         c.line(x,0,x+pw,0,Color(190,163,51,44));c.line(x,ph-1,x+pw,ph-1,Color(100,93,68,52));
         c.line(x,0,x,ph,Color(100,103,91,74));c.line(x+pw-1,0,x+pw-1,ph,Color(100,103,91,74));
     };
-    panel(c,main_x,float(h),float(st.valid?304:logical_width));if(side)panel(c,inventory_x,float(inventory_height));
+    if(!only_clocks){panel(c,main_x,float(h),float(st.valid?304:logical_width));if(side)panel(c,inventory_x,float(inventory_height));}
     c.g.TranslateTransform(main_x,0);
     auto draw_inventory=[&](Canvas& c,float y) {
             c.heading(cfg.words[5],y);y+=30;
@@ -1093,12 +1129,12 @@ void build(const cv_srt_state& st,const Config& cfg,uint32_t width,uint32_t heig
             if(cfg.time) {
                 c.text(upper(cfg.words[1]),18,y+3,125,13,c.dim,true,false,false,30);
                 wchar_t time[40];swprintf(time,40,L"%02u:%02u:%02u",st.seconds/3600,(st.seconds/60)%60,st.seconds%60);
-                c.text(time,143,y+3,143,23,c.cream,false,true,true,30);y+=cfg.lrt?36:40;
+                clocks.push_back({time,y+3,c.cream});y+=cfg.lrt?36:40;
             }
             if(cfg.lrt) {
                 c.text(upper(cfg.words[17]),18,y+3,125,13,c.dim,true,false,false,30);
                 wchar_t lrt[40];swprintf(lrt,40,L"%02u:%02u:%02u",st.lrt_seconds/3600,(st.lrt_seconds/60)%60,st.lrt_seconds%60);
-                c.text(lrt,143,y+3,143,23,st.loading?c.dim:c.gold,false,true,true,30);y+=40;
+                clocks.push_back({lrt,y+3,st.loading?c.dim:c.gold});y+=40;
             }
         }
         if(cfg.stats) {
@@ -1172,6 +1208,14 @@ void build(const cv_srt_state& st,const Config& cfg,uint32_t width,uint32_t heig
         c.text(L"SRT · CODE:VERONICA",18,float(h-(credit_wrap?41:25)),credit_wrap?268:156,12,c.dim,false,false,false,22);
         c.text(cfg.credit,credit_wrap?18:178,float(h-25),credit_wrap?268:108,12,c.cream,false,true,false,22);
     }
+    if(only_clocks) {copy_pixels(*kept.panel,c.bitmap);c.mute=false;}
+    else if(st.valid) {
+        c.g.Flush(FlushIntentionSync);
+        kept.panel=std::make_unique<Bitmap>(int(c.bitmap.GetWidth()),int(c.bitmap.GetHeight()),PixelFormat32bppARGB);
+        if(!copy_pixels(c.bitmap,*kept.panel))kept.panel.reset();
+        kept.state=still;kept.cfg=cfg;kept.w=width;kept.h=height;
+    } else kept.panel.reset();
+    for(const auto& clock:clocks)c.text(clock.text,143,clock.y,143,23,clock.ink,false,true,true,30);
     // The boss bar in the middle of the screen: its words as cached quads, its
     // art as images, at the top or the bottom, centred.
     if(centre) {
@@ -1217,15 +1261,21 @@ void build(const cv_srt_state& st,const Config& cfg,uint32_t width,uint32_t heig
             rasterize(co.bitmap,x0,y0,panel_layer.over,12000);
         }
     }
-    if(split) {
+    const size_t inventory_budget=budget-panel_layer.base.size();
+    if(split&&kept.inventory_ok&&kept.inventory.size()<=inventory_budget&&kept.inventory_w==width&&kept.inventory_h==height&&
+       kept.equipped==st.equipped&&!std::memcmp(kept.items,st.inventory,sizeof kept.items)&&kept.inventory_cfg==cfg) {
+        inventory_layer.base=kept.inventory;panel_bounds[1]=kept.inventory_bounds;
+    } else if(split) {
         float iscale=float(height)/900.f*cfg.inventory_scale/100.f;
         iscale=std::min({iscale,float(height-32)/inventory_height,float(width-32)/304.f});
         Canvas ic(304,inventory_height,iscale,cfg.opacity,cfg.lang);
         panel(ic,0,float(inventory_height));draw_inventory(ic,12);
         const float ix=cv_srt_layout::position(float(width),float(ic.bitmap.GetWidth()),cfg.inv_x);
         const float iy=cv_srt_layout::position(float(height),float(ic.bitmap.GetHeight()),cfg.inv_y);
-        rasterize(ic.bitmap,ix,iy,inventory_layer.base,budget-panel_layer.base.size());
+        kept.inventory_ok=rasterize(ic.bitmap,ix,iy,inventory_layer.base,inventory_budget);
         panel_bounds[1]={ix,iy,float(ic.bitmap.GetWidth()),float(ic.bitmap.GetHeight())};
+        kept.inventory=inventory_layer.base;kept.inventory_bounds=panel_bounds[1];kept.inventory_w=width;kept.inventory_h=height;
+        kept.equipped=st.equipped;std::memcpy(kept.items,st.inventory,sizeof kept.items);kept.inventory_cfg=cfg;
     }
     panel_bounds[0]={x0,y0,panel_on?float(pw):0.f,panel_on?float(ph):0.f};
     layout_width=width;layout_height=height;

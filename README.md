@@ -17,7 +17,9 @@ Replay the PS3 version on PC. Practice routes with a native SRT, room selection 
 > [!IMPORTANT]
 > **No game files are included.** This repository and its releases contain only the port: no game data, no game executable and no code generated from it. You need your **own original copy** of the PS3 game (PSN release). *Resident Evil*, *Code: Veronica* and all related names, characters and images are trademarks and copyrights of **Capcom**. This is a fan project. It is **not affiliated with, authorized or endorsed by Capcom or Sony Interactive Entertainment**.
 
-## Downloads — v3.0.2
+## Downloads — v3.0.3
+
+**v3.0.3:** smoother frame times: the performance overlay and the SRT no longer cause regular frame-time spikes, and both look exactly the same.
 
 **v3.0.2:** even more FPS: about **7 to 16%** on top of v3.0.0's gain in the three heavy rooms measured at 1080p, with the same picture, in the EU, US and JP versions.
 
@@ -37,14 +39,14 @@ Replay the PS3 version on PC. Practice routes with a native SRT, room selection 
 - Fixes: inventory stuck after the briefcase document, short freezes and a black screen in some rooms.
 - The 9 included **skins are half the size**, with the same look. Updating replaces them by itself.
 
-Special thanks to **[Lyxodius](https://github.com/Lyxodius)** for **[PR #36](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/pull/36)**. Read the [notes of this release](projects/code_veronica/distribution/NOTAS-RELEASE-v3.0.2.md) and the [notes of every release](projects/code_veronica/distribution/).
+Special thanks to **[Lyxodius](https://github.com/Lyxodius)** for **[PR #36](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/pull/36)**. Read the [notes of this release](projects/code_veronica/distribution/NOTAS-RELEASE-v3.0.3.md) and the [notes of every release](projects/code_veronica/distribution/).
 
-[**CodeVeronica-PC-v3.0.2**](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases/tag/v3.0.2)
+[**CodeVeronica-PC-v3.0.3**](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases/tag/v3.0.3)
 
 | Download | Contents |
 |---|---|
-| [CodeVeronica-PC-v3.0.2.zip](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases/download/v3.0.2/CodeVeronica-PC-v3.0.2.zip) | Windows port with launcher and EU/JP/US support. Extract everything and open **Code Veronica.exe**. |
-| [Veronica-PKG-Extractor-v1.0.1.zip](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases/download/v3.0.2/Veronica-PKG-Extractor-v1.0.1.zip) | Optional tool that turns your own PKG into a game folder, as a separate ZIP. RPCS3 extraction is also supported. |
+| [CodeVeronica-PC-v3.0.3.zip](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases/download/v3.0.3/CodeVeronica-PC-v3.0.3.zip) | Windows port with launcher and EU/JP/US support. Extract everything and open **Code Veronica.exe**. |
+| [Veronica-PKG-Extractor-v1.0.1.zip](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases/download/v3.0.3/Veronica-PKG-Extractor-v1.0.1.zip) | Optional tool that turns your own PKG into a game folder, as a separate ZIP. RPCS3 extraction is also supported. |
 | [HD texture pack (Google Drive)](https://drive.google.com/file/d/1t6yVG1yEC5dl3Td6jT4rhFj1EEwmbsAZ/view?usp=sharing) | Optional community HD textures for the US, EU and JP versions, adapted to this project. Credits, channels and install steps: [TEXTURAS-HD-COMUNIDADE.md](projects/code_veronica/TEXTURAS-HD-COMUNIDADE.md). |
 | [CodeVeronica-LiveSplit-Speedrun-v1.0.zip](https://github.com/kastiellcontato-design/Code-Veronica-Recomp/releases/download/v1.0/CodeVeronica-LiveSplit-Speedrun-v1.0.zip) | Previous LiveSplit Any%/S-Rank split lists and setup instructions. |
 
@@ -153,7 +155,7 @@ NPEB00553\            (or NPUB30467 / NPJB00135)
 **Step by step**
 
 1. **Get the game folder from your PKG. Choose either method:**
-   - **Veronica PKG Extractor (optional, separate download):** download `Veronica-PKG-Extractor-v1.0.1.zip` from the project's [Releases](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases), alongside `CodeVeronica-PC-v3.0.2.zip`. Unzip the tool, open `VeronicaPKGExtractor.exe`, drop or select your PKG, choose a destination and click **Extract PKG**. It creates the `NPEB00553`, `NPUB30467` or `NPJB00135` folder with the original package files. Add that folder to the launcher. This tool is only for the three supported Code Veronica PSN base releases, version 01.00.
+   - **Veronica PKG Extractor (optional, separate download):** download `Veronica-PKG-Extractor-v1.0.1.zip` from the project's [Releases](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases), alongside `CodeVeronica-PC-v3.0.3.zip`. Unzip the tool, open `VeronicaPKGExtractor.exe`, drop or select your PKG, choose a destination and click **Extract PKG**. It creates the `NPEB00553`, `NPUB30467` or `NPJB00135` folder with the original package files. Add that folder to the launcher. This tool is only for the three supported Code Veronica PSN base releases, version 01.00.
    - **RPCS3:** install your PKG using *File → Install Packages/Raps/Edats*. The game folder is at `RPCS3\dev_hdd0\game\NPEB00553` (or `NPUB30467` / `NPJB00135`). Add that folder to the launcher. RPCS3 is only needed for this preparation step.
    Both methods produce the game folder the port needs. **You only need one method.** If your game is already extracted, the extractor download is unnecessary. The launcher does not open PKGs directly, and the extractor does not create RAP licenses.
 2. **Find your license (`.rap`)** for the European and American versions. It is the `.rap` file of the account that bought the game. In RPCS3 it is in `dev_hdd0\home\00000001\exdata`, with the title ID in its name (for example `EP0102-NPEB00553_00-…​.rap`). If the `.rap` file is inside the game folder, the launcher finds it on its own. **Japanese version:** both editions are supported. The free-licence edition does not need a `.rap`; the paid PSN edition does, just like EU/US.

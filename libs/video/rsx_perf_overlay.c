@@ -2,7 +2,8 @@
  *
  * Twice a second the numbers are taken and the panel is drawn on the CPU (GDI
  * lettering, a gradient panel with corner ticks) into a small image at the back
- * buffer's own pixels; the image goes to the GPU as runs of equal pixels, the
+ * buffer's own pixels, on a thread of its own: it takes 8 ms or more, and on the
+ * render thread that was a late frame twice a second. The image goes to the GPU as runs of equal pixels, the
  * same flat quads the UI batch draws. GPU load comes from the "GPU Engine"
  * performance counters, read on a thread of its own since a read can take
  * tens of milliseconds.
@@ -243,16 +244,19 @@ static void emit_image(QuadList* l, const Px* img, int W, int H, float ox, float
 {
     uint32_t* open_prev = (uint32_t*)malloc((size_t)W * sizeof(uint32_t));
     uint32_t* open_cur = (uint32_t*)malloc((size_t)W * sizeof(uint32_t));
+    uint32_t* line = (uint32_t*)malloc((size_t)W * sizeof(uint32_t));
     int nprev = 0;
-    for (int y = 0; y < H && open_prev && open_cur; y++) {
-        int ncur = 0;
+    for (int y = 0; y < H && open_prev && open_cur && line; y++) {
+        int ncur = 0, o = 0;   /* both rows go left to right, so one pass over the row above is enough */
+        for (int x = 0; x < W; x++) line[x] = px_argb(&img[(size_t)y * W + x]);
         for (int x = 0; x < W; ) {
-            const uint32_t argb = px_argb(&img[(size_t)y * W + x]);
+            const uint32_t argb = line[x];
             int end = x + 1;
-            while (end < W && px_argb(&img[(size_t)y * W + end]) == argb) end++;
+            while (end < W && line[end] == argb) end++;
             if (argb) {
                 uint32_t k = UINT32_MAX;
-                for (int o = 0; o < nprev && k == UINT32_MAX; o++) {
+                while (o < nprev && l->q[open_prev[o]].x < ox + x) o++;
+                if (o < nprev) {
                     const rsx_ui_quad* u = &l->q[open_prev[o]];
                     if (u->x == ox + x && u->w == (float)(end - x) && u->argb == argb) k = open_prev[o];
                 }
@@ -264,7 +268,7 @@ static void emit_image(QuadList* l, const Px* img, int W, int H, float ox, float
         }
         uint32_t* t = open_prev; open_prev = open_cur; open_cur = t; nprev = ncur;
     }
-    free(open_prev); free(open_cur);
+    free(open_prev); free(open_cur); free(line);
 }
 
 /* PERF_OVERLAY_CORNER: tl, tr (default), bl or br. PERF_OVERLAY_LAYOUT: row
@@ -408,9 +412,11 @@ static void style_panel(Px* img, int W, int H, float s)
     }
 }
 
-static void build(uint32_t bw, uint32_t bh, int corner, int column, float scale, int box, const Seg* segs, int nseg)
+/* Drawn into `out` by the panel's thread; the render thread takes it when done. */
+typedef struct { QuadList quads; int h, w, H; float y; } Panel;
+static void build(Panel* out, uint32_t bw, uint32_t bh, int corner, int column, float scale, int box, const Seg* segs, int nseg)
 {
-    s_panel.n = 0; s_panel_h = 0;
+    out->quads.n = 0; out->h = 0; out->w = 0;
     const float s = (bh / 720.0f < 0.75f ? 0.75f : bh / 720.0f) * scale;
     const int font_px = (int)lroundf(16 * s), gap = (int)lroundf(16 * s), lgap = (int)lroundf(5 * s);
     const int pad = (int)lroundf((box ? 14 : 12) * s), vpad = (int)lroundf((box ? 8 : 6) * s);
@@ -504,18 +510,24 @@ static void build(uint32_t bw, uint32_t bh, int corner, int column, float scale,
          * keeps the numbers readable over any scene. */
         if (!box) {
             const int rad = s > 1.4f ? 2 : 1;
-            for (int y = 0; y < H; y++)
+            /* the strongest text around each pixel: across, then down */
+            float* wide = (float*)calloc((size_t)W * H, sizeof(float));
+            for (int y = 0; y < H && wide; y++)
+                for (int x = 0; x < W; x++) {
+                    const size_t j = (size_t)y * W + x;
+                    float a = 0;
+                    for (int pass = 0; pass < NPASS; pass++) a = fmaxf(a, cover[pass][j]);
+                    if (a <= 0) continue;
+                    for (int xx = x - rad < 0 ? 0 : x - rad; xx <= x + rad && xx < W; xx++)
+                        if (wide[(size_t)y * W + xx] < a) wide[(size_t)y * W + xx] = a;
+                }
+            for (int y = 0; y < H && wide; y++)
                 for (int x = 0; x < W; x++) {
                     float a = 0;
-                    for (int dy = -rad; dy <= rad; dy++)
-                        for (int dx = -rad; dx <= rad; dx++) {
-                            const int xx = x + dx, yy = y + dy;
-                            if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
-                            const size_t j = (size_t)yy * W + xx;
-                            for (int pass = 0; pass < NPASS; pass++) a = fmaxf(a, cover[pass][j]);
-                        }
+                    for (int yy = y - rad < 0 ? 0 : y - rad; yy <= y + rad && yy < H; yy++) a = fmaxf(a, wide[(size_t)yy * W + x]);
                     if (a > 0) over(&img[(size_t)y * W + x], 0, 0, 0, a * 0.85f);
                 }
+            free(wide);
         }
         const float col[NPASS][3] = { { 194, 184, 171 }, { 236, 229, 216 }, { 154, 145, 132 }, { 159, 211, 164 } };
         for (int pass = 0; pass < NPASS; pass++)
@@ -530,9 +542,9 @@ static void build(uint32_t bw, uint32_t bh, int corner, int column, float scale,
 
     const float ox = (corner & 1) ? (float)bw - margin - W : (float)margin;
     const float oy = (corner & 2) ? (float)bh - margin - H : (float)margin;
-    emit_image(&s_panel, img, W, H, ox, oy);
-    s_panel_h = H + margin;
-    s_panel_w = W; s_panel_H = H; s_panel_y = oy;
+    emit_image(&out->quads, img, W, H, ox, oy);
+    out->h = H + margin;
+    out->w = W; out->H = H; out->y = oy;
     free(img);
 }
 
@@ -1002,6 +1014,65 @@ static const rsx_ui_quad* note_quads(uint32_t bw, uint32_t bh, int base, uint32_
     return s_note.n ? s_note.q : NULL;
 }
 
+/* The panel's thread. The job is the render thread's until `state` says 1
+ * (asked) and again from 2 (drawn); in between it is this thread's. */
+static struct {
+    volatile LONG state;   /* 0 idle, 1 asked, 2 drawn */
+    HANDLE wake;
+    unsigned items; int corner, column, box; float scale; uint32_t w, h;
+    double fps, ms, total_fps; int fsr, total_valid;
+    Panel panel;
+} s_job;
+static void panel_draw(void)
+{
+    const unsigned items = s_job.items;
+    static int cpu = -1;
+    const int c = cpu_pct();
+    if (c >= 0) cpu = c;
+    Seg segs[10]; int n = 0;
+    memset(segs, 0, sizeof segs);
+    /* Left: real renders. Right: measured real+generated Presents. Frame
+     * time remains the real render interval, never the generated one. */
+    if (items & OV_FPS) { wcscpy(segs[n].label, L"FPS");
+                          if (s_job.fsr == 1 && s_job.total_valid) swprintf(segs[n].value, 24, L"%.0f / %.0f", s_job.fps, s_job.total_fps);
+                          else if (s_job.fsr) swprintf(segs[n].value, 24, L"%.0f / --", s_job.fps);
+                          else swprintf(segs[n].value, 24, L"%.0f", s_job.fps);
+                          swprintf(segs[n].extra, 24, L"%.1f ms", s_job.ms); n++; }
+    if (items & OV_CPU) { wcscpy(segs[n].label, L"CPU"); if (cpu >= 0) swprintf(segs[n].value, 24, L"%d%%", cpu); else wcscpy(segs[n].value, L"-"); n++; }
+    if (items & OV_GPU) { const LONG g = s_gpu_pct; wcscpy(segs[n].label, L"GPU");
+                          if (g >= 0) swprintf(segs[n].value, 24, L"%ld%%", g); else wcscpy(segs[n].value, L"-"); n++; }
+    if (items & OV_RAM) { PROCESS_MEMORY_COUNTERS pmc; wcscpy(segs[n].label, L"RAM");
+                          if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc))
+                              swprintf(segs[n].value, 24, L"%.0f MB", pmc.WorkingSetSize / 1048576.0);
+                          else wcscpy(segs[n].value, L"-");
+                          n++; }
+    if (items & OV_VRAM) { wcscpy(segs[n].label, L"VRAM"); swprintf(segs[n].value, 24, L"%.0f MB", vram_used() / 1048576.0); n++; }
+    if (items & OV_PPU) { const LONG v = s_ppu_pct; wcscpy(segs[n].label, L"PPU");
+                          if (v >= 0) swprintf(segs[n].value, 24, L"%ld%%", v); else wcscpy(segs[n].value, L"-"); n++; }
+    if (items & OV_SPU) { const LONG v = s_spu_pct; wcscpy(segs[n].label, L"SPU");
+                          if (v >= 0) swprintf(segs[n].value, 24, L"%ld%%", v); else wcscpy(segs[n].value, L"-"); n++; }
+    if (items & OV_RSX) { const LONG v = s_rsx_pct; wcscpy(segs[n].label, L"RSX");
+                          if (v >= 0) swprintf(segs[n].value, 24, L"%ld%%", v); else wcscpy(segs[n].value, L"-"); n++; }
+    if (n) build(&s_job.panel, s_job.w, s_job.h, s_job.corner, s_job.column, s_job.scale, s_job.box, segs, n);
+    else { s_job.panel.quads.n = 0; s_job.panel.h = 0; s_job.panel.w = 0; }   /* "ms" alone shows nothing */
+}
+static void panel_take(void)   /* render thread; the old panel's list goes back for the next one */
+{
+    const QuadList old = s_panel;
+    s_panel = s_job.panel.quads; s_job.panel.quads = old;
+    s_panel_h = s_job.panel.h; s_panel_w = s_job.panel.w; s_panel_H = s_job.panel.H; s_panel_y = s_job.panel.y;
+}
+static DWORD WINAPI panel_thread(LPVOID unused)
+{
+    (void)unused;
+    for (;;) {
+        WaitForSingleObject(s_job.wake, INFINITE);
+        if (InterlockedCompareExchange(&s_job.state, 1, 1) != 1) continue;
+        panel_draw();
+        InterlockedExchange(&s_job.state, 2);
+    }
+}
+
 const rsx_ui_quad* perf_overlay_quads(uint32_t w, uint32_t h, uint32_t* count)
 {
     static unsigned last_items;
@@ -1020,8 +1091,10 @@ const rsx_ui_quad* perf_overlay_quads(uint32_t w, uint32_t h, uint32_t* count)
         static HANDLE threads;
         if ((items & (OV_PPU | OV_SPU | OV_RSX)) && !threads) threads = CreateThread(NULL, 0, threads_thread, NULL, 0, NULL);
         const ULONGLONG now = GetTickCount64();
-        if (items != last_items || corner != last_corner || column != last_column || box != last_box || scale != last_scale
-            || w != last_w || h != last_h || now - last_build >= 500) {
+        const LONG job = InterlockedCompareExchange(&s_job.state, 0, 2);
+        if (job == 2 && last_items) panel_take();
+        if (job != 1 && (items != last_items || corner != last_corner || column != last_column || box != last_box || scale != last_scale
+            || w != last_w || h != last_h || now - last_build >= 500)) {
             LARGE_INTEGER t; QueryPerformanceCounter(&t);
             const double secs = (double)(t.QuadPart - s_win_start.QuadPart) / (double)s_qpf.QuadPart;
             static double fps, ms, total_fps;
@@ -1038,34 +1111,19 @@ const rsx_ui_quad* perf_overlay_quads(uint32_t w, uint32_t h, uint32_t* count)
                 s_present_start = presents; s_present_valid = fsr == 1;
                 s_win_frames = 0; s_win_start = t;
             }
-            static int cpu = -1;
-            const int c = cpu_pct();
-            if (c >= 0) cpu = c;
-            Seg segs[10]; int n = 0;
-            memset(segs, 0, sizeof segs);
-            /* Left: real renders. Right: measured real+generated Presents. Frame
-             * time remains the real render interval, never the generated one. */
-            if (items & OV_FPS) { wcscpy(segs[n].label, L"FPS");
-                                  if (fsr == 1 && total_valid) swprintf(segs[n].value, 24, L"%.0f / %.0f", fps, total_fps);
-                                  else if (fsr) swprintf(segs[n].value, 24, L"%.0f / --", fps);
-                                  else swprintf(segs[n].value, 24, L"%.0f", fps);
-                                  swprintf(segs[n].extra, 24, L"%.1f ms", ms); n++; }
-            if (items & OV_CPU) { wcscpy(segs[n].label, L"CPU"); if (cpu >= 0) swprintf(segs[n].value, 24, L"%d%%", cpu); else wcscpy(segs[n].value, L"-"); n++; }
-            if (items & OV_GPU) { const LONG g = s_gpu_pct; wcscpy(segs[n].label, L"GPU");
-                                  if (g >= 0) swprintf(segs[n].value, 24, L"%ld%%", g); else wcscpy(segs[n].value, L"-"); n++; }
-            if (items & OV_RAM) { PROCESS_MEMORY_COUNTERS pmc; wcscpy(segs[n].label, L"RAM");
-                                  if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc))
-                                      swprintf(segs[n].value, 24, L"%.0f MB", pmc.WorkingSetSize / 1048576.0);
-                                  else wcscpy(segs[n].value, L"-");
-                                  n++; }
-            if (items & OV_VRAM) { wcscpy(segs[n].label, L"VRAM"); swprintf(segs[n].value, 24, L"%.0f MB", vram_used() / 1048576.0); n++; }
-            if (items & OV_PPU) { const LONG v = s_ppu_pct; wcscpy(segs[n].label, L"PPU");
-                                  if (v >= 0) swprintf(segs[n].value, 24, L"%ld%%", v); else wcscpy(segs[n].value, L"-"); n++; }
-            if (items & OV_SPU) { const LONG v = s_spu_pct; wcscpy(segs[n].label, L"SPU");
-                                  if (v >= 0) swprintf(segs[n].value, 24, L"%ld%%", v); else wcscpy(segs[n].value, L"-"); n++; }
-            if (items & OV_RSX) { const LONG v = s_rsx_pct; wcscpy(segs[n].label, L"RSX");
-                                  if (v >= 0) swprintf(segs[n].value, 24, L"%ld%%", v); else wcscpy(segs[n].value, L"-"); n++; }
-            if (n) build(w, h, corner, column, scale, box, segs, n); else { s_panel.n = 0; s_panel_h = 0; s_panel_w = 0; }   /* "ms" alone shows nothing */
+            s_job.items = items; s_job.corner = corner; s_job.column = column; s_job.box = box; s_job.scale = scale; s_job.w = w; s_job.h = h;
+            s_job.fps = fps; s_job.ms = ms; s_job.total_fps = total_fps; s_job.fsr = fsr; s_job.total_valid = total_valid;
+            static HANDLE panel;
+            if (items != last_items || corner != last_corner || column != last_column || box != last_box || scale != last_scale || w != last_w || h != last_h) {
+                panel_draw(); panel_take();   /* just turned on or moved: at once, once */
+            } else {
+                if (!panel) {
+                    s_job.wake = CreateEventA(NULL, FALSE, FALSE, NULL);
+                    panel = s_job.wake ? CreateThread(NULL, 0, panel_thread, NULL, 0, NULL) : NULL;
+                }
+                if (panel) { InterlockedExchange(&s_job.state, 1); SetEvent(s_job.wake); }
+                else { panel_draw(); panel_take(); }
+            }
             last_items = items; last_corner = corner; last_column = column; last_box = box; last_scale = scale;
             last_w = w; last_h = h; last_build = now;
         }

@@ -17,7 +17,9 @@ Rejogue a versão de PS3 no PC. Treine rotas com SRT nativo, seleção de salas 
 > [!IMPORTANT]
 > **Nenhum arquivo do jogo está incluído.** Este repositório e os seus lançamentos trazem só o port: nenhum dado do jogo, nenhum executável do jogo e nenhum código gerado a partir dele. Você precisa ter a **sua própria cópia original** do jogo de PS3 (versão da PSN). *Resident Evil*, *Code: Veronica* e todos os nomes, personagens e imagens relacionados são marcas e direitos autorais da **Capcom**. Este é um projeto de fã. Ele **não tem ligação com a Capcom nem com a Sony Interactive Entertainment, nem é autorizado ou endossado por elas**.
 
-## Downloads — v3.0.2
+## Downloads — v3.0.3
+
+**v3.0.3:** jogo mais liso: o painel de desempenho e o SRT não causam mais picos regulares no frame time, e os dois continuam com a mesma aparência.
 
 **v3.0.2:** ainda mais FPS: cerca de **7 a 16%** além do ganho da v3.0.0 nas três salas pesadas medidas em 1080p, com a mesma imagem, nas versões EU, US e JP.
 
@@ -37,14 +39,14 @@ Rejogue a versão de PS3 no PC. Treine rotas com SRT nativo, seleção de salas 
 - Correções: inventário preso depois do documento da maleta, travadas curtas e tela preta em algumas salas.
 - As 9 **skins inclusas têm metade do tamanho**, com o mesmo visual. Ao atualizar, a troca é automática.
 
-Agradecimento especial a **[Lyxodius](https://github.com/Lyxodius)** pela **[PR #36](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/pull/36)**. Veja as [notas desta versão](projects/code_veronica/distribution/NOTAS-RELEASE-v3.0.2.md) e as [notas de todas as versões](projects/code_veronica/distribution/).
+Agradecimento especial a **[Lyxodius](https://github.com/Lyxodius)** pela **[PR #36](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/pull/36)**. Veja as [notas desta versão](projects/code_veronica/distribution/NOTAS-RELEASE-v3.0.3.md) e as [notas de todas as versões](projects/code_veronica/distribution/).
 
-[**CodeVeronica-PC-v3.0.2**](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases/tag/v3.0.2)
+[**CodeVeronica-PC-v3.0.3**](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases/tag/v3.0.3)
 
 | Download | Conteúdo |
 |---|---|
-| [CodeVeronica-PC-v3.0.2.zip](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases/download/v3.0.2/CodeVeronica-PC-v3.0.2.zip) | Port para Windows com launcher e suporte EU/JP/US. Extraia tudo e abra **Code Veronica.exe**. |
-| [Veronica-PKG-Extractor-v1.0.1.zip](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases/download/v3.0.2/Veronica-PKG-Extractor-v1.0.1.zip) | Ferramenta opcional para transformar o seu próprio PKG em pasta do jogo, em ZIP separado. A extração pelo RPCS3 também é compatível. |
+| [CodeVeronica-PC-v3.0.3.zip](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases/download/v3.0.3/CodeVeronica-PC-v3.0.3.zip) | Port para Windows com launcher e suporte EU/JP/US. Extraia tudo e abra **Code Veronica.exe**. |
+| [Veronica-PKG-Extractor-v1.0.1.zip](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases/download/v3.0.3/Veronica-PKG-Extractor-v1.0.1.zip) | Ferramenta opcional para transformar o seu próprio PKG em pasta do jogo, em ZIP separado. A extração pelo RPCS3 também é compatível. |
 | [Pacote de texturas HD (Google Drive)](https://drive.google.com/file/d/1t6yVG1yEC5dl3Td6jT4rhFj1EEwmbsAZ/view?usp=sharing) | Texturas HD da comunidade, opcionais, para as versões americana, europeia e japonesa, adaptadas para este projeto. Créditos, canais e instruções: [TEXTURAS-HD-COMUNIDADE.md](projects/code_veronica/TEXTURAS-HD-COMUNIDADE.md). |
 | [CodeVeronica-LiveSplit-Speedrun-v1.0.zip](https://github.com/kastiellcontato-design/Code-Veronica-Recomp/releases/download/v1.0/CodeVeronica-LiveSplit-Speedrun-v1.0.zip) | Splits Any%/S-Rank e instruções do LiveSplit da publicação anterior. |
 
@@ -153,7 +155,7 @@ NPEB00553\            (ou NPUB30467 / NPJB00135)
 **Passo a passo**
 
 1. **Tire a pasta do jogo do seu PKG. Escolha uma das opções:**
-   - **Veronica PKG Extractor (download separado e opcional):** baixe `Veronica-PKG-Extractor-v1.0.1.zip` na página de [Releases](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases), junto do `CodeVeronica-PC-v3.0.2.zip`. Extraia a ferramenta, abra `VeronicaPKGExtractor.exe`, arraste ou selecione seu PKG, escolha o destino e clique em **Extrair PKG**. Ela cria a pasta `NPEB00553`, `NPUB30467` ou `NPJB00135` com os arquivos originais do pacote. Adicione essa pasta ao launcher. A ferramenta aceita somente as três versões PSN base compatíveis de Code Veronica, versão 01.00.
+   - **Veronica PKG Extractor (download separado e opcional):** baixe `Veronica-PKG-Extractor-v1.0.1.zip` na página de [Releases](https://github.com/kastieloficial/RE-Code-Veronica-PS3-HD-Recomp-PC/releases), junto do `CodeVeronica-PC-v3.0.3.zip`. Extraia a ferramenta, abra `VeronicaPKGExtractor.exe`, arraste ou selecione seu PKG, escolha o destino e clique em **Extrair PKG**. Ela cria a pasta `NPEB00553`, `NPUB30467` ou `NPJB00135` com os arquivos originais do pacote. Adicione essa pasta ao launcher. A ferramenta aceita somente as três versões PSN base compatíveis de Code Veronica, versão 01.00.
    - **RPCS3:** instale o PKG em *File → Install Packages/Raps/Edats*. A pasta fica em `RPCS3\dev_hdd0\game\NPEB00553` (ou `NPUB30467` / `NPJB00135`). Adicione essa pasta ao launcher. O RPCS3 só é necessário para esta preparação.
    Os dois métodos geram a pasta que o port precisa. **Você só precisa usar um deles.** Se já tem o jogo extraído, não precisa baixar o extrator. O launcher não abre PKGs diretamente, e o extrator não cria licenças RAP.
 2. **Ache a sua licença (`.rap`)** para as versões europeia e americana. É o arquivo `.rap` da conta que comprou o jogo. No RPCS3 ele fica em `dev_hdd0\home\00000001\exdata`, com o código do jogo no nome (por exemplo `EP0102-NPEB00553_00-…​.rap`). Se o `.rap` estiver dentro da pasta do jogo, o launcher acha sozinho. **Versão japonesa:** as duas edições são compatíveis. A edição de licença grátis não precisa de `.rap`; a edição paga da PSN precisa, igual à EU/US.

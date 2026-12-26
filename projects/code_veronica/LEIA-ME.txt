@@ -1,3 +1,6 @@
+NOVIDADES DA v3.0.3
+Jogo mais liso: o painel de desempenho e o SRT não causam mais picos regulares no frame time. A aparência dos dois é a mesma. Lista completa no CHANGELOG.md.
+
 NOVIDADES DA v3.0.2
 Ainda mais FPS: cerca de 7 a 16% nas três salas pesadas medidas em 1080p, com a mesma imagem, nas três versões do jogo. Lista completa no CHANGELOG.md.
 

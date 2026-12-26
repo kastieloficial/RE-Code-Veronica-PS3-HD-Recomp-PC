@@ -402,3 +402,10 @@ Aprovadas por ele na pasta de teste (versão japonesa). Valem para as três vers
 - `code_veronica_smooth_animation_tests` não monta: faltam peças de fora destas mudanças (`cv_scan_*`, `perf_overlay_toast`). Não foi conferido se já era assim na v3.0.1.
 - **Voltar atrás:** `E:\LAB-CodeVeronica\copia-projeto-antes-otimizacao-3` (executáveis e arquivos da v3.0.1).
 - **Repetir o teste das salas:** `E:\LAB-CodeVeronica\rota3.py` e `faltam3.py`.
+
+## Picos dos painéis (25/12/2026) - lançado na v3.0.3
+- **Painel de desempenho** (`libs/video/rsx_perf_overlay.c`): era montado na linha de desenho do jogo a cada 500 ms (8 a 12 ms por vez). Agora é montado numa linha própria (`panel_thread`) e o jogo só troca o resultado pronto (`panel_take`). Ao ligar ou mudar uma opção, monta na hora uma vez. O contorno e a conversão da imagem também ficaram mais leves.
+- **SRT** (`cv_srt.cpp`): quando só os relógios mudam, usa o painel guardado e desenha só os relógios (`BuiltParts`); o inventário também fica guardado. De 16,3 para 5,9 ms por segundo, em linha separada. Com chefe na sala continua na linha do jogo, só mais leve.
+- **Aparência:** idêntica em 400 painéis de desempenho e 1200 estados do SRT sorteados.
+- **Medido no jogo** (JP, sala 4010, 1440p, 165 FPS): quadros com pico em cerca de 11 s de 57 para 11 (3 com o Ghost ligado); 1% mais lento de 18,4 para 6,5 ms.
+- **Ghost:** conferido, não causa picos; não mexido.

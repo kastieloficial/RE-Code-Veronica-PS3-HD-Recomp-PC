@@ -1,3 +1,6 @@
+NEW IN v3.0.3
+Smoother frame times: the performance overlay and the SRT no longer cause regular frame-time spikes. Both look the same. Full list in CHANGELOG.md.
+
 NEW IN v3.0.2
 Even more FPS: about 7 to 16% in the three heavy rooms measured at 1080p, with the same picture, in the three versions of the game. Full list in CHANGELOG.md.
 
