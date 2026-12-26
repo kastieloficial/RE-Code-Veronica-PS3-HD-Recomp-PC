@@ -380,3 +380,25 @@ Skins e texturas do próprio jogador não são tocadas.
 - Atualização da v2.9.5 para o ZIP da v3.0.0 testada nas três versões: arquivos trocados, skins leves instaladas, skin e textura do jogador intactas, nenhuma sobra.
 - As três versões do pacote abriram um save e fecharam sem erro.
 - `distribution/CMakeLists.txt`: o acesso leve à memória também vale para um arquivo recompilado na hora do lançamento.
+
+## Três otimizações depois da v3.0.1 (25/12/2026) - lançadas na v3.0.2
+
+Aprovadas por ele na pasta de teste (versão japonesa). Valem para as três versões. A imagem não muda.
+
+| O que | Antes | Agora | Onde |
+|---|---|---|---|
+| Limpeza de memória por quadro | Limpava as duas reservas inteiras (3,5 MB e 1,5 MB) | Só até o máximo já usado, mais 4 KB | `cv_native_libc.cpp`, `cv_version.h` |
+| Pose dos 60 FPS | Copiava 261 modelos (1,07 MB) | Copia só os modelos e ossos que existem | `cv_smooth_animation.h` |
+| Sinais internos do código do jogo | Gravados na memória em cada chamada | Variáveis locais quando nenhuma função os lê depois | `tools/cv_lift_flags.py` (novo), `tools/cv_appearance_hooks.py`, `CMakeLists.txt` |
+
+- `CV_POOL_CLEAR=0` volta à limpeza original; `=2` procura sujeira.
+- **Ganho (japonesa, aproximado, medições curtas):** as duas primeiras, +7 a +16% nas salas 8010, 4010 e 4011 em 1080p. A terceira, uns 2 a 3% a menos de trabalho do processador. FPS da europeia e da americana não foi medido.
+- **Sujeira na memória:** 0 nas três versões (10 salas em cada).
+- **Salas abertas pela porta, com os executáveis do projeto:** europeia 205 de 205, americana 205 de 205, japonesa 204 de 205 (a 7181 abriu na cópia do laboratório). Nenhum defeito.
+- **Paradas do roteiro, iguais na v3.0.1:** 3100 e 5010 esperam um botão numa caixa de texto; 7031 na americana era a tela "YOU DIED".
+- **Uma vez só:** parada de mais de 8 s nas duas cópias da europeia, ao mesmo tempo, na primeira abertura depois de compilar, esperando o som carregar. Não voltou nas aberturas seguintes. Causa não provada; parece o disco.
+- **Não testado:** combate, chefes, inventário, F7, troca de skin durante o jogo, partida longa.
+- **Lançamento v3.0.2:** pacote de 291 MB (v3.0.1: 300 MB). Atualização pelo launcher testada; as três versões do pacote abriram um save e fecharam sem erro.
+- `code_veronica_smooth_animation_tests` não monta: faltam peças de fora destas mudanças (`cv_scan_*`, `perf_overlay_toast`). Não foi conferido se já era assim na v3.0.1.
+- **Voltar atrás:** `E:\LAB-CodeVeronica\copia-projeto-antes-otimizacao-3` (executáveis e arquivos da v3.0.1).
+- **Repetir o teste das salas:** `E:\LAB-CodeVeronica\rota3.py` e `faltam3.py`.

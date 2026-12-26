@@ -351,7 +351,7 @@ if(WIN32)
         add_custom_command(OUTPUT "${CV_MENU_PATCHED}"
             COMMAND "${Python3_EXECUTABLE}" "${CV_MENU_HOOK_SCRIPT}"
                     --input "${CV_MENU_UNIT}" --output "${CV_MENU_PATCHED}" --region "${CV_REGION_LC}"
-            DEPENDS "${CV_MENU_UNIT}" "${CV_MENU_HOOK_SCRIPT}" "${PS3RECOMP_DIR}/tools/cv_native_menu_hooks.py" "${PS3RECOMP_DIR}/tools/cv_lift_lean.py" VERBATIM)
+            DEPENDS "${CV_MENU_UNIT}" "${CV_MENU_HOOK_SCRIPT}" "${PS3RECOMP_DIR}/tools/cv_native_menu_hooks.py" "${PS3RECOMP_DIR}/tools/cv_lift_lean.py" "${PS3RECOMP_DIR}/tools/cv_lift_flags.py" VERBATIM)
         list(REMOVE_ITEM RECOMP_SOURCES "${CV_MENU_UNIT}" "${RECOMP_DIR}/${CV_MENU_UNIT_NAME}")
         list(APPEND RECOMP_SOURCES "${CV_MENU_PATCHED}")
     endforeach()

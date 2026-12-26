@@ -1,3 +1,6 @@
+NEW IN v3.0.2
+Even more FPS: about 7 to 16% in the three heavy rooms measured at 1080p, with the same picture, in the three versions of the game. Full list in CHANGELOG.md.
+
 NEW IN v3.0.1
 Free camera: turn it on in the launcher (Cheats) and press - in the game. Mouse and WASD or controller, with the controls on screen, adjustable FOV and slow flight. Off by default.
 The Speedrun Ghost uses the same time as the LRT of the SRT, and its list of rooms scrolls with the mouse wheel or its bar. Full list in CHANGELOG.md.

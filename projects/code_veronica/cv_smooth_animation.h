@@ -104,6 +104,23 @@ struct ProbePose {
     ProbeModel objects[128]{}; // At most 64 entries in each original object pool.
 };
 static ProbePose scene_pose_previous,scene_pose_current,scene_pose_saved;
+// A pose is 1 MB of room for 261 models and a scene has a handful: copy the
+// models it has, each with the bones it has. Entries past the counts are
+// never read. Copying it whole was ~3% of every frame's main thread.
+static void scene_pose_models_copy(ProbeModel* to,const ProbeModel* from,unsigned count) {
+    for(unsigned m=0;m<count;m++)
+        std::memcpy(static_cast<void*>(&to[m]),&from[m],offsetof(ProbeModel,bones)+size_t(from[m].count)*sizeof from[m].bones[0]);
+}
+static void scene_pose_copy(ProbePose& to,const ProbePose& from) {
+    to.scripted=from.scripted;to.camera_cut=from.camera_cut;to.scope=from.scope;to.scope_zoom=from.scope_zoom;
+    std::memcpy(to.camera,from.camera,sizeof to.camera);
+    std::memcpy(to.cut,from.cut,sizeof to.cut);
+    std::memcpy(to.scene,from.scene,sizeof to.scene);
+    to.count=from.count;to.enemy_count=from.enemy_count;to.object_count=from.object_count;
+    scene_pose_models_copy(to.models,from.models,from.count);
+    scene_pose_models_copy(to.enemies,from.enemies,from.enemy_count);
+    scene_pose_models_copy(to.objects,from.objects,from.object_count);
+}
 static bool scene_pose_have=false,scene_pose_pair=false,scene_pose_pending=false;
 void scene_model_write(const ProbeModel& current,const ProbeModel& previous,float alpha) {
     const auto mix=[&](float from,float to) {return &current==&previous?to:from+(to-from)*alpha;};
@@ -679,7 +696,7 @@ void native_scene_after() {
     // player attachments are matched independently so equipping/swapping never
     // causes a 1-tick camera hitch.
     scene_pose_pair=!cut&&scene_pose_have&&std::memcmp(old.cut,next.cut,sizeof next.cut)==0&&std::memcmp(old.scene,next.scene,sizeof next.scene)==0;
-    scene_pose_previous=old;scene_pose_current=next;scene_pose_have=true;
+    scene_pose_copy(scene_pose_previous,old);scene_pose_copy(scene_pose_current,next);scene_pose_have=true;
 }
 void scene_models_blend(const ProbeModel* models,unsigned count,const ProbeModel* old_models,
                         unsigned previous_count,bool blend,float alpha) {
@@ -762,7 +779,7 @@ void render_scene_between_ticks(ppu_context* ctx, unsigned count, double phase) 
     const auto& current_pose=scene_pose_current;
     // Original and extra images now use the SAME previous/current endpoints.
     // No extrapolation and no additional gameplay/animation update.
-    scene_pose_saved=current_pose;scene_pose_pending=true;
+    scene_pose_copy(scene_pose_saved,current_pose);scene_pose_pending=true;
     scene_models_blend(current_pose.models,current_pose.count,
                        previous_pose.models,previous_pose.count,blend,alpha);
     scene_models_blend(current_pose.enemies,current_pose.enemy_count,
