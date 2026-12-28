@@ -45,7 +45,7 @@ static const int k_pad_default_key[PA_COUNT] = {
     'Q', 'E', '1', '3', 'Z', 'C',
     0x09 /* Tab */, 0x0D /* Return */,
     0x26 /* Up */, 0x28 /* Down */, 0x25 /* Left */, 0x27 /* Right */,
-    'W', 'S', 'A', 'D', 0, 0, 0, 0
+    'W', 'S', 'A', 'D', 0, 'X' /* Quick Turn */, 0, 0
 };
 
 #endif

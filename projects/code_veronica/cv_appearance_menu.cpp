@@ -43,6 +43,7 @@ extern "C" PPU_THREAD_LOCAL ppu_context* g_active_ctx;
 extern "C" uint8_t* vm_base;
 extern "C" int cv_pc_settings_read(void);
 extern "C" int cv_pc_settings_saturation_read(void);
+extern "C" int cv_pc_settings_gamma_read(void);
 extern "C" int cv_pc_settings_effects_read(void);
 extern "C" void cv_pc_settings_change(int which, int value);
 extern "C" uint32_t cellGcm_flip_submit_count(void);
@@ -205,11 +206,11 @@ bool commit_appearance_draft(ppu_context* ctx){
  return all_ok;
 }
 bool appearance_assets_attempted=false;
-constexpr int kSettingCount=9, kResetColorsRow=kSettingCount;
+constexpr int kSettingCount=10, kResetColorsRow=kSettingCount;
 constexpr int kBackRow=kResetColorsRow+1, kPcRowCount=kBackRow+1;
-std::array<int,kSettingCount> values={1,0,0,80,50,100,0,1,1}; // neutral brightness, contrast and saturation
+std::array<int,kSettingCount> values={1,0,0,80,50,50,100,0,1,1}; // neutral brightness, contrast, gamma (1.00) and saturation
 int pc_adjust_direction=0;
-ULONGLONG pc_adjust_started=0;
+ULONGLONG pc_adjust_started=0, pc_adjust_last=0;
 
 bool enabled() {
     static const bool on=[] { const char* value=std::getenv("CV_NATIVE_PC_MENU"); return !value || std::strcmp(value,"0")!=0; }();
@@ -251,17 +252,20 @@ void sound(const ppu_context* caller,int id) {
 }
 void read_settings() {
     const int packed=cv_pc_settings_read(),effects=cv_pc_settings_effects_read();
-    values={ (packed>>4)&7, (packed>>8)&3, packed&3, (packed>>10)&255, (packed>>18)&255, cv_pc_settings_saturation_read(), effects&127,cv_enhanced_get(11),cv_enhanced_get(12) };
+    values={ (packed>>4)&7, (packed>>8)&3, packed&3, (packed>>10)&255, (packed>>18)&255, cv_pc_settings_gamma_read()-50, cv_pc_settings_saturation_read(), effects&127,cv_enhanced_get(11),cv_enhanced_get(12) };
     values[0]=std::clamp(values[0],0,4); values[1]=std::clamp(values[1],0,2); values[2]=std::clamp(values[2],0,2);
     values[3]=std::clamp(values[3],0,160); values[4]=std::clamp(values[4],0,130); values[5]=std::clamp(values[5],0,200);
-    values[6]=std::clamp(values[6],0,100)/10*10;
+    values[6]=std::clamp(values[6],0,200); values[7]=std::clamp(values[7],0,100)/10*10;
 }
 
 // Values use the same offsets as read_settings and the existing settings bridge.
 // Only color rows are written: display settings keep their current values.
 void reset_colors() {
-    values[3]=80; values[4]=50; values[5]=100;
-    for(int row=3;row<=5;row++)cv_pc_settings_change(row,values[row]);
+    values[3]=80; values[4]=50; values[5]=50; values[6]=100;
+    cv_pc_settings_change(3,values[3]);
+    cv_pc_settings_change(4,values[4]);
+    cv_pc_settings_change(16,values[5]);
+    cv_pc_settings_change(5,values[6]);
     pc_adjust_direction=0;pc_adjust_started=0;
 }
 
@@ -528,11 +532,13 @@ void settings_page(cv_recomp_ui::View& v){
     }
     const wchar_t* const resolution[]={L"480P",v.lang==0?L"720P (NATIVA)":L"720P (NATIVE)",L"1080P",L"1440P",L"4K"};
     const std::wstring aa[]={off,L"FXAA",L"SMAA"},mode[]={words(Window),words(Borderless),words(Fullscreen)};
+    wchar_t gamma_text[16];std::swprintf(gamma_text,16,L"%.2f",(50+values[5])/100.0);
     v.rows={{words(Resolution),resolution[values[0]],true},{words(AA),aa[values[1]],true},{words(Mode),mode[values[2]],true},
             {words(Brightness),(values[3]>=80?L"+":L"")+percent(values[3]-80),true,values[3]*100/160},{words(Contrast),percent(50+values[4]),true,values[4]*100/130},
-            {words(Saturation),percent(values[5]),true,values[5]/2},{words(Sharpness),values[6]?percent(values[6]):off,true,values[6]},
-            {words(FilmFilter),values[7]?on:off,true},{words(DynamicShadows),values[8]?on:off,true},{words(Reset)},{words(Back)}};
-    if(pc_row==7||pc_row==8)v.help[0]=words(pc_row==7?RestartApply:ShadowHelp);
+            {words(Gamma),gamma_text,true,values[5]/2},
+            {words(Saturation),percent(values[6]),true,values[6]/2},{words(Sharpness),values[7]?percent(values[7]):off,true,values[7]},
+            {words(FilmFilter),values[8]?on:off,true},{words(DynamicShadows),values[9]?on:off,true},{words(Reset)},{words(Back)}};
+    if(pc_row==8||pc_row==9)v.help[0]=words(pc_row==8?RestartApply:ShadowHelp);
 }
 // Appearance tab input. Scrolling with Left/Right updates only the draft + 2D preview
 // instantaneously (zero 3D model loading); Confirm / tab switch / Back applies the final choice once.
@@ -705,22 +711,27 @@ void CV_FN_MENU_INPUT(ppu_context* ctx) {
             else if(pc_row==kResetColorsRow && (input&kConfirm)) { reset_colors();sound(ctx,3); }
             else if(pc_row>=0 && pc_row<kSettingCount && ((repeat&(kLeft|kRight)) || (input&kConfirm))) {
                 const int setting=pc_row;
-                if(setting<3||setting>=6) {
-                    const int limit=setting==0?5:setting==6?11:setting>=7?2:3;
-                    const int step=(repeat&kLeft)?-1:1,unit=setting==6?10:1;
+                if(setting<3||setting>=7) {
+                    const int limit=setting==0?5:setting==7?11:setting>=8?2:3;
+                    const int step=(repeat&kLeft)?-1:1,unit=setting==7?10:1;
                     values[setting]=((values[setting]/unit+step+limit)%limit)*unit;
                     pc_adjust_direction=0;pc_adjust_started=0;
                 } else {
                     const int direction=(repeat&kLeft)?-1:1;
                     const ULONGLONG now=GetTickCount64();
-                    if(pc_adjust_direction!=direction) {pc_adjust_direction=direction;pc_adjust_started=now;}
+                    const bool fresh_tap=(input&(kLeft|kRight))!=0;
+                    if(fresh_tap || pc_adjust_direction!=direction || now-pc_adjust_last>500) {
+                        pc_adjust_direction=direction;pc_adjust_started=now;
+                    }
+                    pc_adjust_last=now;
                     const ULONGLONG held=now-pc_adjust_started;
-                    const int step=held>=1200?8:held>=500?3:1;
+                    const int step=held>=3000?10:held>=2000?5:1;
                     const int maximum=setting==3?160:setting==4?130:200;
                     values[setting]=std::clamp(values[setting]+direction*step,0,maximum);
                 }
-                cv_pc_settings_change(setting>=7?setting+4:setting,values[setting]);sound(ctx,2);
-            } else pc_adjust_direction=0;
+                static constexpr int bridge_id[kSettingCount]={0,1,2,3,4,16,5,6,11,12};
+                cv_pc_settings_change(bridge_id[setting],values[setting]);sound(ctx,2);
+            } else if(pc_adjust_direction && GetTickCount64()-pc_adjust_last>450) pc_adjust_direction=0;
             consume(input_address,repeat_address);draw_settings(ctx);ctx->gpr[3]=0;return;
         }
     }

@@ -45,6 +45,7 @@ extern "C" uint8_t* vm_base;
 extern "C" PPU_THREAD_LOCAL ppu_context* g_active_ctx;
 extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
 extern "C" void* rsx_d3d12_window(void);
+extern "C" uint32_t cv_combat_hud_pad(void);
 extern "C" void perf_overlay_toast(const wchar_t*,int);   // the notice in the game's corner
 extern "C" void cv_event_log_note(const char*);           // appends a note to event-log.txt when CV_EVENT_LOG=1
 extern "C" void cv_appearance_title_frame(ppu_context*,bool);
@@ -574,19 +575,33 @@ inline void title_probe() {}
 // runs 5-7 s and the script changes room. A ride writes no lasting state (system block diff before/after each of the six
 // rides), so the same door request the script makes at the end of the ride gives the same result. The script's request,
 // logged at +2A6A0 on natural rides: kind 2, area 7, the floor's room and variant, door animation 0x29.
+// Manual elevator/ride skip trigger: rising edge of the cutscene skip button (Select / bit 0).
+// Sampled once per frame in TEST_FRAME so every elevator/submarine skip sees the same press,
+// and exposed for fast_forward_alfred_lift in cv_fps_experimental.cpp.
+static bool g_event_skip_pressed=false;
+static std::atomic<bool> g_event_skip_latched{false};
+static void event_skip_poll_input() {
+    static bool was_select=false;
+    const bool now_select=(cv_combat_hud_pad()&1u)!=0;
+    g_event_skip_pressed=now_select&&!was_select;
+    was_select=now_select;
+    if(g_event_skip_pressed)g_event_skip_latched.store(true,std::memory_order_relaxed);
+}
+extern "C" int cv_event_skip_take_press(void) {
+    return g_event_skip_latched.exchange(false,std::memory_order_relaxed)?1:0;
+}
 void elevator_skip(ppu_context* ctx) {
     const bool on=cv_options::enabled("CV_SKIP_EVENTS");
-    if(!on||!mapped(state_base,0x289E0))return;
-    static bool confirmed=false;
-    const uint32_t f74=vm_read32(state_base+0x74);
-    const bool now=(f74&0x1000)!=0;
-    const bool edge=now&&!confirmed;
-    confirmed=now;
-    // The same elevator in two maps: Chris's car rm_701 (area 7) and Claire's car rm_316 (area 3, mapped the same way on
-    // 2026-11-26: same floor menu and floor word, its floors at rm_315, rm_303 and rm_30C, all at arrival point 0).
+    static bool ride_active=false;
+    if(!on||!mapped(state_base,0x289E0)){ride_active=false;return;}
     const uint32_t area=vm_read8(state_base+0x95),room=vm_read8(state_base+0x96);
     const bool chris=area==7&&room==1,claire=area==3&&room==0x16;
-    if(!edge||(!chris&&!claire)||(f74&7)!=4||!live_character())return;
+    if(!chris&&!claire){ride_active=false;return;}
+    const uint32_t f74=vm_read32(state_base+0x74),mode7=f74&7u;
+    if(mode7==0){ride_active=false;return;}
+    if((f74&0x1000u)!=0&&(mode7==4||mode7==6))ride_active=true;
+    if(!ride_active||!g_event_skip_pressed||(mode7!=4&&mode7!=6)||!live_character())return;
+    ride_active=false;
     // entry: the arrival point, the byte +97 the script writes beside its door request (+94 reads 01 area room entry);
     // Chris's 2F has its elevator door at entry 1, the other floors at 0. Without it the character lands at 0,0,0.
     struct Arrival {uint8_t room,variant,entry;};
@@ -634,12 +649,12 @@ void lift_skip(ppu_context* ctx) {
     if(!on||!mapped(state_base,0x2A6AC)||!live_character())return;
     const uint32_t area=vm_read8(state_base+0x95);
     if((area!=8&&area!=4)||vm_read8(state_base+0x96)!=4)return;
-    const uint32_t variant=vm_read8(state_base+0x98),f74=vm_read32(state_base+0x74),a4=vm_read32(state_base+0xA4);
-    if((variant!=0&&variant!=3)||vm_read32(state_base+0x2A6A0)==0||(f74&7)!=4||!(a4&0x08000000u))return;
+    const uint32_t variant=vm_read8(state_base+0x98),f74=vm_read32(state_base+0x74),a4=vm_read32(state_base+0xA4),mode7=f74&7u;
+    if((variant!=0&&variant!=3)||vm_read32(state_base+0x2A6A0)==0||(mode7!=4&&mode7!=6)||!(a4&0x08000000u)||!g_event_skip_pressed)return;
     const bool up=variant==0,chris=area==8;
     if(!up)vm_write32(state_base+0xA4,a4&~0x08000000u);
     vm_write32(state_base+0x70,vm_read32(state_base+0x70)&~4u);
-    vm_write32(state_base+0x74,f74&~4u);
+    vm_write32(state_base+0x74,f74&~6u);
     vm_write8(state_base+0x97,chris||!up?0:1);
     if(chris) {if(up)call_door(ctx,0,7,0x0D,0,0x21);else call_door(ctx,0,8,0x04,1,0x21);}
     else {if(up)call_door(ctx,0x60,3,0x09,1,0x21);else call_door(ctx,0x60,4,0x04,1,0x21);}
@@ -652,6 +667,20 @@ void lift_skip(ppu_context* ctx) {
 //  - the ride in the car (rm_717 variant 2 up, variant 3 down; +74 bit 4, ~7 s) ends with kind 0x0A: up to rm_70C variant 4,
 //    down to rm_717 variant 1 (animation 0x35, arrival 0); state+274 bit 0x10 ends set at the top, clear at the bottom.
 // Each scene's end request is made as soon as it starts, with those flags at the values its end leaves.
+// Returns true while the Gulp Worm boss (enemy type 2) is still alive in rm_717.
+static bool cave_gulp_worm_alive() {
+    if(!mapped(CV_SRT_ENEMY_COUNT,4))return false;
+    const int count=std::clamp(int32_t(vm_read32(CV_SRT_ENEMY_COUNT)),0,16);
+    for(int i=0;i<count;++i) {
+        const uint32_t addr=CV_SRT_ENEMIES+uint32_t(i)*0x578u;
+        if(!mapped(addr,0x420))break;
+        const int type=int16_t(vm_read16(addr+4u));
+        const int action=vm_read8(addr+0xCu),status=vm_read8(addr+0xFu);
+        const int hp=int32_t(vm_read32(addr+0x41Cu));
+        if(type==2&&action>0&&action<4&&status>0&&hp>0&&hp<=100000)return true;
+    }
+    return false;
+}
 void cave_lift_skip(ppu_context* ctx) {
     const bool on=cv_options::enabled("CV_SKIP_EVENTS");
     if(!on||!mapped(state_base,0x2A6AC)||!live_character())return;
@@ -663,10 +692,14 @@ void cave_lift_skip(ppu_context* ctx) {
     if(pending>=0&&uint32_t(pending)==variant){call=variant==0||variant==1;ride=!call;}
     else{
         pending=-1;
-        if(vm_read32(state_base+0x2A6A0)==0||(f74&7)!=4)return;
-        call=(variant==0||variant==1)&&(f74&0x3040u)==0x3040u;ride=variant==2||variant==3;
+        const uint32_t mode7=f74&7u;
+        if(vm_read32(state_base+0x2A6A0)==0||(mode7!=4&&mode7!=6)||!g_event_skip_pressed)return;
+        call=(variant==0||variant==1)&&(f74&0x3000u)==0x3000u;ride=variant==2||variant==3;
         if(!call&&!ride)return;   // any other scene of this room is left alone
     }
+    // Never skip the elevator call while the Gulp Worm boss is still alive in rm_717,
+    // otherwise the player can warp straight out of the cave and bypass the boss fight.
+    if(call&&cave_gulp_worm_alive()){pending=-1;return;}
     // The scene's first frame is also when the sound monitor loads this variant's sounds (state +0x1B130 busy).
     // A door request taken then leaves the next room with this room's sound set (the zombies of rm_70C sounded
     // like en_012, issue found 2026-11-28): wait until the monitor is idle -- a few frames.
@@ -675,8 +708,8 @@ void cave_lift_skip(ppu_context* ctx) {
     vm_write32(state_base+0x70,vm_read32(state_base+0x70)&~4u);
     vm_write8(state_base+0x97,0);
     if(call) {
-        vm_write32(state_base+0xCC,vm_read32(state_base+0xCC)|0x1000u);
-        vm_write32(state_base+0x74,f74&~4u);
+        vm_write32(state_base+0xCC,vm_read32(state_base+0xCC)|0x3800u);
+        vm_write32(state_base+0x74,f74&~0x3046u);
         call_door(ctx,8,7,0x17,2,0x35);
         std::printf("[EVENT-SKIP] cave lift: call skipped\n");std::fflush(stdout);
         cv_event_log_note("[EVENT-SKIP] cave lift: call skipped");
@@ -699,14 +732,14 @@ void area9_lift_skip(ppu_context* ctx,uint32_t previous_room) {
     const bool on=cv_options::enabled("CV_SKIP_EVENTS");
     if(!on||!mapped(state_base,0x2A6AC)||!live_character())return;
     if(vm_read8(state_base+0x95)!=9||vm_read8(state_base+0x96)!=0x0A||vm_read8(state_base+0x98)!=2)return;
-    const uint32_t f74=vm_read32(state_base+0x74);
-    if(vm_read32(state_base+0x2A6A0)==0||(f74&7)!=4)return;
+    const uint32_t f74=vm_read32(state_base+0x74),mode7=f74&7u;
+    if(vm_read32(state_base+0x2A6A0)==0||(mode7!=4&&mode7!=6)||!g_event_skip_pressed)return;
     const bool from_90d=(previous_room>>8)==0x090D,from_top=(previous_room>>8)==0x090A&&(previous_room&0xFF)!=2;
     if(!from_90d&&!from_top)return;   // came in some other way: the ride plays as in the original
     const uint32_t d0=vm_read32(state_base+0xD0);
     vm_write32(state_base+0xD0,from_90d?d0&~0x2000u:d0|0x2000u);
     vm_write32(state_base+0x70,vm_read32(state_base+0x70)&~4u);
-    vm_write32(state_base+0x74,f74&~4u);
+    vm_write32(state_base+0x74,f74&~6u);
     vm_write8(state_base+0x97,0);
     if(from_90d)call_door(ctx,8,9,0x0A,3,0x43);
     else call_door(ctx,8,9,0x0D,2,0x43);
@@ -721,11 +754,11 @@ void area9_second_lift_skip(ppu_context* ctx) {
     const bool on=cv_options::enabled("CV_SKIP_EVENTS");
     if(!on||!mapped(state_base,0x2A6AC)||!live_character())return;
     if(vm_read8(state_base+0x95)!=9||vm_read8(state_base+0x96)!=0x10)return;
-    const uint32_t variant=vm_read8(state_base+0x98),f74=vm_read32(state_base+0x74);
-    if((variant!=2&&variant!=3)||vm_read32(state_base+0x2A6A0)==0||(f74&7)!=4)return;
+    const uint32_t variant=vm_read8(state_base+0x98),f74=vm_read32(state_base+0x74),mode7=f74&7u;
+    if((variant!=2&&variant!=3)||vm_read32(state_base+0x2A6A0)==0||(mode7!=4&&mode7!=6)||!g_event_skip_pressed)return;
     const bool up=variant==3;
     vm_write32(state_base+0x70,vm_read32(state_base+0x70)&~4u);
-    vm_write32(state_base+0x74,f74&~4u);
+    vm_write32(state_base+0x74,f74&~6u);
     vm_write8(state_base+0x97,0);
     if(up)call_door(ctx,8,9,0x11,0,0x4C);
     else call_door(ctx,8,9,0x10,4,0x4C);
@@ -747,15 +780,9 @@ void story_ride_skip(ppu_context* ctx) {
     if(!in_car){from_scene=false;return;}
     if(f74&0x80)from_scene=true;   // arrived by the scene's door
     // +74 & 7 is 4 (script) or 6 (script and the fade in): the cut may land while the screen is still dark.
-    if(!from_scene||vm_read32(state_base+0x2A6A0)==0||((f74&7)!=4&&(f74&7)!=6))return;
+    if(!from_scene||vm_read32(state_base+0x2A6A0)==0||((f74&7)!=4&&(f74&7)!=6)||!g_event_skip_pressed)return;
     const uint32_t a4=vm_read32(state_base+0xA4);
     if(!(vm_read32(state_base+0xBC)&0x00010000u)||!(a4&0x200u))return;   // the ride's script not started, or already ended
-    // The script's opening (fade in, ~0.8 s) finishes switching the character from Steve to Claire: cutting on its first
-    // frame left Claire with Steve's voice (user's test, 2026-11-26); waiting for the end of the fade and y >= 3 fixed it but
-    // showed the start of the ride; cutting at the car's first move (y >= 0.05) kept the voice but let the lift's sound
-    // start. Now: the first frame of the fade in (+74 bit 2), the car still at rest and the screen dark.
-    // Fallbacks if Steve's voice comes back: y >= 0.05 (kept the voice), then (f74&2)==0 and y >= 3.
-    if(!(f74&2))return;
     vm_write32(state_base+0xA4,a4&~0x200u);
     vm_write32(state_base+0x70,vm_read32(state_base+0x70)&~4u);
     vm_write32(state_base+0x74,f74&~6u);   // the script bit and, when the cut lands in it, the fade in
@@ -774,11 +801,11 @@ void steve_voyage_skip(ppu_context* ctx) {
     const bool on=cv_options::enabled("CV_SKIP_EVENTS");
     if(!on||!mapped(state_base,0x2A6AC)||!live_character())return;
     if(vm_read8(state_base+0x95)!=1||vm_read8(state_base+0x96)!=0x0E||vm_read8(state_base+0x98)!=0)return;
-    const uint32_t f74=vm_read32(state_base+0x74);
-    if(vm_read32(state_base+0x2A6A4)!=0x41||vm_read32(state_base+0x2A6A0)!=3||(f74&7)!=4)return;   // came by the scene's door
+    const uint32_t f74=vm_read32(state_base+0x74),mode7=f74&7u;
+    if(vm_read32(state_base+0x2A6A4)!=0x41||vm_read32(state_base+0x2A6A0)!=3||(mode7!=4&&mode7!=6)||!g_event_skip_pressed)return;   // came by the scene's door
     if(!(vm_read32(state_base+0x270)&0x00800000u))return;   // the voyage's first frame not run yet
     vm_write32(state_base+0x70,vm_read32(state_base+0x70)&~4u);
-    vm_write32(state_base+0x74,f74&~4u);
+    vm_write32(state_base+0x74,f74&~6u);
     vm_write8(state_base+0x97,0);
     call_door(ctx,0x40,4,0x03,1,0x10);
     std::printf("[EVENT-SKIP] Steve's submarine voyage skipped\n");std::fflush(stdout);
@@ -795,10 +822,10 @@ void countdown_lift_skip(ppu_context* ctx) {
     if(!on||!mapped(state_base,0x2A6AC)||!live_character()){a4_was=true;alfred_seen=false;return;}
     const uint32_t area=vm_read8(state_base+0x95),room=vm_read8(state_base+0x96),variant=vm_read8(state_base+0x98);
     const uint32_t f74=vm_read32(state_base+0x74),f70=vm_read32(state_base+0x70),f78=vm_read32(state_base+0x78);
-    const bool a4=(vm_read32(state_base+0xA4)&0x08000000u)!=0,started=a4&&!a4_was;
+    const bool a4=(vm_read32(state_base+0xA4)&0x08000000u)!=0;
     a4_was=a4;
-    // Phase 1: cut the ~3 s unskippable warehouse countdown scene straight into rm_317 v0.
-    if(area==4&&room==4&&(variant==1||variant==2)&&started&&(f74&7)==4) {
+    // Phase 1: cut the ~3 s unskippable warehouse countdown scene straight into rm_317 v0 on skip press.
+    if(area==4&&room==4&&(variant==1||variant==2)&&a4&&(f74&7)==4&&g_event_skip_pressed) {
         vm_write32(state_base+0x70,f70&~4u);vm_write32(state_base+0x74,f74&~4u);vm_write8(state_base+0x97,0);
         call_door(ctx,0x62,3,0x17,0,0x21);
         std::printf("[EVENT-SKIP] countdown lift: warehouse scene skipped\n");std::fflush(stdout);
@@ -816,7 +843,8 @@ void countdown_lift_skip(ppu_context* ctx) {
     if(!alfred_seen)return;
     if((f74&7)!=4&&(f74&7)!=6)return;
     if((f70&0x01004000u)!=0x01004000u||(f70&0x0200u))return;
-    // Phase 3: Alfred's scene ended or was skipped -> cut the final lift ride straight to rm_309 v1.
+    if(!g_event_skip_pressed)return;
+    // Phase 3: Alfred's scene ended or was skipped -> cut the final lift ride straight to rm_309 v1 on skip press.
     alfred_seen=false;pending_c0=true;
     vm_write32(state_base+0x70,f70&~4u);vm_write32(state_base+0x74,f74&~0x10000006u);vm_write8(state_base+0x97,1);
     call_door(ctx,0x60,3,0x09,1,0x21);
@@ -833,7 +861,7 @@ void submarine_skip(ppu_context* ctx) {
     const uint32_t step=vm_read32(state_base+0x2A6A0),f74=vm_read32(state_base+0x74);
     if(!far_side&&!rockfort){place=false;return;}
     if(variant==1) {
-        if(step!=3||(f74&7)!=4)return;   // the voyage's script running
+        if(step!=3||((f74&7)!=4&&(f74&7)!=6)||!g_event_skip_pressed)return;   // the voyage's script running
         // The flags the voyage flips in its first frame: wait for them, so the rest is reached with its own values.
         const bool flipped=far_side?!(vm_read32(state_base+0xB4)&0x00200000u)&&(vm_read32(state_base+0x270)&0x00800000u)
                                    :(vm_read32(state_base+0xB4)&0x00200000u)&&!(vm_read32(state_base+0x270)&0x00800000u);
@@ -1160,6 +1188,7 @@ void TEST_FRAME(ppu_context* ctx) {
     cv_quick::frame(ctx);
     if(!cv_quick::consumes_stick()&&!cv_free_camera::flying)cv_manual_reload_frame(ctx);
     cv_items::frame();   // the F6 item menu's one write, between game frames
+    event_skip_poll_input();
     elevator_skip(ctx);
     submarine_skip(ctx);
     lift_skip(ctx);

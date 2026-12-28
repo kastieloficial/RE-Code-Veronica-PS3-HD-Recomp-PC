@@ -120,6 +120,7 @@ void  rsx_d3d12_set_res_scale(float f);
 void  rsx_d3d12_set_aa(int mode);
 void  rsx_d3d12_set_color_adjust(int brightness, int contrast);
 void  rsx_d3d12_set_saturation(int saturation);
+void  rsx_d3d12_set_gamma(int gamma);
 void  rsx_d3d12_set_sharpness(int pct);
 void  rsx_d3d12_set_vsync(int on);
 void  rsx_d3d12_set_vblank_target(int hz);
@@ -405,6 +406,7 @@ struct Settings {
     int brightness = 0;   /* -80..80, zero leaves the image unchanged */
     int contrast = 100;   /* 50..180 percent */
     int saturation = 100; /* 0..200 percent */
+    int gamma = 100;      /* 50..250 (0.50..2.50, 100 = 1.00 neutral) */
     int sharpness = 0;    /* FSR 1 RCAS, 0..100 percent in steps of 10; 0 off */
     bool enhancements[12] = {}; // opt-in; applied at the next game start
     bool patch[8] = {};    /* k_patches on/off */
@@ -869,6 +871,7 @@ Settings load_settings()
     s.brightness = _wtoi(ini_get(L"tela", L"brilho", L"0").c_str());
     s.contrast = _wtoi(ini_get(L"tela", L"contraste", L"100").c_str());
     s.saturation = _wtoi(ini_get(L"tela", L"saturacao", L"100").c_str());
+    s.gamma = _wtoi(ini_get(L"tela", L"gama", L"100").c_str());
     s.sharpness = std::clamp(_wtoi(ini_get(L"tela", L"nitidez", L"0").c_str()) / 10 * 10, 0, 100);
     s.layout = _wtoi(ini_get(L"controles", L"layout", L"2").c_str());
     s.rumble = std::clamp(_wtoi(ini_get(L"controles", L"vibracao", L"100").c_str()), 0, 200);
@@ -890,6 +893,7 @@ Settings load_settings()
     s.brightness = std::clamp(s.brightness, -80, 80);
     s.contrast = std::clamp(s.contrast, 50, 180);
     s.saturation = std::clamp(s.saturation, 0, 200);
+    s.gamma = std::clamp(s.gamma, 50, 250);
     if (s.layout < 0 || s.layout > 4) s.layout = 2;
     /* First run: take the paths the old launcher script set, if any. */
     std::wstring def_game = env_w("PS3_VFS_ROOT");
@@ -1021,6 +1025,7 @@ void save_settings(const Settings& s)
     ini_set(L"tela", L"brilho", std::to_wstring(s.brightness));
     ini_set(L"tela", L"contraste", std::to_wstring(s.contrast));
     ini_set(L"tela", L"saturacao", std::to_wstring(s.saturation));
+    ini_set(L"tela", L"gama", std::to_wstring(s.gamma));
     ini_set(L"tela", L"nitidez", std::to_wstring(s.sharpness));
     ini_set(L"jogo",L"atalhos_editar_tecla",std::to_wstring(s.quick.edit_key));ini_set(L"jogo",L"atalhos_editar_botao",std::to_wstring(s.quick.edit_button));
     ini_set(L"jogo",L"atalhos_confirmar_tecla",std::to_wstring(s.quick.confirm_key));ini_set(L"jogo",L"atalhos_confirmar_botao",std::to_wstring(s.quick.confirm_button));
@@ -1706,7 +1711,7 @@ void section(Graphics& gr, const std::wstring& t, float x, float y, float w, con
 
 
 /* Release shown under the sidebar, beside the credit. Bump it per release. */
-const wchar_t* const k_launcher_version = L"v3.0.3";
+const wchar_t* const k_launcher_version = L"v3.0.3.1";
 extern "C" const wchar_t* cv_launcher_version(void) { return k_launcher_version; }   /* cv_discord.cpp */
 
 /* ---------------------------------------------------------------- updates
@@ -5612,6 +5617,7 @@ void apply_live(bool restore_menu = true)
     }
     rsx_d3d12_set_color_adjust(g.s.brightness, g.s.contrast);
     rsx_d3d12_set_saturation(g.s.saturation);
+    rsx_d3d12_set_gamma(g.s.gamma);
     rsx_d3d12_set_sharpness(g.s.sharpness);
     if (g.applied_fps >= 1 && g.s.fps >= 1 && g.s.fps != g.applied_fps && !opt30_comparison()) {
         g.applied_fps = g.s.fps;
@@ -5658,6 +5664,7 @@ const UINT WM_PC_SETTINGS_READ = WM_APP + 2;
 const UINT WM_PC_SETTINGS_CHANGE = WM_APP + 3;
 const UINT WM_PC_SETTINGS_READ_SATURATION = WM_APP + 4;
 const UINT WM_PC_SETTINGS_READ_EFFECTS = WM_APP + 7;
+const UINT WM_PC_SETTINGS_READ_GAMMA = WM_APP + 9;
 void menu_hook() { PostMessageW(g.hwnd, WM_TOGGLE_MENU, 0, 0); }   /* game window thread */
 const UINT WM_TOGGLE_TEXTURES = WM_APP + 5;
 const UINT WM_TOGGLE_SRT = WM_APP + 6;
@@ -6238,6 +6245,7 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     case WM_APP+450:{int pins[4];for(int d=0;d<4;d++){pins[d]=int((uint32_t(wp)>>(d*8))&255)-1;if(pins[d]!=-1&&!cv_quick::equipable(pins[d]))return 0;}for(int d=0;d<4;d++)g.s.quick.items[d]=pins[d];save_settings(g.s);InvalidateRect(h,nullptr,FALSE);return 0;}
     case WM_PC_SETTINGS_READ: return g.s.mode | (g.s.res << 4) | (g.s.aa << 8) | ((g.s.brightness + 80) << 10) | ((g.s.contrast - 50) << 18);
     case WM_PC_SETTINGS_READ_SATURATION: return g.s.saturation;
+    case WM_PC_SETTINGS_READ_GAMMA: return g.s.gamma;
     case WM_PC_SETTINGS_READ_EFFECTS: return g.s.sharpness;
     case WM_PC_SETTINGS_CHANGE:
         if (wp == 0 && lp >= 0 && lp <= 4) g.s.res = int(lp);
@@ -6251,6 +6259,7 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         else if(wp==8&&lp>=0&&lp<=100)g.s.music_volume=int(lp);
         else if(wp==9&&lp>=0&&lp<=100)g.s.sfx_volume=int(lp);
         else if(wp==15&&lp>=0&&lp<=100)g.s.voice_volume=int(lp);
+        else if(wp==16&&lp>=0&&lp<=200)g.s.gamma=50+int(lp);
         else if(wp==10&&lp>=0&&lp<=1)g.s.battle_unlocked=lp!=0;
         else if(wp==11&&lp>=0&&lp<=1)g.s.film_filter=lp!=0;
         else if(wp==14&&lp>=0&&lp<=1)g.s.manual_reload=lp!=0;
@@ -6928,8 +6937,10 @@ void start_game()
     set_env("CV_BRIGHTNESS", std::to_string(s.brightness));
     set_env("CV_CONTRAST", std::to_string(s.contrast));
     set_env("CV_SATURATION", std::to_string(s.saturation));
+    set_env("CV_GAMMA", std::to_string(s.gamma));
     rsx_d3d12_set_color_adjust(s.brightness, s.contrast);
     rsx_d3d12_set_saturation(s.saturation);
+    rsx_d3d12_set_gamma(s.gamma);
     set_env("CV_SHARPNESS", std::to_string(s.sharpness));
     rsx_d3d12_set_sharpness(s.sharpness);
     set_icon_env();
@@ -7132,6 +7143,16 @@ extern "C" int cv_pc_settings_saturation_read(void)
     }
     return cv_pc_fallback_saturation;
 }
+static int cv_pc_fallback_gamma = -1;
+extern "C" int cv_pc_settings_gamma_read(void)
+{
+    if (g.hwnd && IsWindow(g.hwnd)) return int(SendMessageW(g.hwnd, WM_PC_SETTINGS_READ_GAMMA, 0, 0));
+    if (cv_pc_fallback_gamma < 0) {
+        const char* value=getenv("CV_GAMMA");
+        cv_pc_fallback_gamma=std::clamp(value?atoi(value):_wtoi(ini_get(L"tela",L"gama",L"100").c_str()),50,250);
+    }
+    return cv_pc_fallback_gamma;
+}
 // Effects are separate from the original packed display/color settings.
 // Retired anisotropy bits are never returned, including without a launcher window.
 static int cv_pc_fallback_effects = -1;
@@ -7172,10 +7193,11 @@ extern "C" int cv_pc_settings_film_read(void){
 }
 extern "C" void cv_pc_settings_change(int which,int value)
 {
-    static const int maximum[]={4,2,2,160,130,200,100,4,100,100,1,1,1,1,1,100};
+    static const int maximum[]={4,2,2,160,130,200,100,4,100,100,1,1,1,1,1,100,200};
     if(which==7)return; // Prevent stale callers from re-enabling retired anisotropy.
-    if (which<0 || which>=16 || value<0 || value>maximum[which] || (which==6 && value%10!=0)) return;
+    if (which<0 || which>=17 || value<0 || value>maximum[which] || (which==6 && value%10!=0)) return;
     if (g.hwnd && IsWindow(g.hwnd)) { SendMessageW(g.hwnd,WM_PC_SETTINGS_CHANGE,WPARAM(which),LPARAM(value)); return; }
+    if(which==16){const int gamma=50+value;ini_set(L"tela",L"gama",std::to_wstring(gamma));cv_pc_fallback_gamma=gamma;rsx_d3d12_set_gamma(gamma);return;}
     if(which==14){cv_enhanced_set(14,value);ini_set(L"jogo",L"recarga_manual",std::to_wstring(value));return;}
     if(which==13){cv_enhanced_set(13,value);ini_set(L"jogo",L"hud_combate",std::to_wstring(value));return;}
     if(which==12){cv_enhanced_set(12,value);ini_set(L"tela",L"sombras_dinamicas",std::to_wstring(value));return;}

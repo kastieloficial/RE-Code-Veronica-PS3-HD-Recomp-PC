@@ -11140,6 +11140,7 @@ void rsx_d3d12_set_aa(int mode) { s_aa_mode = (mode >= 0 && mode <= 2) ? mode : 
 static volatile int s_color_brightness;
 static volatile int s_color_contrast = 100;
 static volatile int s_color_saturation = 100;
+static volatile int s_color_gamma = 100;
 static volatile int s_color_env_loaded;
 void rsx_d3d12_set_color_adjust(int brightness, int contrast)
 {
@@ -11158,12 +11159,20 @@ void rsx_d3d12_set_saturation(int saturation)
     s_color_saturation = saturation;
     s_color_env_loaded = 1;
 }
+void rsx_d3d12_set_gamma(int gamma)
+{
+    if (gamma < 50) gamma = 50;
+    if (gamma > 250) gamma = 250;
+    s_color_gamma = gamma;
+    s_color_env_loaded = 1;
+}
 static void color_adjust_load_env(void)
 {
     if (s_color_env_loaded) return;
     const char* b = getenv("CV_BRIGHTNESS");
     const char* c = getenv("CV_CONTRAST");
     const char* s = getenv("CV_SATURATION");
+    const char* g = getenv("CV_GAMMA");
     if (b) s_color_brightness = atoi(b);
     if (c) s_color_contrast = atoi(c);
     if (s_color_brightness < -80) s_color_brightness = -80;
@@ -11173,6 +11182,9 @@ static void color_adjust_load_env(void)
     if (s) s_color_saturation = atoi(s);
     if (s_color_saturation < 0) s_color_saturation = 0;
     if (s_color_saturation > 200) s_color_saturation = 200;
+    if (g) s_color_gamma = atoi(g);
+    if (s_color_gamma < 50) s_color_gamma = 50;
+    if (s_color_gamma > 250) s_color_gamma = 250;
     s_color_env_loaded = 1;
 }
 
@@ -11194,7 +11206,7 @@ static const char k_aa_common[] =
     "Texture2D areaTex   : register(t2);\n"
     "Texture2D searchTex : register(t3);\n"
     "Texture2D blendTex  : register(t4);\n"
-    "float3 adjust_color(float3 c) { c=saturate((c-0.5)*colorAdjust.y+0.5+colorAdjust.x); float y=dot(c,float3(0.299,0.587,0.114)); return saturate(y+(c-y)*colorExtra.x); }\n"
+    "float3 adjust_color(float3 c) { c=saturate((c-0.5)*colorAdjust.y+0.5+colorAdjust.x); c=pow(max(c,0.0),colorExtra.y); float y=dot(c,float3(0.299,0.587,0.114)); return saturate(y+(c-y)*colorExtra.x); }\n"
     "void fs_tri(uint id, out float4 p, out float2 uv) {\n"
     "    uv = float2((id << 1) & 2, id & 2);\n"
     "    p = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); }\n";
@@ -11567,7 +11579,7 @@ static void aa_apply(u32 fi)
     }
     color_adjust_load_env();
     int mode = s_aa_mode;
-    const int adjust = s_color_brightness != 0 || s_color_contrast != 100 || s_color_saturation != 100;
+    const int adjust = s_color_brightness != 0 || s_color_contrast != 100 || s_color_saturation != 100 || s_color_gamma != 100;
     if (mode <= 0 && !adjust) return;
     if (mode > 0 && !aa_ready(mode)) {
         if (!adjust) return;
@@ -11590,10 +11602,11 @@ static void aa_apply(u32 fi)
     cl->lpVtbl->SetDescriptorHeaps(cl, 1, &s_d3d.srv_heap);
     cl->lpVtbl->SetGraphicsRootSignature(cl, s_aa_rs);
     /* HLSL cbuffer packs three float4s: rt[0..3], colorAdjust[4..7],
-       colorExtra[8..11]. Saturation belongs at constant 8 (colorExtra.x). */
+       colorExtra[8..11]. Saturation is colorExtra.x (8), inv-gamma is colorExtra.y (9). */
+    const float inv_gamma = 100.0f / (float)(s_color_gamma >= 50 && s_color_gamma <= 250 ? s_color_gamma : 100);
     const float metrics[12] = { 1.0f / (float)w, 1.0f / (float)h, (float)w, (float)h,
         (float)s_color_brightness / 200.0f, (float)s_color_contrast / 100.0f,
-        0.0f, 0.0f, (float)s_color_saturation / 100.0f, 0.0f, 0.0f, 0.0f };
+        0.0f, 0.0f, (float)s_color_saturation / 100.0f, inv_gamma, 0.0f, 0.0f };
     cl->lpVtbl->SetGraphicsRoot32BitConstants(cl, 0, 12, metrics, 0);
     D3D12_GPU_DESCRIPTOR_HANDLE gh;
     s_d3d.srv_heap->lpVtbl->GetGPUDescriptorHandleForHeapStart(s_d3d.srv_heap, &gh);

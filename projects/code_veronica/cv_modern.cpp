@@ -22,6 +22,7 @@ extern uint8_t* vm_base;extern int g_pad_block;void* rsx_d3d12_window();
 uint32_t vm_read32(uint64_t);uint16_t vm_read16(uint64_t);uint8_t vm_read8(uint64_t);
 void vm_write32(uint64_t,uint32_t);void vm_write16(uint64_t,uint16_t);void vm_write8(uint64_t,uint8_t);
 uint32_t cv_modern_axes();
+uint32_t cv_quick_select_stick();
 }
 namespace {
 using namespace cv_modern_math;
@@ -183,6 +184,40 @@ extern "C" uint32_t cv_controls_input(uint32_t pad){
 #ifndef CV_DISTRIBUTION
  audio_diag_tick();   // dev: CV_AUDIO_LOG room/sound states and F9 marks
 #endif
+ // Right Analog Stick Quick Turn (180 deg, works in both Tank and Modern modes
+ // when Quick Select is not consuming the right stick).
+ {
+  static bool rstick_armed=true;
+  static int quick_turn_ticks=0;
+  const uint32_t rs=cv_quick_select_stick();
+  const float rsx=(rs&0x10000)?(int(rs&255)-128)/127.f:0.f;
+  const float rsy=(rs&0x10000)?(128-int((rs>>8)&255))/127.f:0.f;
+  const float rsmag2=rsx*rsx+rsy*rsy;
+  if(rsmag2<0.25f*0.25f)rstick_armed=true;
+  const auto qinv=cv_items::read();
+  const uint32_t qstate=qinv.valid?cv_items::state_base():0;
+  const uint32_t qactor=(qinv.valid&&qinv.playing&&readable(EXP_PLAYER_PTR,4))?vm_read32(EXP_PLAYER_PTR):0;
+  const bool can_qt=focused()&&!cv_quick::consumes_stick()&&qinv.valid&&qinv.playing&&
+   readable(qactor,0x400)&&vm_read32(EXP_PLAYER_PTR-8)==qstate&&
+   vm_read8(qactor+12)==1&&vm_read8(qactor+13)==0&&!(pad&0x10)&&
+   readable(qstate,0x1b07c)&&!(vm_read32(qstate+0x70)&0x200)&&!(vm_read32(qstate+0x74)&7);
+  if(can_qt&&rstick_armed&&rsmag2>=0.45f*0.45f){
+   rstick_armed=false;
+   quick_turn_ticks=(pad&0x0400u)?4:3;
+  }
+  if(!can_qt)quick_turn_ticks=0;
+  if(quick_turn_ticks>0){
+   reset();
+   if(quick_turn_ticks==4){
+    // Release Run for 1 tick if already sprinting so the game sees a fresh Run edge + Back.
+    pad=(pad&~0x040Du)|0x0002u;
+   }else{
+    pad=(pad&~0x000Du)|0x0402u;
+   }
+   --quick_turn_ticks;
+   return pad;
+  }
+ }
  steer=false;if(seen!=generation){seen=generation;reset();}
  if(!modern||!focused()||cv_quick::consumes_stick()){reset();return pad;}
  const auto inv=cv_items::read();if(!inv.valid||!inv.playing||!readable(EXP_PLAYER_PTR,4)){reset();return pad;}
@@ -196,7 +231,8 @@ extern "C" uint32_t cv_controls_input(uint32_t pad){
  if(readable(state,0x1b07c)&&(vm_read32(state+0x70)&0x200)){reset();return pad;}
  const auto axes=cv_modern_axes();if(!(axes&0x10000)){reset();return pad;}
  float x=(int(axes&255)-128)/127.f,y=(128-int((axes>>8)&255))/127.f;bool moving=stick(x,y);const bool analog=moving&&(axes&0x20000);
- if(!moving&&(pad&15)){x=float(bool(pad&8))-float(bool(pad&4));y=float(bool(pad&1))-float(bool(pad&2));moving=x!=0||y!=0;}
+ // Keep D-Pad as classic tank controls (like RE1 HD / RE0 HD): only convert
+ // analog stick / WASD movement when Modern Controls are active.
  if(!moving){reset();return pad;}
  float rx,rz;
  {

@@ -42,14 +42,28 @@ void CV_OG_FRAME_PACE(ppu_context*);
 #if defined(CV_REGION_JP)
 #define CV_BIO_UPDATE func_0020E9C0
 static constexpr uint32_t bio_update_address=0x0020E9C0;
+#define CV_ALFRED_FADE_UPDATE func_0022F3B0
+static constexpr uint32_t alfred_fade_update_address=0x0022F3B0;
+#define CV_CUTSCENE_FADE2_UPDATE func_00237678
+static constexpr uint32_t cutscene_fade2_update_address=0x00237678;
 #elif defined(CV_REGION_US)
 #define CV_BIO_UPDATE func_0020E0D0
 static constexpr uint32_t bio_update_address=0x0020E0D0;
+#define CV_ALFRED_FADE_UPDATE func_0022EAC0
+static constexpr uint32_t alfred_fade_update_address=0x0022EAC0;
+#define CV_CUTSCENE_FADE2_UPDATE func_00236D88
+static constexpr uint32_t cutscene_fade2_update_address=0x00236D88;
 #else
 #define CV_BIO_UPDATE func_00210070
 static constexpr uint32_t bio_update_address=0x00210070;
+#define CV_ALFRED_FADE_UPDATE func_00230A90
+static constexpr uint32_t alfred_fade_update_address=0x00230A90;
+#define CV_CUTSCENE_FADE2_UPDATE func_00238D58
+static constexpr uint32_t cutscene_fade2_update_address=0x00238D58;
 #endif
 void CV_BIO_UPDATE(ppu_context*);
+void CV_ALFRED_FADE_UPDATE(ppu_context*);
+void CV_CUTSCENE_FADE2_UPDATE(ppu_context*);
 extern "C" void ppu_register_function(uint64_t,void (*)(ppu_context*));
 extern "C" void rsx_d3d12_pose_scene(uint32_t);
 extern "C" void rsx_d3d12_camera_cut(void);
@@ -57,6 +71,7 @@ extern "C" void rsx_d3d12_camera_hold(int);
 extern "C" void* rsx_d3d12_window();
 extern "C" void rsx_d3d12_mouse_look(int);
 extern "C" int rsx_d3d12_take_wheel(void);
+extern "C" int cv_event_skip_take_press(void);
 void CV_SCENE_FN_CAMERA_ORIGINAL(ppu_context*);
 extern "C" int g_pad_block;
 // CV_EVENT_LOG dev memory scan (cv_hang_watch.cpp).
@@ -155,6 +170,7 @@ void fast_forward_alfred_lift(ppu_context* ctx) {
     if(vm_read32(system+0x2A6A4)!=0x62||vm_read32(system+0x2A6A0)==0)return;
     const uint32_t f74=vm_read32(system+0x74),f70=vm_read32(system+0x70),f78=vm_read32(system+0x78);
     if(((f74&7)!=4&&(f74&7)!=6)||!(f70&0x01010000u)||(f70&0x00004200u)||(f78&0x10000000u))return;
+    if(!cv_event_skip_take_press())return;
     const uint32_t timer_on=vm_read32(system+0x1B170),saved_left=vm_read32(system+0x1B174);
     const ppu_context base=*ctx;
     unsigned ticks=0;
@@ -222,6 +238,28 @@ void menu_frame_log(unsigned ticks,bool room,bool door,bool inventory) {
     std::memcpy(last,now,sizeof now);
     frames=tick_frames=room_frames=door_frames=inv_frames=still=0;
 }
+// Virtual room-object update (JP 0022F3B0 / US 0022EAC0 / EU 00230A90) runs
+// once per DRAWN frame outside 30 Hz CV_BIO_UPDATE. During Alfred's palace
+// sniper cutscene (rm_1021, camera cut 0x10), it counts obj+0x15B4 up to 0x202
+// (515 frames) before calling bhSetFade(0xFF000000, 180.0f). At 60+ FPS that
+// counter ran 2x..7x too fast and faded the cutscene to black while Alfred was
+// still talking. Pace obj+0x15B4 strictly by 30 Hz logic ticks.
+std::atomic<unsigned> alfred_fade_budget{0};
+std::atomic<unsigned> cutscene_fade2_budget{0};
+template<void (*OrigFn)(ppu_context*), std::atomic<unsigned>& Budget>
+void cutscene_fade_update_30hz(ppu_context* ctx) {
+    const uint32_t obj=static_cast<uint32_t>(ctx->gpr[3]);
+    const uint32_t before=obj?vm_read32(obj+0x15B4u):0u;
+    OrigFn(ctx);
+    if(!obj)return;
+    const uint32_t after=vm_read32(obj+0x15B4u);
+    if(after==before+1u) {
+        const unsigned step=Budget.exchange(0u,std::memory_order_relaxed);
+        if(step!=1u)vm_write32(obj+0x15B4u,before+step);
+    } else if(after==0u) {
+        Budget.store(0u,std::memory_order_relaxed);
+    }
+}
 void bio_update_30hz(ppu_context* ctx) {
     const bool smooth=cv_options::enabled("CV_SMOOTH_ANIMATION");
     const bool input_fix=cv_options::enabled("CV_INPUT_COMFORT");
@@ -282,6 +320,12 @@ void bio_update_30hz(ppu_context* ctx) {
         cv_fade_interpolation::render(clock.phase(),elapsed_ticks);
         menu_frame_log(count,room_frame,door_frame,cv_inventory_ui::borrowed);
     }
+    if(count) {
+        unsigned cur=alfred_fade_budget.load(std::memory_order_relaxed);
+        alfred_fade_budget.store(std::min(cur+count,8u),std::memory_order_relaxed);
+        unsigned cur2=cutscene_fade2_budget.load(std::memory_order_relaxed);
+        cutscene_fade2_budget.store(std::min(cur2+count,8u),std::memory_order_relaxed);
+    }
     // Self-destruct countdown (system+0x1B170 on, +0x1B174 frames left at 60
     // a second): the game takes 2 off once per DRAWN frame, outside the 30 Hz
     // logic, so at 60 FPS it ran twice as fast. Allow only 2 per logic update
@@ -296,6 +340,31 @@ void bio_update_30hz(ppu_context* ctx) {
             const uint32_t taken=last-left;
             if(taken>budget){vm_write32(system+0x1B174,left+(taken-budget));last=left+(taken-budget);budget=0;}
             else {budget-=taken;last=left;}
+        }
+    }
+    // Script/event timer (system+0x8B4, e.g. Steve Trap 1-minute rescue timer):
+    // func_001ABD58 (JP) / 001ABCB0 (US) / 001AD708 (EU) adds +1 once per DRAWN
+    // frame outside the 30 Hz logic (confirmed via MARK #3: +245/s at 246 FPS
+    // vs +30/s native). Allow only +1 per 30 Hz logic update and give back the
+    // rest; only resync on script reset (cur < last) or save-load IGT jump.
+    {
+        static uint32_t last=0, last_igt=0;static unsigned budget=0;static bool have=false;
+        const uint32_t system=vm_read32(CV_SCENE_SYSTEM);
+        const uint32_t cur=system?vm_read32(system+0x8B4):0;
+        const uint32_t igt=system?vm_read32(CV_SRT_TIME):0;
+        const bool jumped=!have||cur<last||igt<last_igt||(igt-last_igt)>180u;
+        if(!system||jumped){last=cur;last_igt=igt;budget=0;have=(system!=0);}
+        else {
+            last_igt=igt;
+            budget=std::min(budget+count,8u);
+            const uint32_t added=cur-last;
+            if(added>budget){
+                const uint32_t fixed=last+budget;
+                vm_write32(system+0x8B4,fixed);
+                last=fixed;budget=0;
+            } else {
+                budget-=added;last=cur;
+            }
         }
     }
     static const bool interpolate=[] {const char* e=std::getenv("CV_RENDER_INTERPOLATION");return e&&std::strcmp(e,"1")==0;}();
@@ -338,6 +407,8 @@ extern "C" void cv_fps_register_game_update() {
         std::fprintf(stderr,"[FPS60] RAW benchmark: game logic still runs once per rendered frame\n");return;
     }
     ppu_register_function(bio_update_address,bio_update_30hz);
+    ppu_register_function(alfred_fade_update_address,cutscene_fade_update_30hz<CV_ALFRED_FADE_UPDATE,alfred_fade_budget>);
+    ppu_register_function(cutscene_fade2_update_address,cutscene_fade_update_30hz<CV_CUTSCENE_FADE2_UPDATE,cutscene_fade2_budget>);
     if(cv_options::enabled("CV_SMOOTH_ANIMATION")) {
         ppu_register_function(uint32_t(CV_SCENE_PREPARE_CUT),native_prepare_cut);
     }
