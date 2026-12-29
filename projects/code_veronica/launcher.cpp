@@ -205,6 +205,7 @@ std::wstring with_code(std::wstring m, const std::wstring& code)
 
 /* ---------------------------------------------------------------- language */
 int g_lang = LANG_PT;        /* the language shown */
+extern "C" int cv_launcher_language(void) { return g_lang; }
 int g_lang_pick = -1;        /* the choice: -1 = Sistema (follow Windows), else a Lang */
 /* The port's shortcuts the player moved (cv_port_hotkeys.h): a text that names "F6" names the chosen key
  * instead. One pass over the text, so moved keys never chain (F6 -> F7 -> ...); "F5" and the others stay. */
@@ -273,8 +274,7 @@ void set_lang_pick(int pick)
 {
     g_lang_pick = pick;
     g_lang = pick < 0 ? system_lang() : pick;
-    /* The Recomp Settings menu inside the game does not follow this language:
-     * see refresh_game_menu_language(). */
+    cv_enhanced_language_set(g_lang);
 }
 std::wstring Tf(int id, int n)                   /* a text with one %d */
 {
@@ -1711,7 +1711,7 @@ void section(Graphics& gr, const std::wstring& t, float x, float y, float w, con
 
 
 /* Release shown under the sidebar, beside the credit. Bump it per release. */
-const wchar_t* const k_launcher_version = L"v3.0.3.1";
+const wchar_t* const k_launcher_version = L"v3.0.3.2";
 extern "C" const wchar_t* cv_launcher_version(void) { return k_launcher_version; }   /* cv_discord.cpp */
 
 /* ---------------------------------------------------------------- updates
@@ -5578,7 +5578,7 @@ void rumble_test()
 
 /* The port-added RECOMP SETTINGS remain Portuguese with PT-BR enabled and
  * English otherwise. Original PS3 text uses its separate system language. */
-void refresh_game_menu_language() { cv_enhanced_language_set(g.s.game_text_ptbr ? 0 : 1); }
+void refresh_game_menu_language() { cv_enhanced_language_set(g_lang); }
 
 std::atomic<int> g_pause_key_live{VK_F1};
 void apply_live(bool restore_menu = true)

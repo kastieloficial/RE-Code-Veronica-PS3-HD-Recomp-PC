@@ -28,6 +28,7 @@ extern "C" int cv_freeze_toggle() {
     const int on=!freeze_live;freeze_live=on;std::fprintf(stderr,"[CHEATS %s] frozen_enemies=%d (key)\n",CV_TITLE_ID,on);return on;
 }
 extern "C" int cv_freeze_on() {return freeze_live.load(std::memory_order_relaxed);}
+extern "C" int cv_freeze_armed_get() {return freeze_armed.load(std::memory_order_relaxed);}
 namespace {
 int character() {
     if(!vm_base)return -1;

@@ -110,6 +110,56 @@ RECT pixels_of(const RectF& r,float sx,float sy,int w,int h){
 }
 std::wstring signature(const View& v){std::wstring s=back_key(v);for(const auto& k:part_keys(v))s+=L"\n"+k;return s;}
 RectF photo_rect(const View& v){return inner(Layout(v).frame);}
+Hit hit_test(const View& v,float dx,float dy){
+    Hit h{};
+    if(dx<0.f||dx>W||dy<0.f||dy>H)return h;
+    auto in=[&](const RectF& r){return dx>=r.X&&dx<=r.X+r.Width&&dy>=r.Y&&dy<=r.Y+r.Height;};
+    // Tabs (matching draw_back geometry)
+    if(!v.tabs.empty()){
+        const float ty=TOP+14,gw=34.f;
+        const float x0=PAD+gw+26,gap=10,tw=(W-2*x0-gap*float(v.tabs.size()-1))/float(v.tabs.size());
+        for(size_t i=0;i<v.tabs.size();i++){
+            if(in(RectF(x0+float(i)*(tw+gap),ty,tw,48.f))){h.kind=Hit::TAB;h.index=int(i);return h;}
+        }
+    }
+    const Layout l(v);
+    if(v.cards.empty()){
+        for(size_t i=0;i<v.rows.size();i++){
+            RectF box=l.row(i);box.X+=2;box.Width-=4;box.Y+=1.5f;box.Height-=3;
+            if(!in(box))continue;
+            h.kind=Hit::ROW;h.index=int(i);h.part=Hit::BODY;
+            const Row& r=v.rows[i];
+            if(r.adjust){
+                const float vh=(std::min)(40.f,box.Height-9),vw=420,vx=box.X+box.Width-vw-14;
+                const float vy=box.Y+(box.Height-vh)/2,a=vh;
+                if(in(RectF(vx-4,vy-4,a+8,a+8))){h.part=Hit::LEFT;return h;}
+                if(in(RectF(vx+vw-a-4,vy-4,a+8,a+8))){h.part=Hit::RIGHT;return h;}
+                if(r.bar>=0){
+                    const RectF rail(vx-330,box.Y+box.Height/2-14,300,28);
+                    if(in(rail)){h.part=Hit::SLIDER;h.slider_t=std::clamp((dx-(vx-330))/300.f,0.f,1.f);return h;}
+                }
+            }
+            return h;
+        }
+    } else {
+        for(size_t i=0;i<v.cards.size();i++){
+            RectF box=l.card(i);box.X+=4;box.Width-=8;box.Y+=4;box.Height-=8;
+            if(!in(box))continue;
+            h.kind=Hit::CARD;h.index=int(i);h.part=Hit::BODY;
+            const float vh=(std::min)(48.f,box.Height-62);
+            const RectF vb(box.X+14,box.Y+box.Height-vh-12,box.Width-28,vh);
+            const float a=vb.Height;
+            if(in(RectF(vb.X-4,vb.Y-4,a+8,a+8))){h.part=Hit::LEFT;return h;}
+            if(in(RectF(vb.X+vb.Width-a-4,vb.Y-4,a+8,a+8))){h.part=Hit::RIGHT;return h;}
+            return h;
+        }
+        for(size_t i=0;i<v.rows.size();i++){
+            RectF r=l.button(i);r.X+=4;r.Width-=8;r.Y+=4;r.Height-=8;
+            if(in(r)){h.kind=Hit::BUTTON;h.index=int(v.cards.size()+i);return h;}
+        }
+    }
+    return h;
+}
 void Painter::release(){w_=h_=0;photo_shown_=false;back_key_.clear();keys_.clear();std::vector<uint32_t>().swap(now_);std::vector<uint32_t>().swap(back_);photos_.clear();}
 bool Painter::paint(const View& v,int width,int height,std::vector<RECT>& dirty){
     dirty.clear();if(width<=0||height<=0)return false;

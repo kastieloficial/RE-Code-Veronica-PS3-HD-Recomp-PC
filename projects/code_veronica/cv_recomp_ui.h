@@ -26,6 +26,13 @@ struct View {
 };
 std::wstring signature(const View& v);        // equal for views that look the same
 Gdiplus::RectF photo_rect(const View& v);     // the inside of the picture frame, in design units
+struct Hit {
+    enum Kind { NONE, TAB, ROW, CARD, BUTTON } kind=NONE;
+    enum Part { BODY, LEFT, RIGHT, SLIDER } part=BODY;
+    int index=-1;
+    float slider_t=0.f;                       // 0..1 along the gold level bar when part==SLIDER
+};
+Hit hit_test(const View& v,float dx,float dy);// hit-test in design units (0..W, 0..H)
 class Painter {
 public:
     // Brings the picture up to date. `dirty` receives the pixel rectangles that changed; false: nothing did.

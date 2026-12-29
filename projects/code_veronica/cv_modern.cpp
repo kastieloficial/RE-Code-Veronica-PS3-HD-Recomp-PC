@@ -156,9 +156,12 @@ extern "C" int cv_modern_get(){return modern;}
 extern "C" void cv_modern_set(int value){modern=value!=0;generation++;}
 extern "C" void cv_modern_change(int value){cv_modern_set(value);WritePrivateProfileStringW(L"jogabilidade",L"movimento_moderno",value?L"1":L"0",ini().c_str());}
 extern "C" void cv_modern_boot(){cv_modern_set(GetPrivateProfileIntW(L"jogabilidade",L"movimento_moderno",0,ini().c_str())!=0);}
+extern "C" int cv_hold_door_should_edge(uint32_t pad_now,uint32_t prev_pad);
+static uint32_t g_last_controls_pad=0;
 // Keep distinct physical confirmation presses while another confirm/run button
 // remains held. Only room text uses this override; movement retains its history.
 extern "C" uint32_t cv_controls_previous(uint32_t previous){
+ if(cv_hold_door_should_edge(g_last_controls_pad,previous))previous&=~0x0200u;
  if(!cv_options::enabled("CV_INPUT_COMFORT"))return previous;
  const auto state=vm_read32(CV_SCENE_SYSTEM);
  if(readable(state,0x1b07c)&&(vm_read32(state+0x70)&0x200)){
@@ -167,9 +170,7 @@ extern "C" uint32_t cv_controls_previous(uint32_t previous){
  }
  return previous;
 }
-extern "C" std::atomic<int> g_hold_door_release_frames;
-extern "C" uint32_t cv_controls_input(uint32_t pad){
- if(g_hold_door_release_frames.exchange(0,std::memory_order_relaxed)>0)pad&=~0x0200u;
+static uint32_t cv_controls_input_impl(uint32_t pad){
  drop_stale_manual_request();
 #ifndef CV_DISTRIBUTION
  if(static const char* hold=std::getenv("CV_TEST_HOLD");hold&&!cv_free_camera::flying)pad|=uint32_t(std::strtoul(hold,nullptr,16));   // the laboratory: buttons held down
@@ -226,6 +227,9 @@ extern "C" uint32_t cv_controls_input(uint32_t pad){
  // mode-selection pass, but does not suspend input conversion. Rejecting it
  // here alternates modern/tank inputs and resets the walk on every step.
  if(!readable(actor,0x400)||vm_read32(EXP_PLAYER_PTR-8)!=state||!readable(state+0x1b0c0,0x28)||vm_read8(actor+12)!=1||vm_read8(actor+13)!=0||(pad&0x10)){reset();return pad;}
+ // Battle Game first-person mode (state+0x9C == 3 with 6C & 0xC0) already uses
+ // first-person movement; disable camera-relative Modern Controls while active.
+ if(readable(state,0xA0)&&vm_read32(state+0x9C)==3u&&(vm_read32(state+0x6C)&0xC0u)!=0){reset();return pad;}
  // A room text or choice box ("Push which button?") reads the d-pad itself:
  // converting the stick to walk/turn keys leaves only the far direction working.
  if(readable(state,0x1b07c)&&(vm_read32(state+0x70)&0x200)){reset();return pad;}
@@ -251,6 +255,11 @@ extern "C" uint32_t cv_controls_input(uint32_t pad){
  const uint16_t amount=uint16_t(std::lround(127*(analog?std::min(1.f,std::hypot(x,y)):1.f)));
  vm_write16(state+0x1b0e0,amount);vm_write16(state+0x1b0e4,amount);
  return result;
+}
+extern "C" uint32_t cv_controls_input(uint32_t pad){
+ const uint32_t out=cv_controls_input_impl(pad);
+ g_last_controls_pad=out;
+ return out;
 }
 extern "C" void cv_modern_turn(){
  if(!modern||!steer||vm_read32(EXP_PLAYER_PTR)!=actor||vm_read8(actor+12)!=1||vm_read8(actor+13)!=0||vm_read8(actor+14)>13||vm_read8(actor+14)==12||(vm_read32(actor)&0x100000))return;

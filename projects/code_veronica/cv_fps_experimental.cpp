@@ -104,6 +104,16 @@ float frame_cap() { return 1000.0f; }
 extern "C" void cv_set_fps_cap(float hz) {
     if(hz>=30.0f&&hz<=1000.0f)live_fps_cap.store(hz,std::memory_order_relaxed);
 }
+extern "C" int cv_get_fps_cap_hz(void) {
+    if(!enabled())return 30;
+    const float live=live_fps_cap.load(std::memory_order_relaxed);
+    if(live>=30.0f)return int(live+0.5f);
+    const char* unl=std::getenv("CV_FPS_UNLOCKED");
+    if(unl&&std::strcmp(unl,"1")==0)return 1000;
+    const char* cap=std::getenv("CV_FPS_CAP");
+    if(cap&&*cap){const int v=std::atoi(cap);if(v>=30)return v;}
+    return 60;
+}
 namespace {
 // The renderer presents every native 30 Hz frame twice (interpolated, then
 // recorded): the guest keeps its own pacing, one update and one draw a tick.
@@ -325,6 +335,16 @@ void bio_update_30hz(ppu_context* ctx) {
         alfred_fade_budget.store(std::min(cur+count,8u),std::memory_order_relaxed);
         unsigned cur2=cutscene_fade2_budget.load(std::memory_order_relaxed);
         cutscene_fade2_budget.store(std::min(cur2+count,8u),std::memory_order_relaxed);
+    } else {
+        // HOW TO PLAY (task bit 24) updates every rendered frame outside 30 Hz
+        // logic and reads edge-pressed LEFT/RIGHT from system+0x1B0C8 without
+        // clearing it. On non-tick render frames, clear stale LEFT/RIGHT bits
+        // so a single tap advances exactly 1 page instead of jumping 1->6.
+        const uint32_t system=vm_read32(CV_SCENE_SYSTEM);
+        if(system&&(vm_read32(system+0x64)&0x01000000u)) {
+            const uint32_t p=vm_read32(system+0x1B0C8);
+            if(p&0x000Cu)vm_write32(system+0x1B0C8,p&~0x000Cu);
+        }
     }
     // Self-destruct countdown (system+0x1B170 on, +0x1B174 frames left at 60
     // a second): the game takes 2 off once per DRAWN frame, outside the 30 Hz

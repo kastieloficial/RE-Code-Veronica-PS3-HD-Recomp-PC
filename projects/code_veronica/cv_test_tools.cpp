@@ -49,6 +49,7 @@ extern "C" uint32_t cv_combat_hud_pad(void);
 extern "C" void perf_overlay_toast(const wchar_t*,int);   // the notice in the game's corner
 extern "C" void cv_event_log_note(const char*);           // appends a note to event-log.txt when CV_EVENT_LOG=1
 extern "C" void cv_appearance_title_frame(ppu_context*,bool);
+extern "C" void cv_menu_mouse_frame(ppu_context*,bool,bool,uint32_t);
 // JP/US: the same functions as EU, matched by their normalized lifted bodies;
 // they differ only in global addresses, with the same state and save-object
 // offsets (CONTINUAR-MAPAS-E-SAVES.md).
@@ -1068,40 +1069,41 @@ bool script_event_is_door(uint32_t room,uint8_t ev) {
     if(!mapped(pc,len))return false;
     return has_door_opcode(pc,len);
 }
-extern "C" std::atomic<int> g_hold_door_release_frames{0};
 // CV_HOLD_DOOR=1 (opt-in, RE3 Classic-style QoL): holding the Action button while walking into a normal
 // unlocked door (AOT type 0) or a script-controlled door (AOT type 3 handled by evt[0] or a short event script
 // calling opcode 0x33 DOOR) opens it automatically without mashing.
-// Instead of mutating guest door/event flags directly, this only reads AOT state and asks cv_controls_input()
-// to release Action for a single frame; on the next frame the game's own native pad_trg edge and bhCheckAot
-// open the door identically to a manual button press.
+// Runs directly inside cv_controls_previous() BEFORE pad_trg = pad_on & ~previous is computed on the exact
+// same 30 Hz tick (0 frames of delay, matching frame-perfect 30 Hz mashing).
 float read_guest_float(uint32_t address) {uint32_t bits=vm_read32(address);float v;std::memcpy(&v,&bits,4);return v;}
-void hold_door_open_tick() {
+extern "C" int cv_hold_door_should_edge(uint32_t pad_now,uint32_t prev_pad) {
     static bool wait_clear=true;
-    static int pulse_guard=0,retry_wait=0;
+    static int typ3_guard=0;
     static uint32_t last_room=0xFFFFFFFFu;
-    if(!cv_options::enabled("CV_HOLD_DOOR")){wait_clear=true;retry_wait=0;return;}
-    if(pulse_guard>0){--pulse_guard;return;}
-    if(!mapped(CV_SCENE_SYSTEM,4)||!mapped(CV_SCENE_ACTOR-4u,8))return;
+    if(!cv_options::enabled("CV_HOLD_DOOR")){wait_clear=true;typ3_guard=0;return 0;}
+    if(typ3_guard>0)--typ3_guard;
+    if(!mapped(CV_SCENE_SYSTEM,4)||!mapped(CV_SCENE_ACTOR-4u,8))return 0;
     const uint32_t state=vm_read32(CV_SCENE_SYSTEM);
     const uint32_t room=vm_read32(CV_SCENE_ACTOR-4u);
     const uint32_t actor=vm_read32(CV_SCENE_ACTOR);
-    if(!mapped(state,0x2A720)||!mapped(room,0xA4)||!mapped(actor,0x2F0)){wait_clear=true;retry_wait=0;return;}
+    if(!mapped(state,0x2A720)||!mapped(room,0xA4)||!mapped(actor,0x2F0)){wait_clear=true;typ3_guard=0;return 0;}
     const uint32_t f74=vm_read32(state+0x74),f70=vm_read32(state+0x70),f6c=vm_read32(state+0x6C);
     const uint32_t room_key=(uint32_t(vm_read8(state+0x95))<<24)|(uint32_t(vm_read8(state+0x96))<<16)|
                             (uint32_t(vm_read8(state+0x97))<<8)|vm_read8(state+0x98);
+    if(room_key!=last_room){last_room=room_key;wait_clear=true;typ3_guard=0;}
+    // If a message box (e.g. "It's locked.") is open, latch wait_clear so dismissing it while holding
+    // Action does not immediately re-examine the locked door.
+    if((f70&0x00000200u)!=0){wait_clear=true;return 0;}
+    // Always clear wait_clear when Action is released, even mid-stairs or mid-transition, so pressing
+    // and holding Action again before a stairs animation ends opens the door on frame 0 after landing.
+    if((pad_now&0x0200u)==0){wait_clear=false;return 0;}
     const bool scene_busy=vm_read8(state+0x1B108)==4||
                           (f74&0x00004037u)!=0||(f70&0x00002204u)!=0||(f6c&0x00000009u)!=0;
     const bool anim_busy=vm_read8(actor+0xC)!=1||vm_read8(actor+0xD)!=0||
                          (vm_read32(actor+0x88)&0x80010080u)!=0||
                          (vm_read32(actor+0x0)&0x04000004u)!=0;
-    const uint32_t pad_on=vm_read32(state+0x1B0C0),pad_trg=vm_read32(state+0x1B0C8);
-    if(room_key!=last_room){last_room=room_key;wait_clear=true;retry_wait=0;}
-    if(scene_busy||anim_busy){retry_wait=0;return;} // stairs/door/event busy: wait without latching wait_clear
-    if((pad_on&0x0200u)==0){wait_clear=false;retry_wait=0;return;}
-    if((pad_trg&0x0200u)!=0){pulse_guard=2;retry_wait=0;return;} // fresh press: let native bhCheckAot handle it without blocking stairs->door
+    if(scene_busy||anim_busy)return 0;
     const uint32_t col=vm_read32(actor+0x2E8);
-    if(!mapped(col,0x30))return;
+    if(!mapped(col,0x30))return 0;
     const uint32_t yaw=vm_read32(actor+0x20);
     const float rad=float(yaw&0xFFFFu)*(6.28318530717958647692f/65536.0f);
     const float s=std::sin(rad),c=std::cos(rad);
@@ -1111,10 +1113,14 @@ void hold_door_open_tick() {
     const float cx=read_guest_float(col+0x24),cz=read_guest_float(col+0x2C);
     const float px0=cx-s*off0,pz0=cz-c*off0;
     const float px3=cx-s*off3,pz3=cz-c*off3;
+    const bool moving_fwd=(pad_now&0x0001u)!=0;
+    const float lookahead=moving_fwd?3.2f:0.0f;
+    const float ax0=cx-s*(off0+lookahead),az0=cz-c*(off0+lookahead);
+    const float ax3=cx-s*(off3+lookahead),az3=cz-c*(off3+lookahead);
     const int8_t actor_floor=int8_t(vm_read8(actor+0x8));
     const uint32_t dir=(yaw+0x2000u)&0xC000u;
     const uint32_t n_room=vm_read32(room+0x9C),n_dyn=vm_read32(state+0x28AA8);
-    if(n_room>256u||n_dyn>256u)return;
+    if(n_room>256u||n_dyn>256u)return 0;
     const uint32_t room_aots=vm_read32(room+0x1C);
     static uint32_t cached_aots_ptr=0,cached_aots_n=0;
     static bool cached_aots_ok=false;
@@ -1124,7 +1130,7 @@ void hold_door_open_tick() {
         cached_aots_ok=(n_room>0&&room_aots!=0&&mapped(room_aots,size_t(n_room)*36u));
     }
     const uint32_t total=n_room+n_dyn;
-    bool in_door=false;
+    bool in_door_now=false,in_door_ahead=false,in_non_door_now=false,in_typ3_now=false;
     for(uint32_t i=0;i<total;++i) {
         uint32_t aot;
         if(i<n_room) {
@@ -1136,55 +1142,61 @@ void hold_door_open_tick() {
             aot=state+dyn_off;
         }
         if((vm_read8(aot+0x0)&1u)==0)continue;
-        const uint8_t typ=vm_read8(aot+0x1);
-        if(typ!=0&&typ!=3)continue;                   // only type 0 (direct door) or type 3 (script door)
-        const float px=(typ==0)?px0:px3,pz=(typ==0)?pz0:pz3;
-        const float x0=read_guest_float(aot+0x8),w=read_guest_float(aot+0x14);
-        const float z0=read_guest_float(aot+0x10),d=read_guest_float(aot+0x1C);
-        if(!(x0<=px&&px<=x0+w&&z0<=pz&&pz<=z0+d))continue;
         if(int8_t(vm_read8(aot+0x3))!=actor_floor)continue;
         const uint32_t flags=vm_read32(aot+0x4);
         if(dir==0x8000u&&(flags&0x0400u))continue;
         if(dir==0x4000u&&(flags&0x0800u))continue;
         if(dir==0x0000u&&(flags&0x1000u))continue;
         if(dir==0xC000u&&(flags&0x2000u))continue;
+        const uint8_t typ=vm_read8(aot+0x1);
+        const float x0=read_guest_float(aot+0x8),w=read_guest_float(aot+0x14);
+        const float z0=read_guest_float(aot+0x10),d=read_guest_float(aot+0x1C);
+        const float px=(typ==0)?px0:px3,pz=(typ==0)?pz0:pz3;
+        const bool hit_now=(x0<=px&&px<=x0+w&&z0<=pz&&pz<=z0+d);
+        if(typ!=0&&typ!=3) {
+            if(hit_now)in_non_door_now=true;
+            continue;
+        }
+        const float ax=(typ==0)?ax0:ax3,az=(typ==0)?az0:az3;
+        const bool hit_ahead=moving_fwd&&(x0<=ax&&ax<=x0+w&&z0<=az&&az<=z0+d);
+        if(!hit_now&&!hit_ahead)continue;
         if(typ==3) {
             if((f70&0x00000080u)!=0||(flags&0x00000009u)!=0)continue;
             const bool starts_ev=(flags&0x00008000u)!=0;
             const uint8_t ev=vm_read8(aot+0x21);
             const bool is_door=starts_ev?(script_event_is_door(room,ev)||main_script_aot_is_door(room,i)):main_script_aot_is_door(room,i);
-            if(!is_door)continue;
-        }
-        in_door=true;
-        if(wait_clear) {
-            if(retry_wait>0) {
-                if(--retry_wait>0)return;
-            } else {
-                return;
+            if(!is_door) {
+                if(hit_now)in_non_door_now=true;
+                continue;
             }
+            if(hit_now)in_typ3_now=true;
         }
-        // Pulse Action off for 1 frame so the next frame's native edge triggers bhCheckAot cleanly.
-        // If the character was at the very edge of the trigger and the door did not open (busy stays false),
-        // retry_wait allows a clean retry after ~200 ms without ever re-triggering entry doors or double-loading.
-        g_hold_door_release_frames.store(1,std::memory_order_relaxed);
-        wait_clear=true;
-        pulse_guard=2;
-        retry_wait=6;
-        return;
+        if(hit_now)in_door_now=true;
+        if(hit_ahead)in_door_ahead=true;
     }
-    if(!in_door){wait_clear=false;retry_wait=0;}
+    if(!in_door_now)wait_clear=false;
+    if(wait_clear)return 0;
+    // Fresh physical press already produces a native edge on this tick.
+    if((prev_pad&0x0200u)==0)return 0;
+    if(in_typ3_now) {
+        if(typ3_guard>0)return 0;
+        typ3_guard=3;
+        return 1;
+    }
+    if(in_door_now||(in_door_ahead&&!in_non_door_now))return 1;
+    return 0;
 }
 void TEST_FRAME(ppu_context* ctx) {
     cv_title_return_frame(ctx);   // the return to the title after the box's "Yes" (cv_title_return.cpp): before anything else of this frame
     option_menu_texture_guard();
-    hold_door_open_tick();
     const bool gameplay=enabled&&active_game()&&!tool_load&&!tool_save;
     const bool title=enabled&&!gameplay&&!tool_load&&cv_title_flow::title_menu_ready(title_snapshot());
     const bool cutscene=enabled&&!gameplay&&!title&&!tool_load&&!tool_save&&active_cutscene();
     archives_context=cv_title_flow::context_of(gameplay,title,cutscene);title_ready=title;
     title_probe();
     cv_save_library_frame(ctx,gameplay,title,cutscene);
-    cv_appearance_title_frame(ctx,title&&cv_title_flow::title_list_open(vm_read32(CV_TITLE_STATE)));   // past PRESS START only: the demo would close the skins
+    cv_appearance_title_frame(ctx,title);   // skins button on 0xF; status footer on PRESS START / main menu / mode select
+    cv_menu_mouse_frame(ctx,title,gameplay,state_base);
     cv_quick::frame(ctx);
     if(!cv_quick::consumes_stick()&&!cv_free_camera::flying)cv_manual_reload_frame(ctx);
     cv_items::frame();   // the F6 item menu's one write, between game frames

@@ -205,6 +205,27 @@ int pad_map_key(int action, int slot)
 /* A launcher's options menu, while the game runs: new mapping (applies on the
  * next poll) and input hold-off while the menu has the focus. */
 int g_pad_block;
+#ifdef _WIN32
+static ULONGLONG s_mouse_pulse_until[16];
+static volatile u16 s_mouse_hold_mask;
+static volatile ULONGLONG s_mouse_hold_until;
+
+void pad_mouse_pulse(u16 buttons, u32 duration_ms)
+{
+    const ULONGLONG until = GetTickCount64() + (duration_ms ? duration_ms : 45);
+    for (int b = 0; b < 16; b++) {
+        if (buttons & (1u << b)) {
+            if (until > s_mouse_pulse_until[b]) s_mouse_pulse_until[b] = until;
+        }
+    }
+}
+
+void pad_mouse_hold(u16 buttons)
+{
+    s_mouse_hold_mask = buttons;
+    s_mouse_hold_until = buttons ? (GetTickCount64() + 60) : 0;
+}
+#endif
 static int cv_keyboard_left_analog,cv_physical_left_analog;
 static volatile LONG cv_modern_axes_value,cv_modern_axes_tick;
 uint32_t cv_modern_axes(void){return GetTickCount()-(DWORD)InterlockedCompareExchange(&cv_modern_axes_tick,0,0)<250?(uint32_t)InterlockedCompareExchange(&cv_modern_axes_value,0,0):0x8080;}
@@ -587,6 +608,26 @@ static void pad_poll_backend(void)
 #ifdef _WIN32
     pad_map_load();
     pad_poll_keyboard();   /* keyboard always adds to port 0 */
+    if (!g_pad_block) {
+        const ULONGLONG now_m = GetTickCount64();
+        u16 m_btns = 0;
+        for (int b = 0; b < 16; b++) {
+            if (s_mouse_pulse_until[b]) {
+                if (now_m <= s_mouse_pulse_until[b]) m_btns |= (u16)(1u << b);
+                else s_mouse_pulse_until[b] = 0;
+            }
+        }
+        if (s_mouse_hold_mask && now_m <= s_mouse_hold_until) {
+            m_btns |= s_mouse_hold_mask;
+        } else if (s_mouse_hold_mask) {
+            s_mouse_hold_mask = 0;
+        }
+        if (m_btns) {
+            s_host_state[0].connected = 1;
+            s_host_state[0].buttons |= m_btns;
+            pad_set_pressures(&s_host_state[0]);
+        }
+    }
     {
         /* Suppress any button held when closing a port menu (F5/F6/F7) or
          * finishing a shortcut chord until that button is physically released,

@@ -39,12 +39,12 @@ bool native_scene_ready() {
     // until the message closes, without repeating its input/timer logic,
     // unless the text is redrawn on the rebuilt frame (cv_message_replay.h).
     const uint32_t blocked_control=messages_redrawn?0x5C040108u:0x5C040308u;
-    // Sniper Rifle / Linear Launcher scope view (control 0x00800000): allowed
-    // at 60 FPS now that render_scene_between_ticks() calls the game's own
-    // native scope overlay draw routine (CV_SCENE_FN_SCOPE). Keep 6C 0x000800C0
-    // guarded when NOT in scope view so any non-scope room using those flags
-    // keeps its native frames untouched.
-    const bool non_scope_6c=!(control&0x00800000u)&&(vm_read32(system+0x6C)&0x000800C0u);
+    // Sniper Rifle / Linear Launcher scope view (control 0x00800000) and Battle
+    // Game first-person mode (system+0x9C == 3 with 6C & 0xC0): allowed at 60+ FPS.
+    // Keep 6C 0x000800C0 guarded outside scope and Battle 1st-person so any other
+    // room using those flags keeps its native frames untouched.
+    const bool battle_fps=(vm_read32(system+0x9C)==3u)&&((vm_read32(system+0x6C)&0xC0u)!=0);
+    const bool non_scope_6c=!(control&0x00800000u)&&!battle_fps&&(vm_read32(system+0x6C)&0x000800C0u);
     // 6C bits 0x100/0x200 mark rooms with special render paths and stay
     // excluded, except in rooms where 0x200 stays set during normal gameplay
     // and would drop the entire room to 30 Hz:
@@ -681,8 +681,9 @@ void native_scene_after() {
         if((vm_read32(enemy)&0x80000001u)!=1)continue;
         if(scene_model_read(enemy,next.enemies[next.enemy_count]))next.enemy_count++;
     }
-    if(cut) {
-        scene_room_cut();
+    const bool battle_fps=(vm_read32(system+0x9C)==3u)&&((vm_read32(system+0x6C)&0xC0u)!=0);
+    if(cut||battle_fps) {
+        if(cut)scene_room_cut();
         for(unsigned i=0;i<10;i++)next.camera[i]=vm_read32(CV_SCENE_CAMERA+scene_fields[i]);
         next.scope_zoom=static_cast<int32_t>(vm_read32(CV_SCENE_CAMERA+0x84));
         next.cut[0]=vm_read32((CV_SCENE_CAMERA+0x4));next.cut[1]=vm_read32((CV_SCENE_CAMERA+0x8C));next.cut[2]=vm_read32((CV_SCENE_CAMERA+0xA4));

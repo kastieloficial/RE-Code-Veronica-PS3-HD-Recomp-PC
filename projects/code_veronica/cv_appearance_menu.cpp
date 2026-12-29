@@ -19,6 +19,9 @@
 #include "cv_appearance_skins.h"
 #include "cv_save_outfit.h"
 #include "cv_port_modal.h"
+#include "cv_options.h"
+#include "cv_cheats.h"
+#include "cv_free_camera.h"
 #include "../../libs/video/rsx_ui_batch.h"
 #include "../../libs/video/rsx_ui_cadence.h"
 #ifdef _WIN32
@@ -49,6 +52,13 @@ extern "C" void cv_pc_settings_change(int which, int value);
 extern "C" uint32_t cellGcm_flip_submit_count(void);
 extern "C" void* rsx_d3d12_window(void);
 extern "C" int g_pad_block;
+extern "C" void pad_mouse_pulse(uint16_t buttons, uint32_t duration_ms);
+extern "C" void pad_mouse_hold(uint16_t buttons);
+extern "C" volatile unsigned char* ps3_patch_flag(const char* name);
+extern "C" int cv_get_fps_cap_hz(void);
+extern "C" int cv_freeze_on(void);
+extern "C" int cv_freeze_armed_get(void);
+extern "C" int cv_launcher_language(void);
 
 namespace {
 constexpr uint32_t kCursor=CV_MENU_CURSOR, kInput=CV_MENU_INPUT, kRepeat=CV_MENU_REPEAT;
@@ -65,8 +75,38 @@ constexpr uint32_t kConfirm=0xC000, kCancel=0x2001; /* EU/US OPTION: Cross/Squar
  * from the cursor in the three versions. The menu is still called through
  * its sub-screens and transitions. */
 constexpr uint32_t kScreen=CV_MENU_CURSOR+4, kFade=CV_MENU_CURSOR+0x4C;
-bool pc_selected=false, pc_open=false, drawing_main=false;
+bool pc_selected=false, pc_open=false, drawing_main=false, option_session_active=false;
 int pc_row=0;
+
+// Mouse coordinate helper: maps Win32 cursor to 4:3-centred 640x480 virtual coordinates.
+bool mouse_virtual(float& vx, float& vy, bool& front_out) {
+    const HWND gw = static_cast<HWND>(rsx_d3d12_window());
+    front_out = (!gw || GetForegroundWindow() == gw);
+    if (!front_out || !gw || !IsWindow(gw)) return false;
+    RECT cr{};
+    if (!GetClientRect(gw, &cr) || cr.right <= 0 || cr.bottom <= 0) return false;
+    POINT pt{};
+    if (!GetCursorPos(&pt) || !ScreenToClient(gw, &pt)) return false;
+    if (pt.x < 0 || pt.y < 0 || pt.x >= cr.right || pt.y >= cr.bottom) return false;
+    vx = 320.f + (float(pt.x) - float(cr.right) * 0.5f) * 480.f / float(cr.bottom);
+    vy = float(pt.y) * 480.f / float(cr.bottom);
+    return true;
+}
+
+// Shared mouse state for RECOMP SETTINGS and Title Skins panel.
+struct RecompMouseState {
+    bool prev_l = false, prev_r = false;
+    float prev_dx = -9999.f, prev_dy = -9999.f;
+    int drag_row = -1;
+    int hold_row = -1, hold_part = 0;
+    ULONGLONG hold_since = 0, hold_last = 0;
+    void reset() {
+        prev_l = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+        prev_r = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+        prev_dx = prev_dy = -9999.f;
+        drag_row = -1; hold_row = -1; hold_part = 0; hold_since = hold_last = 0;
+    }
+} pc_mouse, title_skins_mouse;
 cv_appearance::AppearancePreview appearance_preview;
 // Claire's chosen skin (-1: none). A skin is Claire's original body with other textures.
 int skin_pick=-1;         // Claire's skin (index among her skins), -1 = none
@@ -665,7 +705,8 @@ void CV_FN_MENU_RESET(ppu_context* ctx) {
     pad_keyboard_reserve(0,0);
     rsx_d3d12_set_ui_retained(0);
     if(pc_open)cv_recomp_screen::close();
-    pc_selected=pc_open=drawing_main=false; pc_row=0;pc_tab=0;tab_q=tab_e=pc_keyboard_tabs=false;tab_pad.fill(0);
+    pc_selected=pc_open=drawing_main=option_session_active=false; pc_row=0;pc_tab=0;tab_q=tab_e=pc_keyboard_tabs=false;tab_pad.fill(0);
+    pad_mouse_hold(0);
     rsx_d3d12_set_ui_quads(nullptr,0);
     CV_OG_MENU_RESET(ctx);
 }
@@ -674,7 +715,132 @@ void CV_FN_MENU_COLOR(ppu_context* ctx) {
     CV_OG_MENU_COLOR(ctx);
 }
 static std::atomic<ULONGLONG> g_option_active_until{0};
+// Apply mouse interaction to RECOMP SETTINGS (title_mode=false) or Title Skins panel (title_mode=true).
+// Feeds clicks/drags cleanly into tab_change, input, repeat, or direct slider value updates.
+void recomp_panel_mouse(ppu_context* ctx, bool title_mode, RecompMouseState& ms, int& tab_change, uint32_t& input, uint32_t& repeat) {
+    const HWND gw = static_cast<HWND>(rsx_d3d12_window());
+    float vx = 0.f, vy = 0.f; bool front = false;
+    const bool in_win = mouse_virtual(vx, vy, front);
+    const bool l_down = front && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    const bool r_down = front && (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+    const bool l_edge = l_down && !ms.prev_l;
+    const bool r_edge = r_down && !ms.prev_r;
+    ms.prev_l = l_down; ms.prev_r = r_down;
+    if (!l_down) { ms.drag_row = -1; ms.hold_row = -1; ms.hold_part = 0; }
+    if (!front) return;
+    if (r_edge) { input |= kCancel; return; }
+    if (!in_win) return;
+
+    const auto q = cv_recomp_screen::menu_quad(gw, title_mode ? 2u : 1u);
+    if (q.w <= 1.f || q.h <= 1.f) return;
+    const float dx = (vx - q.x) * (cv_recomp_ui::W / q.w);
+    const float dy = (vy - q.y) * (cv_recomp_ui::H / q.h);
+    const bool moved = (std::fabs(dx - ms.prev_dx) > 1.5f || std::fabs(dy - ms.prev_dy) > 1.5f);
+    ms.prev_dx = dx; ms.prev_dy = dy;
+
+    // Active slider drag (continues smoothly even if cursor leaves the narrow rail vertically)
+    if (!title_mode && l_down && ms.drag_row >= 0) {
+        const float t = std::clamp((dx - 554.f) / 300.f, 0.f, 1.f);
+        if (pc_tab == 0 && ms.drag_row >= 3 && ms.drag_row <= 7) {
+            const int s = ms.drag_row;
+            int nv = 0;
+            if (s == 3) nv = int(std::lround(t * 160.f));
+            else if (s == 4) nv = int(std::lround(t * 130.f));
+            else if (s == 5 || s == 6) nv = int(std::lround(t * 200.f));
+            else nv = int(std::lround(t * 10.f)) * 10;
+            if (nv != values[s]) {
+                values[s] = nv;
+                static constexpr int bridge_id[kSettingCount] = {0,1,2,3,4,16,5,6,11,12};
+                cv_pc_settings_change(bridge_id[s], nv);
+                sound(ctx, 2);
+            }
+        } else if (pc_tab == 1 && ms.drag_row >= 0 && ms.drag_row < 3) {
+            const int which = audio_setting(ms.drag_row);
+            const int nv = int(std::lround(t * 20.f)) * 5;
+            if (nv != cv_enhanced_get(which)) {
+                cv_pc_settings_change(which, nv);
+                sound(ctx, 2);
+            }
+        }
+        return;
+    }
+
+    // Build lightweight View (same layout as painted) for exact hit-testing
+    auto v = page(title_mode);
+    if (title_mode || pc_tab == 3) {
+        v.cards.resize(3);
+        v.rows.resize(2);
+        v.help_lines = 2;
+    } else {
+        settings_page(v);
+    }
+    const auto hit = cv_recomp_ui::hit_test(v, dx, dy);
+
+    // Hold-to-repeat on < / > stepper arrows
+    if (l_down && ms.hold_row >= 0 && ms.hold_part != 0) {
+        const ULONGLONG now = GetTickCount64();
+        if (now - ms.hold_since >= 300 && now - ms.hold_last >= 95) {
+            ms.hold_last = now;
+            pc_row = ms.hold_row;
+            repeat |= (ms.hold_part < 0) ? kLeft : kRight;
+        }
+        return;
+    }
+
+    if (hit.kind == cv_recomp_ui::Hit::TAB && !title_mode) {
+        if (l_edge && hit.index >= 0 && hit.index < kTabCount && hit.index != pc_tab) {
+            tab_change = hit.index - pc_tab;
+        }
+        return;
+    }
+
+    if (hit.kind == cv_recomp_ui::Hit::ROW || hit.kind == cv_recomp_ui::Hit::CARD || hit.kind == cv_recomp_ui::Hit::BUTTON) {
+        const int target_row = hit.index;
+        if (target_row >= 0 && target_row < menu_rows()) {
+            if (moved && pc_row != target_row) {
+                pc_row = target_row;
+                pc_adjust_direction = 0;
+                sound(ctx, 2);
+            }
+            if (l_edge) {
+                pc_row = target_row;
+                if (hit.part == cv_recomp_ui::Hit::LEFT) {
+                    input |= kLeft; repeat |= kLeft;
+                    ms.hold_row = target_row; ms.hold_part = -1;
+                    ms.hold_since = ms.hold_last = GetTickCount64();
+                } else if (hit.part == cv_recomp_ui::Hit::RIGHT) {
+                    input |= kRight; repeat |= kRight;
+                    ms.hold_row = target_row; ms.hold_part = 1;
+                    ms.hold_since = ms.hold_last = GetTickCount64();
+                } else if (hit.part == cv_recomp_ui::Hit::SLIDER && !title_mode) {
+                    ms.drag_row = target_row;
+                    const float t = hit.slider_t;
+                    if (pc_tab == 0 && target_row >= 3 && target_row <= 7) {
+                        const int s = target_row;
+                        int nv = (s == 3) ? int(std::lround(t * 160.f))
+                               : (s == 4) ? int(std::lround(t * 130.f))
+                               : (s == 5 || s == 6) ? int(std::lround(t * 200.f))
+                               : int(std::lround(t * 10.f)) * 10;
+                        values[s] = nv;
+                        static constexpr int bridge_id[kSettingCount] = {0,1,2,3,4,16,5,6,11,12};
+                        cv_pc_settings_change(bridge_id[s], nv);
+                        sound(ctx, 2);
+                    } else if (pc_tab == 1 && target_row >= 0 && target_row < 3) {
+                        const int which = audio_setting(target_row);
+                        const int nv = int(std::lround(t * 20.f)) * 5;
+                        cv_pc_settings_change(which, nv);
+                        sound(ctx, 2);
+                    }
+                } else {
+                    input |= kConfirm;
+                }
+            }
+        }
+    }
+}
+
 void CV_FN_MENU_INPUT(ppu_context* ctx) {
+    option_session_active = true;
     g_option_active_until.store(GetTickCount64() + 140, std::memory_order_relaxed);
     if(!enabled()) {pad_keyboard_reserve(0,0);rsx_d3d12_set_ui_retained(0);CV_OG_MENU_INPUT(ctx);return;}
     const uint32_t port=uint32_t(ctx->gpr[3]);
@@ -689,6 +855,7 @@ void CV_FN_MENU_INPUT(ppu_context* ctx) {
     if(pc_open) {
         int tab_change=keyboard_tab(port,interactive);
         input|=fixed_keys(interactive);
+        if(interactive) recomp_panel_mouse(ctx, false, pc_mouse, tab_change, input, repeat);
         if(input&kCancel || ((input&kConfirm)&&menu_back())) {
             if(pc_tab==3&&!cv_appearance::busy())commit_appearance_draft(ctx);
             draft.active=false;
@@ -735,12 +902,60 @@ void CV_FN_MENU_INPUT(ppu_context* ctx) {
             consume(input_address,repeat_address);draw_settings(ctx);ctx->gpr[3]=0;return;
         }
     }
+    // Mouse support for the native OPTION menu (kScreen == 0)
+    if(!pc_open && interactive && vm_read32(kScreen)==0) {
+        static bool opt_prev_l=false, opt_prev_r=false;
+        static float opt_prev_vx=-9999.f, opt_prev_vy=-9999.f;
+        float vx=0.f, vy=0.f; bool front=false;
+        const bool in_win=mouse_virtual(vx,vy,front);
+        const bool l_down=front && (GetAsyncKeyState(VK_LBUTTON)&0x8000)!=0;
+        const bool r_down=front && (GetAsyncKeyState(VK_RBUTTON)&0x8000)!=0;
+        const bool l_edge=l_down && !opt_prev_l;
+        const bool r_edge=r_down && !opt_prev_r;
+        opt_prev_l=l_down; opt_prev_r=r_down;
+        if(r_edge) {
+            vm_write32(input_address, vm_read32(input_address) | kCancel);
+            input |= kCancel;
+        } else if(in_win && vx>=20.f && vx<=610.f && vy>=155.f && vy<155.f+7.f*31.f) {
+            const int row=int((vy-155.f)/31.f);
+            const bool moved=(std::fabs(vx-opt_prev_vx)>1.5f || std::fabs(vy-opt_prev_vy)>1.5f);
+            opt_prev_vx=vx; opt_prev_vy=vy;
+            auto select_opt_row=[&](int r, bool play_sfx){
+                if(r==5) {
+                    if(!pc_selected || cursor!=5) { pc_selected=true; cursor=5; vm_write32(kCursor,5); if(play_sfx)sound(ctx,2); }
+                } else {
+                    const uint32_t target=(r==6)?5u:uint32_t(r);
+                    if(pc_selected || cursor!=target) { pc_selected=false; cursor=target; vm_write32(kCursor,target); if(play_sfx)sound(ctx,2); }
+                }
+            };
+            if(moved) select_opt_row(row, true);
+            if(l_edge) {
+                select_opt_row(row, false);
+                if(row==3) {
+                    // VIBRATION row: func_0002EF38 reads LEFT/RIGHT from input_address (CV_MENU_INPUT)
+                    if(vx>=330.f && vx<475.f) {
+                        vm_write32(input_address, vm_read32(input_address) | kLeft);
+                        input |= kLeft;
+                    } else if(vx>=475.f && vx<=620.f) {
+                        vm_write32(input_address, vm_read32(input_address) | kRight);
+                        input |= kRight;
+                    }
+                } else if(row==5) {
+                    input |= kConfirm;
+                } else {
+                    vm_write32(input_address, vm_read32(input_address) | kConfirm);
+                    input |= kConfirm;
+                }
+            }
+        }
+    }
     if(!pc_open && interactive && !(input&(kCancel|kConfirm))) {
         if(move_extra_row(cursor,pc_selected,repeat)) {
             vm_write32(kCursor,cursor);consume(input_address,repeat_address);sound(ctx,2);
         }
     } else if(!pc_open && interactive && pc_selected && (input&kConfirm) && !(input&kCancel)) {
         pc_open=true;pc_selected=false;pc_row=0;pc_tab=0;
+        pc_mouse.reset();
         cv_recomp_screen::open();fixed_keys(false);
         pad_keyboard_reserve('Q','E');
         tab_pad.fill(0);if(port<PAD_PHYS_MAX)tab_pad[port]=tab_buttons(port);
@@ -783,10 +998,112 @@ void close_title_skins(ppu_context* ctx,bool commit,bool play_sfx){
  if(play_sfx&&ctx)sound(ctx,0);
 }
 
-void draw_title_skins_button(const ppu_context* caller,float bx,bool hovered){
- cv_recomp_screen::button(cv_enhanced_language()==0?0:1,tab_hint_kind(),cv_enhanced_language()==0?L"APAR\u00caNCIA / SKINS":L"APPEARANCE / SKINS",hovered,static_cast<HWND>(rsx_d3d12_window()));
+struct StatusSeg { std::string text; uint32_t color; };
+
+void append_title_status_footer(TextBatch& batch){
+ constexpr uint32_t kGold  = 0xFFE8C86Eu;
+ constexpr uint32_t kWhite = 0xFFE6E8ECu;
+ constexpr uint32_t kRed   = 0xFFFF5A5Au;
+ const bool pt=(cv_launcher_language()==0);
+
+ // Compute real right edge in 4:3-centred virtual units so it sits cleanly
+ // in the bottom-right corner on 16:9 / 21:9 / 4:3 without touching ©CAPCOM.
+ float right_edge=630.f;
+ const HWND gw=static_cast<HWND>(rsx_d3d12_window());
+ if(gw&&IsWindow(gw)){
+  RECT cr{};
+  if(GetClientRect(gw,&cr)&&cr.right>0&&cr.bottom>0){
+   right_edge=320.f+(float(cr.right)*0.5f)*480.f/float(cr.bottom)-10.f;
+  }
+ }
+
+ std::vector<StatusSeg> lines;
+ const int fps_hz=cv_get_fps_cap_hz();
+ lines.push_back({fps_hz>=1000?(pt?"FPS: ILIMITADO":"FPS: UNLOCKED"):("FPS: "+std::to_string(fps_hz)),kGold});
+
+ static volatile unsigned char *f_sup=nullptr,*f_fast=nullptr,*f_skip=nullptr;
+ if(!f_sup)f_sup=ps3_patch_flag("cv_door_supreme");
+ if(!f_fast)f_fast=ps3_patch_flag("cv_door_fast");
+ if(!f_skip)f_skip=ps3_patch_flag("cv_door_skip");
+ if(f_sup&&*f_sup)lines.push_back({pt?"PULAR PORTAS: SUPREMO":"DOOR SKIP: SUPREME",kWhite});
+ else if(f_fast&&*f_fast)lines.push_back({pt?"PULAR PORTAS: R\xC3\x81PIDO":"DOOR SKIP: FAST",kWhite});
+ else if(f_skip&&*f_skip)lines.push_back({pt?"PULAR PORTAS: CL\xC3\x81SSICO":"DOOR SKIP: CLASSIC",kWhite});
+
+ if(cv_options::enabled("CV_SKIP_ALL_CUTSCENES"))lines.push_back({pt?"PULAR CUTSCENES: ON":"CUTSCENE SKIP: ON",kWhite});
+ if(cv_options::enabled("CV_SKIP_EVENTS"))lines.push_back({pt?"PULAR ELEVADORES: ON":"ELEVATOR SKIP: ON",kWhite});
+ if(cv_options::enabled("CV_HOLD_DOOR"))lines.push_back({pt?"SEGURAR PORTA: ON":"HOLD DOOR: ON",kWhite});
+ if(cv_options::enabled("CV_FAST_INVENTORY"))lines.push_back({pt?"INVENT\xC3\x81RIO R\xC3\x81PIDO: ON":"FAST INVENTORY: ON",kWhite});
+ if(cv_options::enabled("CV_INVENTORY_EDGES"))lines.push_back({pt?"TRAVAR BORDAS: ON":"EDGE LOCK: ON",kWhite});
+ if(cv_options::enabled("CV_TERMINAL_KEYBOARD"))lines.push_back({pt?"SENHAS TECLADO: ON":"PC PASSWORDS: ON",kWhite});
+
+ const unsigned cf=cv_cheats_flags.load(std::memory_order_relaxed);
+ std::vector<std::string> cheats;
+ if(cf&CV_CHEAT_HEALTH)cheats.push_back(pt?"VIDA INFINITA: ON":"INFINITE HEALTH: ON");
+ if(cf&CV_CHEAT_AMMO)cheats.push_back(pt?"MUNI\xC3\x87\xC3\x83O INFINITA: ON":"INFINITE AMMO: ON");
+ if(cf&CV_CHEAT_ONE_HIT)cheats.push_back(pt?"MATAR 1 GOLPE: ON":"ONE HIT KILL: ON");
+ if(cv_freeze_on()||cv_freeze_armed_get())cheats.push_back(pt?"INIMIGOS PARADOS: ON":"FREEZE ENEMIES: ON");
+ if(cv_free_camera::armed.load(std::memory_order_relaxed))cheats.push_back(pt?"C\xC3\x82MERA LIVRE: ON":"FREE CAMERA: ON");
+
+ const size_t cheat_sep_idx=cheats.empty()?size_t(-1):lines.size();
+ if(!cheats.empty()){
+  lines.push_back({"CHEATS",0xFFFF3838u});
+  for(const auto& c:cheats)lines.push_back({c,kRed});
+ }
+
+ // Stack upward from y = 438 so it always stays cleanly above the bottom-right
+ // "Carregando shaders" toast (~y 446..472) and well below the top-right FPS overlay.
+ const float scale=0.20f;
+ const float step=6.8f;
+ const float sep_gap=cheats.empty()?0.f:3.8f;
+ const float max_w=175.f;
+ const float pad_x=5.f, pad_y=3.f;
+ float max_line_w=0.f;
+ std::vector<float> line_s(lines.size(),scale), line_w(lines.size(),0.f);
+ for(size_t i=0;i<lines.size();++i){
+  const float rw=cv_menu_text::raster(lines[i].text,9).width;
+  const float s=(rw*scale>max_w)?(max_w/rw):scale;
+  line_s[i]=s;
+  line_w[i]=rw*s;
+  if(line_w[i]>max_line_w)max_line_w=line_w[i];
+ }
+ const float box_w=max_line_w+pad_x*2.f;
+ const float box_h=float(lines.size())*step+sep_gap+pad_y*2.f;
+ const float box_x=right_edge-box_w;
+ const float box_y=438.f-box_h;
+ const float bdr=0.9f;
+ constexpr uint32_t kBg  = 0xCC0D0E12u; // matches Skins button dark translucent panel
+ constexpr uint32_t kBdr = 0xCC9E8654u; // matches Skins button thin gold border
+ batch.quads.push_back({box_x,box_y,box_w,box_h,kBg,0});
+ batch.quads.push_back({box_x,box_y,box_w,bdr,kBdr,0});
+ batch.quads.push_back({box_x,box_y+box_h-bdr,box_w,bdr,kBdr,0});
+ batch.quads.push_back({box_x,box_y,bdr,box_h,kBdr,0});
+ batch.quads.push_back({box_x+box_w-bdr,box_y,bdr,box_h,kBdr,0});
+
+ const float text_right=box_x+box_w-pad_x;
+ float y_cur=box_y+pad_y-1.f;
+ for(size_t i=0;i<lines.size();++i){
+  if(i==cheat_sep_idx){
+   batch.quads.push_back({box_x+pad_x,y_cur+2.5f,box_w-pad_x*2.f,0.75f,0x88FF4A4Au,0});
+   y_cur+=sep_gap;
+  }
+  const float x=text_right-line_w[i];
+  batch.text(lines[i].text,x,y_cur,lines[i].color,line_s[i],false,max_w,9);
+  y_cur+=step;
+ }
+}
+
+void draw_title_skins_button(const ppu_context* caller,float bx,bool hovered,bool with_status){
+ const bool pt=(cv_launcher_language()==0);
+ cv_recomp_screen::button(pt?0:1,tab_hint_kind(),pt?L"APAR\u00caNCIA / SKINS":L"APPEARANCE / SKINS",hovered,static_cast<HWND>(rsx_d3d12_window()));
  TextBatch batch;
  batch.quads.push_back(cv_recomp_screen::button_quad(bx,446.f,148.f,148.f*cv_recomp_ui::BH/cv_recomp_ui::BW));
+ if(with_status)append_title_status_footer(batch);
+ batch.submit(caller);
+}
+
+void draw_title_status_only(const ppu_context* caller){
+ TextBatch batch;
+ append_title_status_footer(batch);
  batch.submit(caller);
 }
 
@@ -805,6 +1122,8 @@ void draw_title_skins_panel(const ppu_context* caller){
 }
 }
 
+static bool blue_dialog_open();
+
 extern "C" void cv_appearance_title_frame(ppu_context* ctx, bool title_ready){
  // The launcher in front does not close the skins: they stay as they are, without input, until the game is in front again.
  if(!enabled()||pc_open||(cv_port_modal::mask()&~unsigned(cv_port_modal::LAUNCHER))!=0){
@@ -812,15 +1131,26 @@ extern "C" void cv_appearance_title_frame(ppu_context* ctx, bool title_ready){
   if(title_hint_drawn){cv_recomp_screen::close();rsx_d3d12_set_ui_quads(nullptr,0);title_hint_drawn=false;}
   return;
  }
- if(!title_ready){
+ const uint32_t ts = title_ready ? vm_read32(CV_TITLE_STATE) : 0u;
+ const bool list_open = title_ready && (ts == 0xFu);
+ const bool status_screen = title_ready && (ts == 0xAu || ts == 0xFu || ts == 0x12u) && !blue_dialog_open();
+ if(!list_open){
   if(title_skins_open)close_title_skins(ctx,true,false);
-  if(title_hint_drawn){cv_recomp_screen::close();rsx_d3d12_set_ui_quads(nullptr,0);title_hint_drawn=false;}
   title_tab_prev=title_mouse_prev=title_north_prev=false;title_since=0;
+  if(status_screen){
+   draw_title_status_only(ctx);
+   title_hint_drawn=true;
+  } else if(title_hint_drawn){
+   cv_recomp_screen::close();rsx_d3d12_set_ui_quads(nullptr,0);title_hint_drawn=false;
+  }
   return;
  }
  // The title is up for a moment before its opening fade: the button waits until it stays.
  if(!title_since)title_since=GetTickCount64();
- if(!title_skins_open&&GetTickCount64()-title_since<400)return;
+ if(!title_skins_open&&GetTickCount64()-title_since<400){
+  if(status_screen){draw_title_status_only(ctx);title_hint_drawn=true;}
+  return;
+ }
  const HWND gw=static_cast<HWND>(rsx_d3d12_window());
  const bool front=(!gw||GetForegroundWindow()==gw);
  // Poll physical controllers for Y/Triangle (open) and navigation when open
@@ -869,6 +1199,7 @@ extern "C" void cv_appearance_title_frame(ppu_context* ctx, bool title_ready){
  if(!title_skins_open){
   if(tab_edge||north_edge||clicked){
    title_skins_open=true;
+   title_skins_mouse.reset();
    cv_recomp_screen::open();
    title_hint_drawn=false;
    pc_tab=3;pc_row=0;
@@ -880,7 +1211,7 @@ extern "C" void cv_appearance_title_frame(ppu_context* ctx, bool title_ready){
    draw_title_skins_panel(ctx);
    return;
   }
-  draw_title_skins_button(ctx,bx,hovered);
+  draw_title_skins_button(ctx,bx,hovered,status_screen);
   title_hint_drawn=true;
   return;
  }
@@ -911,7 +1242,7 @@ extern "C" void cv_appearance_title_frame(ppu_context* ctx, bool title_ready){
    if(held(kBackAction))cur_btn|=kCancel;
   }
  }
- const uint32_t input=(cur_btn&~title_prev_btn);
+ uint32_t input=(cur_btn&~title_prev_btn);
  title_prev_btn=cur_btn;
  uint32_t repeat=0;
  const ULONGLONG now=GetTickCount64();
@@ -923,6 +1254,10 @@ extern "C" void cv_appearance_title_frame(ppu_context* ctx, bool title_ready){
   repeat=cur_dir;
   title_dir_last=now;
  }
+ {
+  int dummy_tab=0;
+  recomp_panel_mouse(ctx, true, title_skins_mouse, dummy_tab, input, repeat);
+ }
 
  if((input&kCancel)||((input&kConfirm)&&pc_row==4)){
   close_title_skins(ctx,true,true);
@@ -930,6 +1265,522 @@ extern "C" void cv_appearance_title_frame(ppu_context* ctx, bool title_ready){
  }
  appearance_input(ctx,input,repeat);
  draw_title_skins_panel(ctx);
+}
+
+extern "C" void cv_blue_dialog_mouse(int button_count, int cur_choice);
+extern "C" void cv_notice_dialog_track(uint32_t unit, uint32_t pane, uint32_t settings, int button_count);
+static std::atomic<ULONGLONG> g_blue_dialog_until{0};
+static uint32_t g_notice_unit = 0, g_notice_pane = 0, g_notice_settings = 0;
+static int g_notice_buttons = 0;
+
+static bool blue_dialog_open() {
+    if (GetTickCount64() < g_blue_dialog_until.load(std::memory_order_relaxed)) return true;
+    if (g_notice_pane >= 0x00100000u && g_notice_pane < 0x60000000u &&
+        g_notice_unit >= 0x00100000u && g_notice_unit < 0x60000000u) {
+        if ((vm_read32(g_notice_pane + 0x34) & 4u) && vm_read32(g_notice_unit + 0x54) == 0) return true;
+    }
+    return false;
+}
+
+extern "C" void cv_notice_dialog_track(uint32_t unit, uint32_t pane, uint32_t settings, int button_count) {
+    g_notice_unit = unit;
+    g_notice_pane = pane;
+    g_notice_settings = settings;
+    g_notice_buttons = button_count;
+}
+
+extern "C" void cv_blue_dialog_mouse(int button_count, int cur_choice) {
+    if (!enabled() || pc_open || title_skins_open || cv_port_modal::mask() != 0) return;
+    const ULONGLONG now = GetTickCount64();
+    g_blue_dialog_until.store(now + 120, std::memory_order_relaxed);
+
+    static bool dlg_prev_l = false, dlg_prev_r = false;
+    static float dlg_prev_vx = -9999.f, dlg_prev_vy = -9999.f;
+    static ULONGLONG dlg_nav_ms = 0, dlg_last_call_ms = 0;
+    static bool dlg_pending_confirm = false;
+    static int dlg_pending_target = 0;
+    static int dlg_want_row = -1;
+
+    if (now - dlg_last_call_ms > 250) {
+        // Fresh dialog opened: reset edge state so the click that opened it never fires into it
+        dlg_prev_l = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+        dlg_prev_r = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+        dlg_pending_confirm = false;
+        dlg_want_row = -1;
+        dlg_nav_ms = now;
+    }
+    dlg_last_call_ms = now;
+
+    float vx = 0.f, vy = 0.f; bool front = false;
+    const bool in_win = mouse_virtual(vx, vy, front);
+    const bool l_down = front && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    const bool r_down = front && (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+    const bool l_edge = l_down && !dlg_prev_l;
+    const bool r_edge = r_down && !dlg_prev_r;
+    dlg_prev_l = l_down; dlg_prev_r = r_down;
+
+    constexpr uint16_t PAD_UP   = 0x0010u;
+    constexpr uint16_t PAD_DOWN = 0x0040u;
+#ifdef CV_REGION_JP
+    constexpr uint16_t PAD_CONFIRM = 0x2000u;
+    constexpr uint16_t PAD_CANCEL  = 0x4000u;
+#else
+    constexpr uint16_t PAD_CONFIRM = 0x4000u;
+    constexpr uint16_t PAD_CANCEL  = 0x2000u;
+#endif
+
+    if (dlg_pending_confirm) {
+        if (cur_choice == dlg_pending_target || now - dlg_nav_ms > 120) {
+            dlg_pending_confirm = false;
+            pad_mouse_pulse(PAD_CONFIRM, 55);
+        }
+        return;
+    }
+
+    if (!front || !in_win) return;
+    const bool moved = (std::fabs(vx - dlg_prev_vx) > 1.0f || std::fabs(vy - dlg_prev_vy) > 1.0f);
+    dlg_prev_vx = vx; dlg_prev_vy = vy;
+
+    if (button_count == 1) {
+        // Single-button OK dialog (e.g. Autosave notice: OK at vy ~ 347..363)
+        if (l_edge && vx >= 150.f && vx <= 490.f && vy >= 325.f && vy <= 390.f) {
+            pad_mouse_pulse(PAD_CONFIRM, 55);
+        } else if (r_edge) {
+            pad_mouse_pulse(PAD_CONFIRM, 55);
+        }
+        return;
+    }
+
+    if (button_count == 2) {
+        // Two-button Yes/No dialog (aligned directly over NORMAL vy~322 and EASY vy~354; midpoint 338)
+        if (r_edge) {
+            pad_mouse_pulse(PAD_CANCEL, 55);
+            return;
+        }
+        int hover_row = -1;
+        if (vx >= 150.f && vx <= 490.f) {
+            if (vy >= 292.f && vy < 328.f) hover_row = 0;
+            else if (vy >= 328.f && vy <= 380.f) hover_row = 1;
+        }
+        if (moved) dlg_want_row = hover_row;
+        if (dlg_want_row >= 0) {
+            if (cur_choice == dlg_want_row) {
+                dlg_want_row = -1;
+            } else if (now - dlg_nav_ms > 110) {
+                dlg_nav_ms = now;
+                pad_mouse_pulse(dlg_want_row == 0 ? PAD_UP : PAD_DOWN, 55);
+            }
+        }
+        if (hover_row >= 0 && l_edge) {
+            dlg_want_row = -1;
+            if (cur_choice == hover_row) {
+                pad_mouse_pulse(PAD_CONFIRM, 55);
+            } else {
+                dlg_nav_ms = now;
+                dlg_pending_confirm = true;
+                dlg_pending_target = hover_row;
+                pad_mouse_pulse(hover_row == 0 ? PAD_UP : PAD_DOWN, 50);
+            }
+        }
+    }
+}
+
+// Mouse support for Title Screen (PRESS START, Main Menu, MODE SELECT), OPTION sub-screens
+// (MONITOR TUNING and SCREEN SETTINGS), and Battle Game (PLAYER SELECT and VIEW SELECT).
+// Runs once per frame from TEST_FRAME().
+extern "C" void cv_menu_mouse_frame(ppu_context* ctx, bool title_ready, bool gameplay, uint32_t state_base) {
+    // Active Autosave / Save / Ending notice dialog (tracked from CV_SCENE_FN_NOTICE until confirmed or closed)
+    if (g_notice_pane >= 0x00100000u && g_notice_pane < 0x60000000u &&
+        g_notice_unit >= 0x00100000u && g_notice_unit < 0x60000000u) {
+        const uint32_t ts = title_ready ? vm_read32(CV_TITLE_STATE) : 0u;
+        const bool in_title_menus = (ts == 0xFu || ts == 0x12u);
+        const uint32_t pf = vm_read32(g_notice_pane + 0x34);
+        const uint32_t done = vm_read32(g_notice_unit + 0x54);
+        if (!in_title_menus && (pf & 4u) && done == 0) {
+            const int cur = (g_notice_buttons == 2 && g_notice_settings >= 0x00100000u && g_notice_settings < 0x60000000u)
+                ? int(vm_read16(g_notice_settings + 0x14)) : 0;
+            cv_blue_dialog_mouse(g_notice_buttons, cur);
+            pad_mouse_hold(0);
+            return;
+        } else {
+            g_notice_unit = g_notice_pane = g_notice_settings = 0;
+            g_notice_buttons = 0;
+        }
+    }
+    // Active Ending / Ranking / Reset blue dialog (CV_SCREEN_SETTINGS_PTR - 0xA0, verified JP/US/EU)
+    {
+        const uint32_t edlg = vm_read32(CV_SCREEN_SETTINGS_PTR - 0xA0u);
+        if (edlg >= 0x00100000u && edlg < 0x60000000u) {
+            const uint32_t epane = vm_read32(edlg + 0x40);
+            const uint32_t est = vm_read32(edlg + 0x30);
+            if (epane >= 0x00100000u && epane < 0x60000000u && est == 1) {
+                const uint32_t ekind = vm_read32(edlg + 0x38); // 0 or 2 = Yes/No, 1 = OK
+                const int ecur = int(vm_read32(edlg + 0x34));
+                cv_blue_dialog_mouse(ekind == 1 ? 1 : 2, ecur);
+                pad_mouse_hold(0);
+                return;
+            }
+        }
+    }
+    if (!enabled() || gameplay || pc_open || title_skins_open || cv_port_modal::mask() != 0 ||
+        GetTickCount64() < g_blue_dialog_until.load(std::memory_order_relaxed)) {
+        if (gameplay) option_session_active = false;
+        pad_mouse_hold(0);
+        return;
+    }
+
+    static bool prev_l = false, prev_r = false;
+    static float prev_vx = -9999.f, prev_vy = -9999.f;
+    static bool screen_drag = false;
+    static bool pending_screen_exit = false;
+    static ULONGLONG last_nav_ms = 0;
+
+    float vx = 0.f, vy = 0.f; bool front = false;
+    const bool in_win = mouse_virtual(vx, vy, front);
+    const bool l_down = front && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    const bool r_down = front && (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+    const bool l_edge = l_down && !prev_l;
+    const bool r_edge = r_down && !prev_r;
+    prev_l = l_down; prev_r = r_down;
+    if (!l_down) screen_drag = false;
+
+    const bool moved = in_win && (std::fabs(vx - prev_vx) > 1.5f || std::fabs(vy - prev_vy) > 1.5f);
+    if (in_win) { prev_vx = vx; prev_vy = vy; }
+
+    constexpr uint16_t PAD_SELECT = 0x0001u;
+    constexpr uint16_t PAD_START  = 0x0008u;
+    constexpr uint16_t PAD_UP     = 0x0010u;
+    constexpr uint16_t PAD_RIGHT  = 0x0020u;
+    constexpr uint16_t PAD_DOWN   = 0x0040u;
+    constexpr uint16_t PAD_LEFT   = 0x0080u;
+#ifdef CV_REGION_JP
+    constexpr uint16_t PAD_CONFIRM = 0x2000u; /* Circle */
+    constexpr uint16_t PAD_CANCEL  = 0x4000u; /* Cross */
+#else
+    constexpr uint16_t PAD_CONFIRM = 0x4000u; /* Cross */
+    constexpr uint16_t PAD_CANCEL  = 0x2000u; /* Circle */
+#endif
+
+    // 1. OPTION sub-screens: MONITOR TUNING (kScreen == 3) and SCREEN SETTINGS (kScreen == 2)
+    if (option_session_active) {
+        const uint32_t scr = vm_read32(kScreen);
+        if (scr == 0xFFFFFFFFu) {
+            option_session_active = false;
+            pending_screen_exit = false;
+            screen_drag = false;
+            pad_mouse_hold(0);
+        } else if (scr == 3) {
+            // MONITOR TUNING: any mouse click exits cleanly
+            pad_mouse_hold(0);
+            if (front && (l_edge || r_edge)) {
+                pad_mouse_pulse(PAD_CONFIRM | PAD_CANCEL, 50);
+            }
+            return;
+        } else if (scr == 2) {
+            // SCREEN SETTINGS: drag the - ... + horizontal gauge, hover/click EXIT, right-click back
+            const uint32_t unit = vm_read32(CV_SCREEN_SETTINGS_PTR);
+            if (unit >= 0x00100000u && unit < 0x60000000u) {
+                const uint8_t focus = vm_read8(unit + 0x50); // 0 = gauge, 1 = EXIT
+                const uint32_t val = vm_read32(unit + 0x34); // 0 .. 20
+                const ULONGLONG now = GetTickCount64();
+
+                if (pending_screen_exit) {
+                    if (focus == 1) {
+                        pending_screen_exit = false;
+                        pad_mouse_pulse(PAD_CONFIRM, 55);
+                    } else if (now - last_nav_ms > 90) {
+                        last_nav_ms = now;
+                        pad_mouse_pulse(PAD_DOWN, 45);
+                    }
+                    pad_mouse_hold(0);
+                    return;
+                }
+
+                if (front && r_edge) {
+                    pad_mouse_hold(0);
+                    pad_mouse_pulse(PAD_CANCEL, 55);
+                    return;
+                }
+
+                const bool on_bar = in_win && vx >= 135.f && vx <= 505.f && vy >= 165.f && vy <= 222.f;
+                const bool on_exit = in_win && vx >= 250.f && vx <= 390.f && vy >= 372.f && vy <= 422.f;
+
+                if (l_edge && on_bar) screen_drag = true;
+
+                if (screen_drag && l_down && in_win) {
+                    const float t = std::clamp((vx - 159.f) / (481.f - 159.f), 0.f, 1.f);
+                    // 0 = + (full screen, right), 20 = - (smallest, left)
+                    const uint32_t target = uint32_t(std::clamp(int(std::lround((1.f - t) * 20.f)), 0, 20));
+                    if (focus != 0 && now - last_nav_ms > 80) {
+                        last_nav_ms = now;
+                        pad_mouse_pulse(PAD_UP, 45);
+                    }
+                    if (val != target) {
+                        vm_write32(unit + 0x34, target);
+                        const uint32_t panel = vm_read32(unit + 0x5C);
+                        if (panel >= 0x00100000u && panel < 0x60000000u && vm_read32(panel + 0x50) != 0) {
+                            const float f = float(target);
+                            uint32_t bits = 0;
+                            std::memcpy(&bits, &f, 4);
+                            vm_write32(panel + 0x34, bits);
+                        }
+                        sound(ctx, 2);
+                    }
+                    pad_mouse_hold(0);
+                    return;
+                }
+
+                pad_mouse_hold(0);
+                if (on_exit) {
+                    if (moved && focus == 0 && now - last_nav_ms > 90) {
+                        last_nav_ms = now;
+                        pad_mouse_pulse(PAD_DOWN, 45);
+                    }
+                    if (l_edge) {
+                        if (focus == 1) {
+                            pad_mouse_pulse(PAD_CONFIRM, 55);
+                        } else {
+                            pending_screen_exit = true;
+                            last_nav_ms = now;
+                            pad_mouse_pulse(PAD_DOWN, 45);
+                        }
+                    }
+                } else if (on_bar && moved && focus == 1 && now - last_nav_ms > 90) {
+                    last_nav_ms = now;
+                    pad_mouse_pulse(PAD_UP, 45);
+                }
+                return;
+            }
+            pad_mouse_hold(0);
+            return;
+        } else {
+            pending_screen_exit = false;
+            screen_drag = false;
+            pad_mouse_hold(0);
+            return;
+        }
+    }
+
+    pending_screen_exit = false;
+    pad_mouse_hold(0);
+
+    // 2. Battle Game PLAYER SELECT & VIEW SELECT (room rm_532: area 5, room 0x32)
+    static bool in_battle_prev = false;
+    static int battle_stage = 0; // 0 = PLAYER SELECT, 1 = VIEW SELECT
+    static int battle_view_sel = 0; // 0 = THIRD PERSON, 1 = FIRST PERSON
+    static uint32_t battle_prev_pressed = 0;
+    static ULONGLONG battle_entered_ms = 0, battle_stage_ms = 0, battle_nav_ms = 0;
+    static bool pending_battle_confirm = false;
+
+    const bool in_battle_select = (!title_ready && state_base >= 0x00100000u &&
+        vm_read8(state_base + 0x95) == 5 && vm_read8(state_base + 0x96) == 0x32);
+    if (in_battle_select) {
+        const ULONGLONG now = GetTickCount64();
+        if (!in_battle_prev) {
+            in_battle_prev = true;
+            battle_stage = 0;
+            battle_view_sel = 0;
+            battle_prev_pressed = 0xFFFFFFFFu;
+            battle_entered_ms = battle_stage_ms = now;
+            pending_battle_confirm = false;
+        }
+        const uint32_t pressed = vm_read32(state_base + 0x1B0C8);
+        const uint32_t p_edge = pressed & ~battle_prev_pressed;
+        battle_prev_pressed = pressed;
+
+        if (now - battle_entered_ms > 450) {
+            if (battle_stage == 0) {
+                if (p_edge & 0x0800u) { // CONFIRM -> VIEW SELECT
+                    battle_stage = 1;
+                    battle_view_sel = 0;
+                    battle_stage_ms = now;
+                }
+            } else {
+                if (p_edge & 0x1000u) { // CANCEL -> PLAYER SELECT
+                    battle_stage = 0;
+                    battle_stage_ms = now;
+                    pending_battle_confirm = false;
+                } else if ((p_edge & 0x000Cu) && now - battle_stage_ms > 650 && now - battle_nav_ms > 250) {
+                    // Keyboard/controller LEFT or RIGHT toggles THIRD PERSON (0) <-> FIRST PERSON (1)
+                    battle_view_sel ^= 1;
+                }
+            }
+        }
+
+        if (pending_battle_confirm && battle_stage == 1) {
+            if (now - battle_nav_ms > 120) {
+                pending_battle_confirm = false;
+                pad_mouse_pulse(PAD_CONFIRM, 55);
+            }
+            return;
+        }
+
+        const ULONGLONG stage_wait = (battle_stage == 1) ? 650 : 250;
+        if (!front || !in_win || now - battle_entered_ms <= 450 || now - battle_stage_ms <= stage_wait) return;
+
+        if (r_edge) {
+            pad_mouse_pulse(PAD_CANCEL, 55);
+            return;
+        }
+
+        if (battle_stage == 0) {
+            // PLAYER SELECT: green < / > arrows switch character, center card confirms
+            if (l_edge) {
+                if (vx >= 30.f && vx <= 120.f && vy >= 210.f && vy <= 300.f) {
+                    pad_mouse_pulse(PAD_LEFT, 55);
+                } else if (vx >= 525.f && vx <= 615.f && vy >= 210.f && vy <= 300.f) {
+                    pad_mouse_pulse(PAD_RIGHT, 55);
+                } else if (vx >= 170.f && vx <= 470.f && vy >= 65.f && vy <= 455.f) {
+                    pad_mouse_pulse(PAD_CONFIRM, 55);
+                }
+            }
+        } else {
+            // VIEW SELECT: hover left (THIRD PERSON) / right (FIRST PERSON), click confirms
+            int hover_side = -1;
+            if (vy >= 95.f && vy <= 420.f) {
+                if (vx >= 35.f && vx <= 315.f) hover_side = 0;
+                else if (vx >= 325.f && vx <= 605.f) hover_side = 1;
+            }
+            if (hover_side >= 0) {
+                if (moved && battle_view_sel != hover_side && now - battle_nav_ms > 140) {
+                    battle_view_sel = hover_side;
+                    battle_nav_ms = now;
+                    pad_mouse_pulse(hover_side == 0 ? PAD_LEFT : PAD_RIGHT, 50);
+                }
+                if (l_edge) {
+                    if (battle_view_sel == hover_side) {
+                        pad_mouse_pulse(PAD_CONFIRM, 55);
+                    } else {
+                        battle_view_sel = hover_side;
+                        battle_nav_ms = now;
+                        pending_battle_confirm = true;
+                        pad_mouse_pulse(hover_side == 0 ? PAD_LEFT : PAD_RIGHT, 50);
+                    }
+                }
+            }
+        }
+        return;
+    }
+    in_battle_prev = false;
+    pending_battle_confirm = false;
+
+    // 2b. HOW TO PLAY (task bit 24 in state_base+0x64):
+    //     top-left/top-right green arrows flip pages 1..6, right-click exits.
+    if (!gameplay && state_base >= 0x00100000u && (vm_read32(state_base + 0x64) & 0x01000000u) != 0) {
+        if (!front || !in_win) return;
+        if (r_edge) {
+            pad_mouse_pulse(PAD_CANCEL, 55);
+            return;
+        }
+        if (l_edge && vy >= 15.f && vy <= 80.f) {
+            if (vx >= 60.f && vx <= 120.f) {
+                pad_mouse_pulse(PAD_LEFT, 55);
+            } else if (vx >= 510.f && vx <= 570.f) {
+                pad_mouse_pulse(PAD_RIGHT, 55);
+            }
+        }
+        return;
+    }
+
+    // 2c. CREDITS (task bit 25 in state_base+0x64):
+    //     right-click sends SELECT to skip credits and return to the title menu.
+    if (!gameplay && state_base >= 0x00100000u && (vm_read32(state_base + 0x64) & 0x02000000u) != 0) {
+        if (front && in_win && r_edge) {
+            pad_mouse_pulse(PAD_SELECT, 55);
+        }
+        return;
+    }
+
+    // 3. Ending Rank Screen (CONGRATULATIONS!!) and its PSN/Save blue dialogs:
+    //    UP/DOWN never wrap in 2-button dialogs and are no-ops on the rank screen / OK dialog.
+    if (!title_ready && !in_battle_select && vm_read8(CV_SRT_SCREEN) == 4 && front && in_win) {
+        static int end_hover_row = -1;
+        static ULONGLONG end_nav_ms = 0;
+        const ULONGLONG now = GetTickCount64();
+        int hover_row = -1;
+        if (vx >= 150.f && vx <= 490.f) {
+            if (vy >= 292.f && vy < 328.f) hover_row = 0;
+            else if (vy >= 328.f && vy <= 380.f) hover_row = 1;
+        }
+        if (moved && hover_row >= 0 && hover_row != end_hover_row && now - end_nav_ms > 90) {
+            end_hover_row = hover_row;
+            end_nav_ms = now;
+            pad_mouse_pulse(hover_row == 0 ? PAD_UP : PAD_DOWN, 50);
+        }
+        if (r_edge) {
+            pad_mouse_pulse(PAD_CANCEL, 55);
+        } else if (l_edge) {
+            if (hover_row >= 0 && hover_row != end_hover_row) {
+                end_hover_row = hover_row;
+                pad_mouse_pulse(hover_row == 0 ? PAD_UP : PAD_DOWN, 50);
+            }
+            pad_mouse_pulse(PAD_CONFIRM, 55);
+        }
+        return;
+    }
+
+    // 4. Title Screen: PRESS START (0xA), Main Menu List (0xF), MODE SELECT (0x12)
+    if (!title_ready || !front || !in_win) return;
+    const uint32_t state = vm_read32(CV_TITLE_STATE);
+    const uint32_t base = CV_TITLE_STATE - 4u;
+
+    if (state == 0xAu) {
+        // PRESS START
+        if (l_edge) pad_mouse_pulse(PAD_START | PAD_CONFIRM, 55);
+        return;
+    }
+
+    if (state == 0xFu) {
+        // Main Title Menu List (LOAD GAME, NEW GAME, BATTLE GAME, LEADERBOARDS, HOW TO PLAY, OPTION, CREDITS)
+        // Ignore clicks on the bottom-left APPEARANCE / SKINS button
+        const HWND gw = static_cast<HWND>(rsx_d3d12_window());
+        float bx = 10.f;
+        if (gw && IsWindow(gw)) {
+            RECT cr{};
+            if (GetClientRect(gw, &cr) && cr.bottom > 0) {
+                const float left_edge = 320.f - (float(cr.right) * 0.5f) * 480.f / float(cr.bottom);
+                bx = (std::min)(10.f, left_edge + 10.f);
+            }
+        }
+        if (vx >= bx && vx <= bx + 148.f && vy >= 446.f && vy <= 469.f) return;
+
+        if (r_edge) { pad_mouse_pulse(PAD_CANCEL, 55); return; }
+
+        const uint8_t count = vm_read8(base + 0xBF);
+        if (count >= 1 && count <= 8) {
+            const float y0 = (count == 5) ? 256.f : 208.f;
+            const float step = 32.f;
+            if (vx >= 170.f && vx <= 470.f && vy >= y0 && vy < y0 + float(count) * step) {
+                const uint8_t row = uint8_t((vy - y0) / step);
+                if (moved && vm_read8(base + 0xBC) != row) {
+                    vm_write8(base + 0xBC, row);
+                    sound(ctx, 2);
+                }
+                if (l_edge) {
+                    vm_write8(base + 0xBC, row);
+                    pad_mouse_pulse(PAD_CONFIRM, 55);
+                }
+            }
+        }
+        return;
+    }
+
+    if (state == 0x12u) {
+        // MODE SELECT (NORMAL, EASY, VERY EASY)
+        if (r_edge) { pad_mouse_pulse(PAD_CANCEL, 55); return; }
+        constexpr float y0 = 307.f, step = 32.f;
+        if (vx >= 185.f && vx <= 455.f && vy >= y0 && vy < y0 + 3.f * step) {
+            const uint8_t row = uint8_t((vy - y0) / step);
+            if (moved && vm_read8(base + 0xBD) != row) {
+                vm_write8(base + 0xBD, row);
+                sound(ctx, 2);
+            }
+            if (l_edge) {
+                vm_write8(base + 0xBD, row);
+                pad_mouse_pulse(PAD_CONFIRM, 55);
+            }
+        }
+    }
 }
 
 extern "C" int cv_native_pc_menu_selftest(void) {
