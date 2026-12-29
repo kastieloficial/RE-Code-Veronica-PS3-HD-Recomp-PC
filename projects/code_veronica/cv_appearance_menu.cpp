@@ -1567,10 +1567,10 @@ extern "C" void cv_menu_mouse_frame(ppu_context* ctx, bool title_ready, bool gam
     // 2. Battle Game PLAYER SELECT & VIEW SELECT (room rm_532: area 5, room 0x32)
     static bool in_battle_prev = false;
     static int battle_stage = 0; // 0 = PLAYER SELECT, 1 = VIEW SELECT
-    static int battle_view_sel = 0; // 0 = THIRD PERSON, 1 = FIRST PERSON
     static uint32_t battle_prev_pressed = 0;
     static ULONGLONG battle_entered_ms = 0, battle_stage_ms = 0, battle_nav_ms = 0;
     static bool pending_battle_confirm = false;
+    static bool battle_mouse_hover_armed = false;
 
     const bool in_battle_select = (!title_ready && state_base >= 0x00100000u &&
         vm_read8(state_base + 0x95) == 5 && vm_read8(state_base + 0x96) == 0x32);
@@ -1579,10 +1579,10 @@ extern "C" void cv_menu_mouse_frame(ppu_context* ctx, bool title_ready, bool gam
         if (!in_battle_prev) {
             in_battle_prev = true;
             battle_stage = 0;
-            battle_view_sel = 0;
             battle_prev_pressed = 0xFFFFFFFFu;
             battle_entered_ms = battle_stage_ms = now;
             pending_battle_confirm = false;
+            battle_mouse_hover_armed = false;
         }
         const uint32_t pressed = vm_read32(state_base + 0x1B0C8);
         const uint32_t p_edge = pressed & ~battle_prev_pressed;
@@ -1592,30 +1592,37 @@ extern "C" void cv_menu_mouse_frame(ppu_context* ctx, bool title_ready, bool gam
             if (battle_stage == 0) {
                 if (p_edge & 0x0800u) { // CONFIRM -> VIEW SELECT
                     battle_stage = 1;
-                    battle_view_sel = 0;
                     battle_stage_ms = now;
+                    battle_mouse_hover_armed = false;
                 }
             } else {
                 if (p_edge & 0x1000u) { // CANCEL -> PLAYER SELECT
                     battle_stage = 0;
                     battle_stage_ms = now;
                     pending_battle_confirm = false;
-                } else if ((p_edge & 0x000Cu) && now - battle_stage_ms > 650 && now - battle_nav_ms > 250) {
-                    // Keyboard/controller LEFT or RIGHT toggles THIRD PERSON (0) <-> FIRST PERSON (1)
-                    battle_view_sel ^= 1;
+                    battle_mouse_hover_armed = false;
+                } else if ((p_edge & 0x000Cu) && now - battle_nav_ms > 120) {
+                    // Keyboard/controller navigation: disarm hover until mouse moves again
+                    battle_mouse_hover_armed = false;
                 }
             }
         }
 
+        // Real hardware cursor state in rm_532 VIEW SELECT (identical across JP/US/EU):
+        // state_base+0x78 byte: bit 0x80 = 0 (THIRD PERSON) / 1 (FIRST PERSON), bit 0x20 = animating.
+        const uint8_t f78 = vm_read8(state_base + 0x78);
+        const int real_view_sel = (f78 & 0x80u) ? 1 : 0;
+        const bool view_anim = (f78 & 0x20u) != 0;
+
         if (pending_battle_confirm && battle_stage == 1) {
-            if (now - battle_nav_ms > 120) {
+            if (!view_anim && now - battle_nav_ms > 60) {
                 pending_battle_confirm = false;
                 pad_mouse_pulse(PAD_CONFIRM, 55);
             }
             return;
         }
 
-        const ULONGLONG stage_wait = (battle_stage == 1) ? 650 : 250;
+        const ULONGLONG stage_wait = (battle_stage == 1) ? 450 : 250;
         if (!front || !in_win || now - battle_entered_ms <= 450 || now - battle_stage_ms <= stage_wait) return;
 
         if (r_edge) {
@@ -1635,23 +1642,22 @@ extern "C" void cv_menu_mouse_frame(ppu_context* ctx, bool title_ready, bool gam
                 }
             }
         } else {
-            // VIEW SELECT: hover left (THIRD PERSON) / right (FIRST PERSON), click confirms
+            // VIEW SELECT: read real selection from state_base+0x78 (0x80 bit), never desyncs
+            if (moved) battle_mouse_hover_armed = true;
             int hover_side = -1;
-            if (vy >= 95.f && vy <= 420.f) {
-                if (vx >= 35.f && vx <= 315.f) hover_side = 0;
-                else if (vx >= 325.f && vx <= 605.f) hover_side = 1;
+            if (vy >= 95.f && vy <= 430.f) {
+                if (vx >= 15.f && vx <= 316.f) hover_side = 0;
+                else if (vx >= 324.f && vx <= 625.f) hover_side = 1;
             }
             if (hover_side >= 0) {
-                if (moved && battle_view_sel != hover_side && now - battle_nav_ms > 140) {
-                    battle_view_sel = hover_side;
+                if (battle_mouse_hover_armed && real_view_sel != hover_side && !view_anim && now - battle_nav_ms > 65) {
                     battle_nav_ms = now;
                     pad_mouse_pulse(hover_side == 0 ? PAD_LEFT : PAD_RIGHT, 50);
                 }
                 if (l_edge) {
-                    if (battle_view_sel == hover_side) {
+                    if (real_view_sel == hover_side && !view_anim) {
                         pad_mouse_pulse(PAD_CONFIRM, 55);
-                    } else {
-                        battle_view_sel = hover_side;
+                    } else if (real_view_sel != hover_side) {
                         battle_nav_ms = now;
                         pending_battle_confirm = true;
                         pad_mouse_pulse(hover_side == 0 ? PAD_LEFT : PAD_RIGHT, 50);
@@ -1663,6 +1669,7 @@ extern "C" void cv_menu_mouse_frame(ppu_context* ctx, bool title_ready, bool gam
     }
     in_battle_prev = false;
     pending_battle_confirm = false;
+    battle_mouse_hover_armed = false;
 
     // 2b. HOW TO PLAY (task bit 24 in state_base+0x64):
     //     top-left/top-right green arrows flip pages 1..6, right-click exits.
