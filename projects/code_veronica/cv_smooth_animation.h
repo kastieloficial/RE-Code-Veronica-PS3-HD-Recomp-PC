@@ -13,9 +13,10 @@ bool native_scene_ready() {
     // Rebuilding the 3D scene via 000155D0 would free their 2D text/sprite lists.
     if(vm_read16(system+0x2A6D6)!=0 || vm_read32(system+0x2A6D8)!=0 || vm_read8(system+0x1B108)==4)return false;
     // The game's 2D screen fader (fade_an at +0x2A5D8, 0..255): keep the native
-    // frame whenever the screen is fading/black so the extra 3D pass never draws
-    // over a cutscene-skip black fade and exposes character model swaps.
-    if(read_float(system+0x2A5D8u)>0.5f)return false;
+    // frame while the screen is fully black (>= 245, e.g. cutscene-skip / model
+    // swaps). Partial room fade-ins/fade-outs (such as connecting staircases
+    // like rm_10C) interpolate smoothly and redraw the 2D fade overlay below.
+    if(read_float(system+0x2A5D8u)>=245.0f)return false;
     const uint32_t tasks=vm_read32(system+0x64)&~vm_read32(system+0x68);
     const uint32_t camera_mode=vm_read32(system+0x74),control=vm_read32(system+0x70);
     // Script command 0012C864 mode 3 sets 0x44 and control bit 4. The
@@ -841,6 +842,11 @@ void render_scene_between_ticks(ppu_context* ctx, unsigned count, double phase) 
             ctx->gpr[31]=CV_SCENE_LETTERBOX_BASE;
             CV_SCENE_FN_LETTERBOX(ctx);drain_scene(ctx);
         }
+    }
+    // 2D screen fade overlay (fade_an at system+0x2A5D8, 0..255): 000155D0
+    // cleared the 2D layer, so redraw the fade quad on rebuilt frames too.
+    if(read_float(system+0x2A5D8u)>0.0f) {
+        CV_SCENE_FN_FADE(ctx);drain_scene(ctx);
     }
     // Room messages and cutscene subtitles: the glyphs the message routine drew
     // in the last logic tick, drawn again with the game's own glyph routine.

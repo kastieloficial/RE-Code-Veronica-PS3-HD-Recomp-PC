@@ -715,6 +715,7 @@ void CV_FN_MENU_COLOR(ppu_context* ctx) {
     CV_OG_MENU_COLOR(ctx);
 }
 static std::atomic<ULONGLONG> g_option_active_until{0};
+static uint32_t g_opt_state_base = 0;
 // Apply mouse interaction to RECOMP SETTINGS (title_mode=false) or Title Skins panel (title_mode=true).
 // Feeds clicks/drags cleanly into tab_change, input, repeat, or direct slider value updates.
 void recomp_panel_mouse(ppu_context* ctx, bool title_mode, RecompMouseState& ms, int& tab_change, uint32_t& input, uint32_t& repeat) {
@@ -842,6 +843,12 @@ void recomp_panel_mouse(ppu_context* ctx, bool title_mode, RecompMouseState& ms,
 void CV_FN_MENU_INPUT(ppu_context* ctx) {
     option_session_active = true;
     g_option_active_until.store(GetTickCount64() + 140, std::memory_order_relaxed);
+    if (g_opt_state_base >= 0x00100000u && g_opt_state_base < 0x60000000u) {
+        const uint32_t tasks = vm_read32(g_opt_state_base + 0x64u);
+        if ((tasks & 0x80u) != 0 && (tasks & 0xCu) == 0 && vm_read8(kCursor + 0x7Du) == 0) {
+            vm_write8(kCursor + 0x7Du, 1);
+        }
+    }
     if(!enabled()) {pad_keyboard_reserve(0,0);rsx_d3d12_set_ui_retained(0);CV_OG_MENU_INPUT(ctx);return;}
     const uint32_t port=uint32_t(ctx->gpr[3]);
     if(port>6) {CV_OG_MENU_INPUT(ctx);return;}
@@ -918,8 +925,12 @@ void CV_FN_MENU_INPUT(ppu_context* ctx) {
             input |= kCancel;
         } else if(in_win && vx>=20.f && vx<=610.f && vy>=155.f && vy<155.f+7.f*31.f) {
             const int row=int((vy-155.f)/31.f);
+            const bool reset_enabled = (vm_read8(kCursor + 0x7Du) != 0);
             const bool moved=(std::fabs(vx-opt_prev_vx)>1.5f || std::fabs(vy-opt_prev_vy)>1.5f);
             opt_prev_vx=vx; opt_prev_vy=vy;
+            if(row==0 && !reset_enabled) {
+                // GAME RESET is natively disabled when OPTION is opened from the Title Screen
+            } else {
             auto select_opt_row=[&](int r, bool play_sfx){
                 if(r==5) {
                     if(!pc_selected || cursor!=5) { pc_selected=true; cursor=5; vm_write32(kCursor,5); if(play_sfx)sound(ctx,2); }
@@ -946,6 +957,7 @@ void CV_FN_MENU_INPUT(ppu_context* ctx) {
                     vm_write32(input_address, vm_read32(input_address) | kConfirm);
                     input |= kConfirm;
                 }
+            }
             }
         }
     }
@@ -1389,6 +1401,7 @@ extern "C" void cv_blue_dialog_mouse(int button_count, int cur_choice) {
 // (MONITOR TUNING and SCREEN SETTINGS), and Battle Game (PLAYER SELECT and VIEW SELECT).
 // Runs once per frame from TEST_FRAME().
 extern "C" void cv_menu_mouse_frame(ppu_context* ctx, bool title_ready, bool gameplay, uint32_t state_base) {
+    g_opt_state_base = state_base;
     // Active Autosave / Save / Ending notice dialog (tracked from CV_SCENE_FN_NOTICE until confirmed or closed)
     if (g_notice_pane >= 0x00100000u && g_notice_pane < 0x60000000u &&
         g_notice_unit >= 0x00100000u && g_notice_unit < 0x60000000u) {
@@ -1422,9 +1435,10 @@ extern "C" void cv_menu_mouse_frame(ppu_context* ctx, bool title_ready, bool gam
             }
         }
     }
-    if (!enabled() || gameplay || pc_open || title_skins_open || cv_port_modal::mask() != 0 ||
+    const bool in_option_dialog = option_session_active && vm_read32(kDialog) != 0;
+    if (!enabled() || (gameplay && !in_option_dialog) || pc_open || title_skins_open || cv_port_modal::mask() != 0 ||
         GetTickCount64() < g_blue_dialog_until.load(std::memory_order_relaxed)) {
-        if (gameplay) option_session_active = false;
+        if (gameplay && !in_option_dialog) option_session_active = false;
         pad_mouse_hold(0);
         return;
     }
@@ -1461,7 +1475,14 @@ extern "C" void cv_menu_mouse_frame(ppu_context* ctx, bool title_ready, bool gam
     constexpr uint16_t PAD_CANCEL  = 0x2000u; /* Circle */
 #endif
 
-    // 1. OPTION sub-screens: MONITOR TUNING (kScreen == 3) and SCREEN SETTINGS (kScreen == 2)
+    // 1. OPTION sub-screens: GAME RESET dialog (kDialog != 0), MONITOR TUNING (kScreen == 3), SCREEN SETTINGS (kScreen == 2)
+    static int gr_hover_row = -1;
+    static ULONGLONG gr_nav_ms = 0;
+    static bool gr_pending_confirm = false;
+    if (!option_session_active || vm_read32(kDialog) == 0) {
+        gr_hover_row = -1;
+        gr_pending_confirm = false;
+    }
     if (option_session_active) {
         const uint32_t scr = vm_read32(kScreen);
         if (scr == 0xFFFFFFFFu) {
@@ -1469,6 +1490,41 @@ extern "C" void cv_menu_mouse_frame(ppu_context* ctx, bool title_ready, bool gam
             pending_screen_exit = false;
             screen_drag = false;
             pad_mouse_hold(0);
+        } else if (vm_read32(kDialog) != 0) {
+            // GAME RESET blue Yes/No confirmation box: UP/DOWN never wrap (starts on row 1 = No)
+            const ULONGLONG now = GetTickCount64();
+            pad_mouse_hold(0);
+            if (gr_pending_confirm) {
+                if (now - gr_nav_ms > 90) {
+                    gr_pending_confirm = false;
+                    pad_mouse_pulse(PAD_CONFIRM, 55);
+                }
+                return;
+            }
+            if (!front || !in_win) return;
+            int hover_row = -1;
+            if (vx >= 150.f && vx <= 490.f) {
+                if (vy >= 292.f && vy < 328.f) hover_row = 0;
+                else if (vy >= 328.f && vy <= 380.f) hover_row = 1;
+            }
+            if (moved && hover_row >= 0 && hover_row != gr_hover_row && now - gr_nav_ms > 80) {
+                gr_hover_row = hover_row;
+                gr_nav_ms = now;
+                pad_mouse_pulse(hover_row == 0 ? PAD_UP : PAD_DOWN, 50);
+            }
+            if (r_edge) {
+                pad_mouse_pulse(PAD_CANCEL, 55);
+            } else if (l_edge && hover_row >= 0) {
+                if (hover_row != gr_hover_row) {
+                    gr_hover_row = hover_row;
+                    gr_nav_ms = now;
+                    gr_pending_confirm = true;
+                    pad_mouse_pulse(hover_row == 0 ? PAD_UP : PAD_DOWN, 50);
+                } else {
+                    pad_mouse_pulse(PAD_CONFIRM, 55);
+                }
+            }
+            return;
         } else if (scr == 3) {
             // MONITOR TUNING: any mouse click exits cleanly
             pad_mouse_hold(0);

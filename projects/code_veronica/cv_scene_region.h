@@ -29,6 +29,7 @@ inline constexpr uint32_t CV_SCENE_PSN_MODE=0x00BAE713;
 // opacity, eased each tick by the routine before it) is above zero. The
 // game calls it with r31 holding the base its globals are read from.
 #define CV_SCENE_FN_LETTERBOX func_0018FFA8
+#define CV_SCENE_FN_FADE      func_0018FBA0
 // Self-destruct countdown and Battle Game clock: the logic tick draws the
 // digits with these (the same as the tick routine that counts down: flag
 // 0x15D at system+0x1A0 hides them, the scale is a float at the address).
@@ -118,6 +119,7 @@ inline constexpr uint32_t CV_SCENE_PSN_MODE=0x00BAE693;
 // opacity, eased each tick by the routine before it) is above zero. The
 // game calls it with r31 holding the base its globals are read from.
 #define CV_SCENE_FN_LETTERBOX func_00190010
+#define CV_SCENE_FN_FADE      func_0018FC08
 // Self-destruct countdown and Battle Game clock: the logic tick draws the
 // digits with these (the same as the tick routine that counts down: flag
 // 0x15D at system+0x1A0 hides them, the scale is a float at the address).
@@ -200,6 +202,7 @@ inline constexpr uint32_t CV_SCENE_PSN_MODE=0x00BBE993;
 // opacity, eased each tick by the routine before it) is above zero. The
 // game calls it with r31 holding the base its globals are read from.
 #define CV_SCENE_FN_LETTERBOX func_001919A8
+#define CV_SCENE_FN_FADE      func_001915A0
 // Self-destruct countdown and Battle Game clock: the logic tick draws the
 // digits with these (the same as the tick routine that counts down: flag
 // 0x15D at system+0x1A0 hides them, the scale is a float at the address).

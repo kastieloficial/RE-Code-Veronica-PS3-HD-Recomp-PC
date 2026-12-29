@@ -184,6 +184,7 @@ s32 cellVdecOpen(const CellVdecType* type, const CellVdecResource* res,
             s_vdec[i].idleEvent=CreateEventA(NULL,TRUE,TRUE,NULL);
             s_vdec[i].worker=CreateThread(NULL,0,vdec_worker,(LPVOID)(uintptr_t)i,0,NULL);
             if(!s_vdec[i].commandEvent||!s_vdec[i].idleEvent||!s_vdec[i].worker){s_vdec[i].in_use=0;return (s32)CELL_VDEC_ERROR_FATAL;}
+            SetThreadPriority(s_vdec[i].worker,THREAD_PRIORITY_ABOVE_NORMAL);
             InterlockedIncrement(&s_vdec_active_count);
             vm_write32((u32)(uintptr_t)handle, (u32)i);
             printf("[cellVdec] Open -> handle=%u\n", i);

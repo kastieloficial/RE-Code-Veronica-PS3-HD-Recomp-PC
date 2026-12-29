@@ -165,13 +165,25 @@ int cv_video_picture(CvVideoDecoder* d,u32 format,u8 alpha,u8* dst)
  int w=f->width,h=f->height;uint8_t* planes[4]={dst,NULL,NULL,NULL};int stride[4]={w*4,0,0,0};
  if(format==2)stride[0]=w*2;
  if(format==3){stride[0]=w;stride[1]=stride[2]=(w+1)/2;planes[1]=dst+w*h;planes[2]=planes[1]+stride[1]*((h+1)/2);}
- if(!d->scaler || d->scaler_w!=w || d->scaler_h!=h || d->scaler_fmt!=f->format || d->scaler_out!=format){
-   if(d->scaler)f_sws_freeContext(d->scaler);
-   d->scaler=f_sws_getContext(w,h,f->format,w,h,fmt[format],SWS_BILINEAR,NULL,NULL,NULL);
-   d->scaler_w=w;d->scaler_h=h;d->scaler_fmt=f->format;d->scaler_out=format;
+ if(format==3&&(f->format==AV_PIX_FMT_YUV420P||f->format==AV_PIX_FMT_YUVJ420P)){
+   /* Fast path: frame is already YUV420P at target dimensions — copy planes directly, bypassing sws_scale. */
+   const int ph[3]={h,(h+1)/2,(h+1)/2};
+   for(int p=0;p<3;p++){
+     if(f->linesize[p]==stride[p]){
+       memcpy(planes[p],f->data[p],(size_t)stride[p]*(size_t)ph[p]);
+     } else {
+       for(int y=0;y<ph[p];y++)memcpy(planes[p]+(size_t)y*(size_t)stride[p],f->data[p]+(size_t)y*(size_t)f->linesize[p],(size_t)stride[p]);
+     }
+   }
+ } else {
+   if(!d->scaler || d->scaler_w!=w || d->scaler_h!=h || d->scaler_fmt!=f->format || d->scaler_out!=format){
+     if(d->scaler)f_sws_freeContext(d->scaler);
+     d->scaler=f_sws_getContext(w,h,f->format,w,h,fmt[format],SWS_FAST_BILINEAR,NULL,NULL,NULL);
+     d->scaler_w=w;d->scaler_h=h;d->scaler_fmt=f->format;d->scaler_out=format;
+   }
+   if(!d->scaler){f_av_frame_free(&f);return -1;}
+   f_sws_scale(d->scaler,(const uint8_t*const*)f->data,f->linesize,0,h,planes,stride);
  }
- if(!d->scaler){f_av_frame_free(&f);return -1;}
- f_sws_scale(d->scaler,(const uint8_t*const*)f->data,f->linesize,0,h,planes,stride);
  if(format==3 && env_flag("CV_VIDEO_CAPTURE",&s_capture)) { static unsigned n=0; unsigned seq=n++;
    if(seq%10==0) { char path[100];snprintf(path,sizeof path,"decoded_%03u.pgm",seq);
      FILE* pf=fopen(path,"wb");if(pf){fprintf(pf,"P5\n%d %d\n255\n",w,h);fwrite(dst,1,(size_t)w*h,pf);fclose(pf);} }

@@ -1162,12 +1162,17 @@ static bool labSkip00F(){
         0x64,0x80,0x57,1,5,6,0x19,0,0,0,5,5,0x1F,0,0,1,0x5B,0,
         5,6,0x1F,0,0,0,5,6,0x1E,0,0,0,5,5,0x1D,0,0,1,5,4,1,0,0,0,0xFF
     };
+    static const unsigned char fifth[]={
+        0x64,0x80,0x57,1,5,6,0x19,0,0,0,5,5,0x1F,0,0,1,0x5B,0,
+        0x12,1,5,5,0x1D,0,0,1,0xFF
+    };
     const uint32_t pc=labWord((CV_SKIP_VM_TASKS+12u));
     unsigned segment=0;
     for(unsigned i=0;i<128;++i){
         if(isPlayer&&labReadable(pc+i,sizeof first)&&!memcmp(vm_base+pc+i,first,sizeof first)){segment=1;break;}
         if(isPlayer&&labReadable(pc+i,sizeof second)&&!memcmp(vm_base+pc+i,second,sizeof second)){segment=2;break;}
         if(isPlayer&&labReadable(pc+i,sizeof third)&&!memcmp(vm_base+pc+i,third,sizeof third)){segment=3;break;}
+        if(isPlayer&&labReadable(pc+i,sizeof fifth)&&!memcmp(vm_base+pc+i,fifth,sizeof fifth)){segment=5;break;}
         static const unsigned char fourth[]={0x12,1,0x24,0,0,1,0x65,0,0,0,0x69,0x29,0,0,0x69,0x17,0,0,0x69,0x0D,0,1,0,0,0x69,0x0B,0,0x5A,0,0,0x69,0x0C,0,0,0,0,0x69,7,0x11,0x30,0,0,0x0F,0xA0};
         if(labReadable(pc+i,sizeof fourth)&&!memcmp(vm_base+pc+i,fourth,sizeof fourth)){segment=4;break;}
     }

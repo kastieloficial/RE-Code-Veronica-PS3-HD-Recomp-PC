@@ -194,6 +194,7 @@ s32 cellDmuxOpen(const CellDmuxType* type, const CellDmuxResource* res,
             s_dmux[i].idleEvent=CreateEventA(NULL,TRUE,TRUE,NULL);
             s_dmux[i].worker=CreateThread(NULL,0,dmux_worker,(LPVOID)(uintptr_t)i,0,NULL);
             if(!s_dmux[i].event||!s_dmux[i].idleEvent||!s_dmux[i].worker)return (s32)CELL_DMUX_ERROR_FATAL;
+            SetThreadPriority(s_dmux[i].worker,THREAD_PRIORITY_ABOVE_NORMAL);
             s_dmux[i].cbFunc = cb ? vm_read32(GUEST_EA(cb)) : 0;
             s_dmux[i].cbArg = cb ? vm_read32(GUEST_EA(cb)+4) : 0;
             s_dmux[i].streamType = vm_read32(GUEST_EA(type));
