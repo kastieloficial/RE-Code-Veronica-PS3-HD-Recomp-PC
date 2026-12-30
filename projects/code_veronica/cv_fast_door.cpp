@@ -836,9 +836,21 @@ bool is_attract_demo(uint32_t sys)
     return (vm_read32(sys + kOffSsFlg) & 0x00400000u) != 0;
 }
 
+static uint8_t g_last_settled_char = 0xFFu;
+
 bool is_disc_swap(uint32_t sys)
 {
     if (!sys) return false;
+    const uint8_t cur_char = vm_read8(CV_SRT_CHARACTER);
+    const uint8_t md0 = vm_read8(sys + kOffMnMd0);
+    if (md0 == 0u && cur_char < 4u) {
+        g_last_settled_char = cur_char;
+    } else if (g_last_settled_char < 4u && cur_char < 4u && cur_char != g_last_settled_char) {
+        /* Character swap (e.g. Claire <-> Steve in Disc 1, or Claire <-> Chris):
+         * let the room & sound-bank monitor run natively so the new character's
+         * voice bank (bank 4) always reloads cleanly. */
+        return true;
+    }
     const uint32_t tasks = vm_read32(sys + 0x64u);
     if (tasks == 0x00240000u) return true;
     const uint32_t ss_flg = vm_read32(sys + kOffSsFlg);

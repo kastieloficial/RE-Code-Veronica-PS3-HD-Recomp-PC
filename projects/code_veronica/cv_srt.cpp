@@ -1551,9 +1551,17 @@ struct LayoutWorker {
     cv_srt_state state{};Config cfg;uint32_t w=0,h=0;uint64_t gen=0;
     Layer panel,centre,inventory;PanelBounds bounds[2];PulseArea pulse_area;HealthBarFx hp;decltype(atlas) art;
     void run() {
+        SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
         layout_worker=true;
         for(;;) {
             {std::unique_lock<std::mutex> l(lock);wake.wait(l,[&]{return busy&&!done;});}
+            if(seed_atlas) {
+                atlas.small_w=in_art.small_w;atlas.wide_w=in_art.wide_w;
+                atlas.small_types=in_art.small_types;atlas.wide_type=in_art.wide_type;
+                atlas.compact=in_art.compact;atlas.wide=in_art.wide;atlas.glow=in_art.glow;
+                atlas.w=in_art.w;atlas.h=in_art.h;atlas.gen=in_art.gen;
+                seed_atlas=false;
+            }
             build(state,cfg,w,h);
             panel=std::move(panel_layer);centre=std::move(centre_layer);inventory=std::move(inventory_layer);
             bounds[0]=panel_bounds[0];bounds[1]=panel_bounds[1];pulse_area=pulse;hp=hp_fx;
@@ -1561,10 +1569,19 @@ struct LayoutWorker {
             {std::lock_guard<std::mutex> l(lock);done=true;}idle.notify_all();
         }
     }
+    bool seed_atlas=false;
+    decltype(atlas) in_art;
     bool working() {std::lock_guard<std::mutex> l(lock);return busy;}
     bool ready() {std::lock_guard<std::mutex> l(lock);return busy&&done;}
-    void start(const cv_srt_state& st,const Config& c,uint32_t width,uint32_t height,uint64_t g) {
+    void start(const cv_srt_state& st,const Config& c,uint32_t width,uint32_t height,uint64_t g,bool sync_atlas) {
         state=st;cfg=c;w=width;h=height;gen=g;
+        if(sync_atlas) {
+            in_art.small_w=atlas.small_w;in_art.wide_w=atlas.wide_w;
+            in_art.small_types=atlas.small_types;in_art.wide_type=atlas.wide_type;
+            in_art.compact=atlas.compact;in_art.wide=atlas.wide;in_art.glow=atlas.glow;
+            in_art.w=atlas.w;in_art.h=atlas.h;in_art.gen=atlas.gen;
+            seed_atlas=true;
+        } else seed_atlas=false;
         {std::lock_guard<std::mutex> l(lock);busy=true;done=false;if(!started) {started=true;std::thread([this]{run();}).detach();}}
         wake.notify_one();
     }
@@ -1580,6 +1597,12 @@ struct LayoutWorker {
 LayoutWorker& worker() {static auto* w=new LayoutWorker;return *w;}
 bool layout_async=false;   // only cv_srt_quads (the render thread) sets it, around its call
 bool any_boss(const cv_srt_state& s) {for(int i=0;i<std::clamp(s.enemy_count,0,int(CV_SRT_MAX_ENEMIES));i++)if(boss(s.enemies[i].type))return true;return false;}
+bool same_boss_types(const cv_srt_state& a,const cv_srt_state& b) {
+    uint32_t ma=0,mb=0;
+    for(int i=0;i<std::clamp(a.enemy_count,0,int(CV_SRT_MAX_ENEMIES));i++)if(boss(a.enemies[i].type)&&a.enemies[i].type>=0&&a.enemies[i].type<32)ma|=1u<<a.enemies[i].type;
+    for(int i=0;i<std::clamp(b.enemy_count,0,int(CV_SRT_MAX_ENEMIES));i++)if(boss(b.enemies[i].type)&&b.enemies[i].type>=0&&b.enemies[i].type<32)mb|=1u<<b.enemies[i].type;
+    return ma==mb;
+}
 // The layout for this state and size (rebuilt only when either changes),
 // composed of the panel, the boss bar in the middle, or both.
 const rsx_ui_quad* design(const cv_srt_state* state,uint32_t width,uint32_t height,uint32_t* count,bool with_panel,bool with_centre,bool with_inventory=true) {
@@ -1597,8 +1620,10 @@ const rsx_ui_quad* design(const cv_srt_state* state,uint32_t width,uint32_t heig
     }
     const bool resized=built!=gen||w!=width||h!=height;
     if(resized||std::memcmp(&previous,state,sizeof previous)) {
-        if(layout_async&&!resized&&mouse_drag.panel<0&&!any_boss(previous)&&!any_boss(*state)) {
-            if(!job.working())job.start(*state,cfg,width,height,gen);
+        const bool boss_atlas_ready=atlas.gen!=0&&same_boss_types(previous,*state);
+        const bool can_async=layout_async&&!resized&&mouse_drag.panel<0&&((!any_boss(previous)&&!any_boss(*state))||boss_atlas_ready);
+        if(can_async) {
+            if(!job.working())job.start(*state,cfg,width,height,gen,boss_atlas_ready&&any_boss(*state));
         } else {
             job.drop();build(*state,cfg,width,height);previous=*state;w=width;h=height;built=gen;
         }

@@ -13,10 +13,10 @@ bool native_scene_ready() {
     // Rebuilding the 3D scene via 000155D0 would free their 2D text/sprite lists.
     if(vm_read16(system+0x2A6D6)!=0 || vm_read32(system+0x2A6D8)!=0 || vm_read8(system+0x1B108)==4)return false;
     // The game's 2D screen fader (fade_an at +0x2A5D8, 0..255): keep the native
-    // frame while the screen is fully black (>= 245, e.g. cutscene-skip / model
-    // swaps). Partial room fade-ins/fade-outs (such as connecting staircases
-    // like rm_10C) interpolate smoothly and redraw the 2D fade overlay below.
-    if(read_float(system+0x2A5D8u)>=245.0f)return false;
+    // frame while the screen is fully black (>= 254, e.g. cutscene-skip / model
+    // swaps). Partial room fade-ins/fade-outs interpolate smoothly at full FPS
+    // and redraw the 2D fade overlay with interpolated opacity below.
+    if(read_float(system+0x2A5D8u)>=254.0f)return false;
     const uint32_t tasks=vm_read32(system+0x64)&~vm_read32(system+0x68);
     const uint32_t camera_mode=vm_read32(system+0x74),control=vm_read32(system+0x70);
     // Script command 0012C864 mode 3 sets 0x44 and control bit 4. The
@@ -844,9 +844,21 @@ void render_scene_between_ticks(ppu_context* ctx, unsigned count, double phase) 
         }
     }
     // 2D screen fade overlay (fade_an at system+0x2A5D8, 0..255): 000155D0
-    // cleared the 2D layer, so redraw the fade quad on rebuilt frames too.
-    if(read_float(system+0x2A5D8u)>0.0f) {
-        CV_SCENE_FN_FADE(ctx);drain_scene(ctx);
+    // cleared the 2D layer, so redraw the fade quad on rebuilt frames with
+    // smoothly interpolated opacity (restoring the guest's fade_an right after).
+    {
+        const uint32_t saved_fade_bits=vm_read32(system+0x2A5D8u);
+        float cur_fade=0.0f;std::memcpy(&cur_fade,&saved_fade_bits,4);
+        if(cur_fade>0.0f) {
+            float draw_fade=cur_fade;
+            if(blend && cv_fade_interpolation::pair && cv_fade_interpolation::current_fade==cur_fade) {
+                const float step=cv_fade_interpolation::current_fade-cv_fade_interpolation::previous_fade;
+                draw_fade=std::clamp(cv_fade_interpolation::previous_fade+step*alpha,0.0f,255.0f);
+            }
+            write_float(system+0x2A5D8u,draw_fade);
+            CV_SCENE_FN_FADE(ctx);drain_scene(ctx);
+            vm_write32(system+0x2A5D8u,saved_fade_bits);
+        }
     }
     // Room messages and cutscene subtitles: the glyphs the message routine drew
     // in the last logic tick, drawn again with the game's own glyph routine.
