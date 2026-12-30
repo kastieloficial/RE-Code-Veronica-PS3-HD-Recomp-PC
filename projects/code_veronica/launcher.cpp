@@ -1711,7 +1711,7 @@ void section(Graphics& gr, const std::wstring& t, float x, float y, float w, con
 
 
 /* Release shown under the sidebar, beside the credit. Bump it per release. */
-const wchar_t* const k_launcher_version = L"v3.0.3.3";
+const wchar_t* const k_launcher_version = L"v3.0.3.4";
 extern "C" const wchar_t* cv_launcher_version(void) { return k_launcher_version; }   /* cv_discord.cpp */
 
 /* ---------------------------------------------------------------- updates
@@ -6518,14 +6518,14 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
             PadPhys p; if (!pad_phys_poll(i, &p)) continue;
             if (cnt++ == 0)
                 st = (p.kind == PAD_KIND_XINPUT) ? L"Xbox" : (p.kind == PAD_KIND_SWITCH) ? L"Nintendo Switch"
-                   : (p.kind == PAD_KIND_DS4) ? L"DualShock 4" : L"DualSense";
+                   : (p.kind == PAD_KIND_DS4) ? L"DualShock 4" : (p.kind == PAD_KIND_GENERIC) ? L"USB Gamepad" : L"DualSense";
         }
         int kind = 0;
         for (int i = 0; i < PAD_PHYS_MAX && !kind; i++) { PadPhys p; if (pad_phys_poll(i, &p)) kind = p.kind; }
-        if (const char* pv = getenv("CV_PAD_PREVIEW")) {   /* show a model without that controller (1..4) */
+        if (const char* pv = getenv("CV_PAD_PREVIEW")) {   /* show a model without that controller (1..5) */
             kind = atoi(pv); cnt = kind ? 1 : 0;
             st = kind == PAD_KIND_XINPUT ? L"Xbox" : kind == PAD_KIND_DS4 ? L"DualShock 4" : kind == PAD_KIND_SWITCH ? L"Nintendo Switch"
-               : kind ? L"DualSense" : L"";
+               : kind == PAD_KIND_GENERIC ? L"USB Gamepad" : kind ? L"DualSense" : L"";
         }
         bool redraw = st != g.pad_status || cnt != g.pad_count || kind != g.pad_kind;
         if(g.page==P_MODS && IsWindowVisible(h) && g.s.tex_dump) {

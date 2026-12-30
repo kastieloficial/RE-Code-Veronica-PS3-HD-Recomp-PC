@@ -31,7 +31,7 @@ enum {
 
 /* PAD_KIND_SWITCH: a Pro Controller, a pair of Joy-Con (one pad) or one
  * Joy-Con held sideways. */
-enum { PAD_KIND_NONE = 0, PAD_KIND_XINPUT = 1, PAD_KIND_DS4 = 2, PAD_KIND_DUALSENSE = 3, PAD_KIND_SWITCH = 4 };
+enum { PAD_KIND_NONE = 0, PAD_KIND_XINPUT = 1, PAD_KIND_DS4 = 2, PAD_KIND_DUALSENSE = 3, PAD_KIND_SWITCH = 4, PAD_KIND_GENERIC = 5 };
 
 /* The device the player used last, as the guest's pad sees it (cellPad):
  * a PAD_KIND_* controller, PAD_INPUT_KEYBOARD, or PAD_KIND_NONE before any

@@ -128,9 +128,12 @@ typedef struct {
     HANDLE   h;
     int      ds5;          /* DualSense family */
     int      nin;          /* NIN_*: a Nintendo controller (0: Sony) */
+    int      generic;      /* 1: generic DirectInput/HID USB gamepad/joystick */
     int      bt;           /* over Bluetooth (its input report is not the 64-byte USB one) */
     USHORT   in_len;       /* InputReportByteLength */
     USHORT   out_len;      /* OutputReportByteLength */
+    PHIDP_PREPARSED_DATA pp; /* generic HID parser descriptor (owned when generic != 0) */
+    HIDP_CAPS caps;        /* generic HID capabilities */
     int      rumble;       /* last motors sent, large << 8 | weak; -1 = none yet */
     uint8_t  seq;          /* DualSense Bluetooth output sequence; Nintendo packet counter */
     SRWLOCK  lock;
@@ -250,6 +253,8 @@ static void hid_release(HidDev* d)
     memset(&d->st, 0, sizeof d->st); memset(&d->half, 0, sizeof d->half);
     ReleaseSRWLockExclusive(&d->lock);
     CloseHandle(d->h); d->h = NULL; d->path[0] = 0;
+    if (d->pp) { HidD_FreePreparsedData(d->pp); d->pp = NULL; }
+    d->generic = 0;
     InterlockedExchange(&d->used, 0);
 }
 
@@ -591,6 +596,163 @@ static int sony_pid_kind(USHORT pid)
     }
 }
 
+/* ---- Generic USB HID gamepads / joysticks (DirectInput-style) -------------
+ * Handles standard HID Usage Page 1, Usage 4 (Joystick) / Usage 5 (Gamepad)
+ * devices that are NOT XInput (IG_) and NOT handled by the Sony/Nintendo paths
+ * above. Uses Windows HIDP descriptor parsing so axes, hat switch and buttons
+ * work across brands without extra drivers or wrappers. */
+static int path_is_xinput(const char* path)
+{
+    if (!path) return 0;
+    for (const char* p = path; *p; p++) {
+        if ((p[0] == 'i' || p[0] == 'I') && (p[1] == 'g' || p[1] == 'G') && p[2] == '_')
+            return 1;
+    }
+    return 0;
+}
+
+static uint8_t gen_axis_u8(ULONG raw, LONG lmin, LONG lmax, USHORT bit_size)
+{
+    LONG v;
+    if (lmin < 0 && bit_size > 0 && bit_size < 32) {
+        ULONG sign_bit = 1u << (bit_size - 1);
+        ULONG mask = (sign_bit << 1) - 1u;
+        raw &= mask;
+        v = (raw & sign_bit) ? (LONG)(raw | ~mask) : (LONG)raw;
+    } else {
+        v = (LONG)raw;
+    }
+    if (lmax <= lmin) return 128;
+    float t = (float)(v - lmin) / (float)(lmax - lmin); /* 0..1 */
+    if (t < 0.0f) t = 0.0f;
+    if (t > 1.0f) t = 1.0f;
+    float c = t * 2.0f - 1.0f; /* -1..+1 */
+    const float dz = 0.12f;
+    if (c > dz) c = (c - dz) / (1.0f - dz);
+    else if (c < -dz) c = (c + dz) / (1.0f - dz);
+    else c = 0.0f;
+    int r = (int)(c * 127.0f) + 128;
+    return (uint8_t)(r < 0 ? 0 : r > 255 ? 255 : r);
+}
+
+static DWORD WINAPI generic_reader(LPVOID arg)
+{
+    HidDev* d = (HidDev*)arg;
+    /* Inspect value caps once to learn axis ranges and hat switch bounds. */
+    typedef struct { int present; LONG lmin, lmax; USHORT bits; } GenAxis;
+    GenAxis ax = {0}, ay = {0}, az = {0}, arx = {0}, ary = {0}, arz = {0}, ahat = {0};
+    USHORT vc_len = d->caps.NumberInputValueCaps;
+    HIDP_VALUE_CAPS* vc = vc_len ? (HIDP_VALUE_CAPS*)calloc(vc_len, sizeof(HIDP_VALUE_CAPS)) : NULL;
+    if (vc && HidP_GetValueCaps(HidP_Input, vc, &vc_len, d->pp) == HIDP_STATUS_SUCCESS) {
+        for (USHORT i = 0; i < vc_len; i++) {
+            if (vc[i].UsagePage != 0x01) continue; /* Generic Desktop */
+            USAGE umin = vc[i].IsRange ? vc[i].Range.UsageMin : vc[i].NotRange.Usage;
+            USAGE umax = vc[i].IsRange ? vc[i].Range.UsageMax : vc[i].NotRange.Usage;
+            LONG lmin = vc[i].LogicalMin, lmax = vc[i].LogicalMax;
+            if (lmax <= lmin && vc[i].BitSize > 0 && vc[i].BitSize < 31) {
+                lmin = 0; lmax = (1L << vc[i].BitSize) - 1;
+            }
+            for (USAGE u = umin; u <= umax; u++) {
+                GenAxis* dst = NULL;
+                if (u == 0x30) dst = &ax;
+                else if (u == 0x31) dst = &ay;
+                else if (u == 0x32) dst = &az;
+                else if (u == 0x33) dst = &arx;
+                else if (u == 0x34) dst = &ary;
+                else if (u == 0x35) dst = &arz;
+                else if (u == 0x39) dst = &ahat;
+                if (dst && !dst->present) {
+                    dst->present = 1; dst->lmin = lmin; dst->lmax = lmax; dst->bits = vc[i].BitSize;
+                }
+            }
+        }
+    }
+    free(vc);
+
+    /* Mark connected immediately with neutral sticks so the launcher sees it right away. */
+    {
+        PadPhys init; memset(&init, 0, sizeof init);
+        init.connected = 1; init.kind = PAD_KIND_GENERIC;
+        init.lx = init.ly = init.rx = init.ry = 128;
+        AcquireSRWLockExclusive(&d->lock); d->st = init; ReleaseSRWLockExclusive(&d->lock);
+    }
+    fprintf(stderr, "[pad] Generic USB HID gamepad connected (in_len=%u)\n", (unsigned)d->in_len);
+
+    /* Standard 1-based HID button mapping for common USB/PS2-style generic pads:
+     * 1=North(Tri), 2=East(Circle), 3=South(Cross), 4=West(Square),
+     * 5=L1, 6=R1, 7=L2, 8=R2, 9=Select, 10=Start, 11=L3, 12=R3, 13=Home. */
+    static const int k_btn_map[13] = {
+        PB_NORTH, PB_EAST, PB_SOUTH, PB_WEST,
+        PB_L1, PB_R1, PB_L2, PB_R2,
+        PB_SELECT, PB_START, PB_L3, PB_R3, PB_HOME
+    };
+
+    uint8_t buf[512];
+    OVERLAPPED ov; memset(&ov, 0, sizeof ov);
+    ov.hEvent = CreateEventA(NULL, TRUE, FALSE, NULL);
+    const DWORD rlen = (d->in_len > 0 && d->in_len <= sizeof buf) ? (DWORD)d->in_len : (DWORD)sizeof buf;
+
+    for (;;) {
+        ResetEvent(ov.hEvent);
+        DWORD got = 0;
+        BOOL ok = ReadFile(d->h, buf, rlen, &got, &ov);
+        if (!ok) {
+            if (GetLastError() != ERROR_IO_PENDING) break;
+            if (!GetOverlappedResult(d->h, &ov, &got, TRUE)) break;
+        }
+        if (got == 0) continue;
+
+        uint32_t b = 0;
+        USAGE usages[32];
+        ULONG n_usages = 32;
+        if (HidP_GetUsages(HidP_Input, 0x09 /* Button */, 0, usages, &n_usages, d->pp, (PCHAR)buf, got) == HIDP_STATUS_SUCCESS) {
+            for (ULONG i = 0; i < n_usages; i++) {
+                if (usages[i] >= 1 && usages[i] <= 13)
+                    b |= 1u << k_btn_map[usages[i] - 1];
+            }
+        }
+
+        ULONG val = 0;
+        if (ahat.present && HidP_GetUsageValue(HidP_Input, 0x01, 0, 0x39, &val, d->pp, (PCHAR)buf, got) == HIDP_STATUS_SUCCESS) {
+            LONG h = (LONG)val - ahat.lmin;
+            LONG span = ahat.lmax - ahat.lmin + 1;
+            if (h >= 0 && h < span) {
+                if (span == 4) sony_hat((uint8_t)(h * 2), &b);
+                else if (span == 8) sony_hat((uint8_t)h, &b);
+            }
+        }
+
+        uint8_t lx = 128, ly = 128, rx = 128, ry = 128;
+        if (ax.present && HidP_GetUsageValue(HidP_Input, 0x01, 0, 0x30, &val, d->pp, (PCHAR)buf, got) == HIDP_STATUS_SUCCESS)
+            lx = gen_axis_u8(val, ax.lmin, ax.lmax, ax.bits);
+        if (ay.present && HidP_GetUsageValue(HidP_Input, 0x01, 0, 0x31, &val, d->pp, (PCHAR)buf, got) == HIDP_STATUS_SUCCESS)
+            ly = gen_axis_u8(val, ay.lmin, ay.lmax, ay.bits);
+
+        /* Right stick: most generic USB pads use Z/Rz; others use Rx/Ry. */
+        if (az.present && arz.present) {
+            if (HidP_GetUsageValue(HidP_Input, 0x01, 0, 0x32, &val, d->pp, (PCHAR)buf, got) == HIDP_STATUS_SUCCESS)
+                rx = gen_axis_u8(val, az.lmin, az.lmax, az.bits);
+            if (HidP_GetUsageValue(HidP_Input, 0x01, 0, 0x35, &val, d->pp, (PCHAR)buf, got) == HIDP_STATUS_SUCCESS)
+                ry = gen_axis_u8(val, arz.lmin, arz.lmax, arz.bits);
+        } else if (arx.present && ary.present) {
+            if (HidP_GetUsageValue(HidP_Input, 0x01, 0, 0x33, &val, d->pp, (PCHAR)buf, got) == HIDP_STATUS_SUCCESS)
+                rx = gen_axis_u8(val, arx.lmin, arx.lmax, arx.bits);
+            if (HidP_GetUsageValue(HidP_Input, 0x01, 0, 0x34, &val, d->pp, (PCHAR)buf, got) == HIDP_STATUS_SUCCESS)
+                ry = gen_axis_u8(val, ary.lmin, ary.lmax, ary.bits);
+        }
+
+        PadPhys p; memset(&p, 0, sizeof p);
+        p.connected = 1; p.kind = PAD_KIND_GENERIC; p.buttons = b;
+        p.lx = lx; p.ly = ly; p.rx = rx; p.ry = ry;
+        p.l2 = (b & (1u << PB_L2)) ? 255 : 0;
+        p.r2 = (b & (1u << PB_R2)) ? 255 : 0;
+        AcquireSRWLockExclusive(&d->lock); d->st = p; ReleaseSRWLockExclusive(&d->lock);
+    }
+    CloseHandle(ov.hEvent);
+    hid_release(d);
+    return 0;
+}
+
 static void hid_scan(void)
 {
     GUID hid; HidD_GetHidGuid(&hid);
@@ -609,14 +771,22 @@ static void hid_scan(void)
         HANDLE h = CreateFileA(det->DevicePath, GENERIC_READ | GENERIC_WRITE,
                                FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
                                FILE_FLAG_OVERLAPPED, NULL);
-        if (h == INVALID_HANDLE_VALUE) continue;
+        if (h == INVALID_HANDLE_VALUE) {
+            /* Generic USB gamepads may only allow read-only HID access. */
+            h = CreateFileA(det->DevicePath, GENERIC_READ,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+                            FILE_FLAG_OVERLAPPED, NULL);
+            if (h == INVALID_HANDLE_VALUE) continue;
+        }
         HIDD_ATTRIBUTES at; at.Size = sizeof at;
-        int kind = 0, nin = NIN_NONE;
+        int kind = 0, nin = NIN_NONE, is_generic = 0;
         if (HidD_GetAttributes(h, &at)) {
             if (at.VendorID == 0x054C) kind = sony_pid_kind(at.ProductID);
             else if (at.VendorID == 0x057E && (nin = nin_pid(at.ProductID)) != NIN_NONE) kind = PAD_KIND_SWITCH;
         }
         USHORT in_len = 0, out_len = 0;
+        PHIDP_PREPARSED_DATA keep_pp = NULL;
+        HIDP_CAPS keep_caps; memset(&keep_caps, 0, sizeof keep_caps);
         if (kind) {
             PHIDP_PREPARSED_DATA pp = NULL; HIDP_CAPS caps;
             if (HidD_GetPreparsedData(h, &pp)) {
@@ -629,19 +799,48 @@ static void hid_scan(void)
                 }
                 HidD_FreePreparsedData(pp);
             }
+        } else if (!path_is_xinput(det->DevicePath)) {
+            /* Generic USB HID gamepad/joystick (skip XInput IG_ interfaces so Xbox pads never duplicate). */
+            PHIDP_PREPARSED_DATA pp = NULL; HIDP_CAPS caps;
+            if (HidD_GetPreparsedData(h, &pp)) {
+                if (HidP_GetCaps(pp, &caps) == HIDP_STATUS_SUCCESS &&
+                    caps.UsagePage == 1 && (caps.Usage == 4 || caps.Usage == 5) &&
+                    caps.InputReportByteLength > 0 && caps.InputReportByteLength <= 512 &&
+                    caps.NumberInputButtonCaps > 0) {
+                    kind = PAD_KIND_GENERIC;
+                    is_generic = 1;
+                    in_len = caps.InputReportByteLength;
+                    out_len = caps.OutputReportByteLength;
+                    keep_pp = pp;
+                    keep_caps = caps;
+                    pp = NULL;
+                }
+                if (pp) HidD_FreePreparsedData(pp);
+            }
         }
         int slot = -1;
         if (kind) for (int k = 0; k < HID_MAX; k++)
             if (InterlockedCompareExchange(&s_hid[k].used, 1, 0) == 0) { slot = k; break; }
-        if (slot < 0) { CloseHandle(h); continue; }
+        if (slot < 0) {
+            if (keep_pp) HidD_FreePreparsedData(keep_pp);
+            CloseHandle(h);
+            continue;
+        }
         HidDev* d = &s_hid[slot];
-        d->h = h; d->ds5 = (kind == PAD_KIND_DUALSENSE); d->nin = nin; d->in_len = in_len;
-        d->out_len = out_len; d->bt = in_len != 64; d->rumble = d->want = 0; d->seq = 0;
-        if (!nin) d->rumble = -1;
+        d->h = h; d->ds5 = (kind == PAD_KIND_DUALSENSE); d->nin = nin; d->generic = is_generic;
+        d->in_len = in_len; d->out_len = out_len; d->bt = (!is_generic && in_len != 64);
+        d->rumble = d->want = 0; d->seq = 0;
+        d->pp = keep_pp; d->caps = keep_caps;
+        if (!nin && !is_generic) d->rumble = -1;
         strncpy(d->path, det->DevicePath, sizeof d->path - 1);
-        HANDLE th = CreateThread(NULL, 0, nin ? nin_reader : sony_reader, d, 0, NULL);
+        LPTHREAD_START_ROUTINE fn = is_generic ? generic_reader : (nin ? nin_reader : sony_reader);
+        HANDLE th = CreateThread(NULL, 0, fn, d, 0, NULL);
         if (th) CloseHandle(th);
-        else { CloseHandle(h); d->h = NULL; d->path[0] = 0; InterlockedExchange(&d->used, 0); }
+        else {
+            if (d->pp) { HidD_FreePreparsedData(d->pp); d->pp = NULL; }
+            CloseHandle(h); d->h = NULL; d->path[0] = 0; d->generic = 0;
+            InterlockedExchange(&d->used, 0);
+        }
     }
     SetupDiDestroyDeviceInfoList(set);
 }
@@ -741,6 +940,7 @@ static void sony_rumble(HidDev* d, uint8_t large, uint8_t weak)
 static void hid_rumble(int k, uint8_t large, uint8_t weak)
 {
     HidDev* d = &s_hid[k];
+    if (d->generic) return;
     const int want = large << 8 | weak;
     if (d->nin) { InterlockedExchange(&d->want, want); return; }
     if (want != d->rumble && d->h) {
