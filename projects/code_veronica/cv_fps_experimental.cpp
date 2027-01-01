@@ -85,6 +85,10 @@ static void drain_scene(ppu_context* ctx) {
 namespace {
 // Publish pacing to a possible engine worker as one consistent snapshot.
 std::atomic<uint64_t> timing{0};
+// Set when a single-frame fast-forward skip runs so the next CV_FN_FRAME_PACE
+// discards the CPU wall-clock stall instead of dumping +0.2..0.6s into IGT
+// (system+0x8B0) and LogicClock on the first frame back.
+std::atomic<bool> skip_stall_pending{false};
 float read_float(uint32_t a) { uint32_t b=vm_read32(a); float f; std::memcpy(&f,&b,4); return f; }
 void write_float(uint32_t a,float f) { uint32_t b; std::memcpy(&b,&f,4);vm_write32(a,b); }
 bool profile_enabled() {
@@ -147,7 +151,11 @@ void CV_FN_FRAME_PACE(ppu_context* ctx) {
         announced=true;
     }
     CV_OG_FRAME_PACE(ctx);
-    timing.store(change?(0x100000000ull|vm_read32(object+0x90)):0,std::memory_order_release);
+    uint32_t step_bits=vm_read32(object+0x90);
+    if(change&&skip_stall_pending.exchange(false,std::memory_order_acq_rel)) {
+        step_bits=0u;
+    }
+    timing.store(change?(0x100000000ull|step_bits):0,std::memory_order_release);
     // No lasting guest setting. Leave a change made by the original routine alone.
     if(change) {
         if(read_float(object+0x64)==frame_cap())vm_write32(object+0x64,previous);
@@ -194,6 +202,7 @@ void fast_forward_alfred_lift(ppu_context* ctx) {
     }
     if(timer_on&&saved_left&&vm_read32(system+0x1B170))vm_write32(system+0x1B174,saved_left);
     if(ticks) {
+        skip_stall_pending.store(true,std::memory_order_release);
         rsx_d3d12_camera_cut();
         char note[96];std::snprintf(note,sizeof note,"[EVENT-SKIP] countdown lift: pre-Alfred ride fast-forwarded (%u ticks)",ticks);
         std::printf("%s\n",note);std::fflush(stdout);
@@ -204,13 +213,15 @@ void fast_forward_cutscene_skip(ppu_context* ctx) {
     if(!cv_cutscene_skip_active())return;
     const ppu_context incoming=*ctx;
     const auto started=std::chrono::steady_clock::now();
-    for(unsigned ticks=0;ticks<600&&cv_cutscene_skip_active();++ticks) {
+    unsigned ticks=0;
+    for(;ticks<600&&cv_cutscene_skip_active();++ticks) {
         *ctx=incoming;
         CV_BIO_UPDATE(ctx);
         drain_scene(ctx);
         cv_cutscene_skip_tick();
         if(std::chrono::steady_clock::now()-started>std::chrono::milliseconds(600))break;
     }
+    if(ticks)skip_stall_pending.store(true,std::memory_order_release);
     *ctx=incoming;
 }
 void bio_update_skip_only(ppu_context* ctx) {

@@ -848,13 +848,15 @@ typedef struct { QuadList q; wchar_t key[300]; uint32_t bw, bh; int up, H; } Pil
 static int draw_pill(QuadList* l, PillCache* pc, uint32_t bw, uint32_t bh, int up, int icon, TextMask* ml, const wchar_t* label,
                      TextMask* mv, const wchar_t* value, int pct, const PillKey* pk, float alpha, ULONGLONG now)
 {
-    const float s = bh / 720.0f < 0.75f ? 0.75f : bh / 720.0f;
+    const float base_s = bh / 720.0f < 0.75f ? 0.75f : bh / 720.0f;
+    const float s = icon < 0 ? base_s * 0.72f : base_s;
     const int a255 = (int)lroundf(alpha * 255), step = icon == ICON_SPIN ? (int)(now / 16 % 100000) : 0;
     wchar_t key[300];
     swprintf(key, 300, L"%d|%d|%d|%d|%ls|%ls|%ls|%ls", icon, a255, step, pct, label, value ? value : L"", pk ? pk->key : L"", pk ? pk->does : L"");
     if (pc->bw != bw || pc->bh != bh || pc->up != up || wcscmp(pc->key, key)) {
         const int font_px = (int)lroundf(17 * s), H = (int)lroundf(42 * s), pad = 0;
-        const int d = H, gap = (int)lroundf(12 * s), space = (int)lroundf(9 * s), end_pad = (int)lroundf(16 * s);
+        const int d = icon < 0 ? 0 : H, end_pad = (int)lroundf(16 * s);
+        const int gap = icon < 0 ? end_pad : (int)lroundf(12 * s), space = (int)lroundf(9 * s);
         const int margin = (int)lroundf(18 * s);
         const float edge = fmaxf(1.0f, s);
         text_mask(ml, label, font_px, H, 3);
@@ -889,12 +891,12 @@ static int draw_pill(QuadList* l, PillCache* pc, uint32_t bw, uint32_t bh, int u
             for (int x = 0; x < W; x++) {
                 Px* p = &img[(size_t)y * W + x];
                 if (x < fr || y < fr || x >= W - fr || y >= H - fr) { over(p, fr_r, fr_g, fr_b, 1.0f); continue; }
-                if (x < d) over(p, 23 - 10 * t, 32 - 12 * t, 61 - 21 * t, 0.96f);
+                if (d > 0 && x < d) over(p, 23 - 10 * t, 32 - 12 * t, 61 - 21 * t, 0.96f);
                 else over(p, 16 - 9 * t, 23 - 13 * t, 45 - 25 * t, 0.95f);
-                if (x >= d - fr && x < d) over(p, 110, 80, 20, 1.0f);
+                if (d > 0 && x >= d - fr && x < d) over(p, 110, 80, 20, 1.0f);
             }
         }
-        for (int y = 0; y < H; y++)   /* the tile and the icon */
+        if (d > 0) for (int y = 0; y < H; y++)   /* the tile and the icon */
             for (int x = 0; x < pad + d + 1 && x < W; x++) {
                 Px* p = &img[(size_t)y * W + x];
                 const float dx = x + 0.5f - cx, dy = y + 0.5f - cy;
@@ -1004,11 +1006,57 @@ static void toast_note(uint32_t bw, uint32_t bh, int up, ULONGLONG now)
     draw_pill(&s_note, &cache, bw, bh, up, on == 2 ? ICON_CAMERA : on == 3 ? ICON_CLOCK : on < 0 ? ICON_FAIL : on ? ICON_ON : ICON_OFF, &m_label, text, NULL, NULL, -1, does ? &pk : NULL, alpha, now);
 }
 
+static SRWLOCK s_skip_lock = SRWLOCK_INIT;
+static wchar_t s_skip_text[96];
+static int s_skip_vis;
+static ULONGLONG s_skip_t0;
+void perf_overlay_skip_hint(const wchar_t* text, int visible)
+{
+    const int vis = visible ? 1 : 0;
+    AcquireSRWLockExclusive(&s_skip_lock);
+    if (vis) {
+        const wchar_t* src = text ? text : L"";
+        if (!s_skip_vis || wcscmp(s_skip_text, src) != 0) {
+            wcsncpy(s_skip_text, src, 95); s_skip_text[95] = 0;
+            if (!s_skip_vis) s_skip_t0 = GetTickCount64();
+            s_skip_vis = 1;
+        }
+    } else if (s_skip_vis) {
+        s_skip_vis = 0;
+        s_skip_t0 = GetTickCount64();
+    }
+    ReleaseSRWLockExclusive(&s_skip_lock);
+}
+static int skip_hint_note(uint32_t bw, uint32_t bh, int up, ULONGLONG now)
+{
+    enum { FADE = 120 };
+    static TextMask m_label, m_cap, m_tail;
+    static PillCache cache;
+    wchar_t text[96]; int vis; ULONGLONG t0;
+    AcquireSRWLockShared(&s_skip_lock);
+    wcscpy(text, s_skip_text); vis = s_skip_vis; t0 = s_skip_t0;
+    ReleaseSRWLockShared(&s_skip_lock);
+    if (!t0 || !text[0]) return 0;
+    const ULONGLONG dt = now >= t0 ? now - t0 : 0;
+    float alpha = 1.0f;
+    if (vis) {
+        alpha = fminf(1.0f, (float)dt / FADE);
+    } else {
+        if (dt >= FADE) return 0;
+        alpha = 1.0f - (float)dt / FADE;
+    }
+    PillKey pk = { &m_cap, &m_tail, NULL, NULL };
+    wchar_t *key = wcschr(text, 1), *does = key ? wcschr(key, 2) : NULL;
+    if (does) { *key = 0; *does = 0; pk.key = key + 1; pk.does = does + 1; }
+    return draw_pill(&s_note, &cache, bw, bh, up, -1, &m_label, text, NULL, NULL, -1, does ? &pk : NULL, alpha, now);
+}
+
 static const rsx_ui_quad* note_quads(uint32_t bw, uint32_t bh, int base, uint32_t* count)
 {
     const ULONGLONG now = GetTickCount64();
     s_note.n = 0;
-    const int up = base + shader_note(bw, bh, base, now);
+    int up = base + shader_note(bw, bh, base, now);
+    up += skip_hint_note(bw, bh, up, now);
     toast_note(bw, bh, up, now);
     *count = s_note.n;
     return s_note.n ? s_note.q : NULL;

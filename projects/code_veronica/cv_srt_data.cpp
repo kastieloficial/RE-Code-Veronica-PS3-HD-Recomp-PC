@@ -51,9 +51,9 @@ bool has_quantity(int id) {
     return (id>=1&&id<=7)||(id>=9&&id<=0x12)||id==0x1e||id==0x1f||
         (id>=0x20&&id<=0x26)||id==0x28||id==0x2a||id==0x78||id==0x82||id==0x83||id==0x8e||id==0x8f||id==0x98||id==0x99;
 }
-struct Seen { int type=0,slot=0,hp=0,alive=0; };
+struct Seen { int type=0,slot=0,hp=0,alive=0,counted_dead=0; };
 Seen seen[CV_SRT_MAX_ENEMIES];int previous_room=-1,previous_character=-1;
-int hit_count=0,damage_taken=0,hit_prev_hp=-1,hit_prev_char=-1;
+int hit_count=0,damage_taken=0,kill_count=0,hit_prev_hp=-1,hit_prev_char=-1;
 uint32_t hit_prev_igt=0;
 bool hit_prev_valid=false;
 cv_srt_enemy_hold::Cache enemy_display;
@@ -87,7 +87,7 @@ static int sample_current(cv_srt_state* out) {
      * Resets automatically on New Game or save-load rewind; ignores character switches (different max HP). */
     const bool new_run=(igt<120u && hit_prev_igt>180u) || (hit_prev_igt>60u && igt+30u<hit_prev_igt);
     if(new_run || !hit_prev_valid) {
-        if(new_run || (igt<120u && !hit_prev_valid)) { hit_count=0; damage_taken=0; }
+        if(new_run || (igt<120u && !hit_prev_valid)) { hit_count=0; damage_taken=0; kill_count=0; }
         hit_prev_char=character;
         hit_prev_hp=out->hp;
         hit_prev_valid=true;
@@ -158,13 +158,25 @@ static int sample_current(cv_srt_state* out) {
             (type==30&&!alive) || ((type==12||type==29)&&room==0x091e);
         if(!leader_seen) {leader_alive=alive;leader_seen=true;}
         Seen& history=seen[i];
-        if(history.type!=type||history.slot!=slot||(!history.alive&&alive))history={type,slot,std::max(1,enemy_hp),0};
+        const bool same_actor=(history.type==type && history.slot==slot);
+        if(same_actor && history.alive && !history.counted_dead && enemy_hp<=0) {
+            kill_count += 1;
+            history.counted_dead = 1;
+            history.alive = 0;
+        }
+        if(!same_actor || (!history.alive && !history.counted_dead && alive)) {
+            history={type,slot,std::max(1,enemy_hp),0,0};
+        } else if(same_actor && history.counted_dead && alive && enemy_hp>0) {
+            /* Slot reused by a newly spawned enemy in the same room */
+            history={type,slot,std::max(1,enemy_hp),0,0};
+        }
         history.alive=alive;history.hp=std::max(history.hp,enemy_hp);
         if(!alive)continue;
         auto& enemy=out->enemies[out->enemy_count++];enemy.type=type;enemy.hp=enemy_hp;
         const int fixed=maximum(type,room);enemy.estimated=!fixed;enemy.maximum=fixed?fixed:std::max(1,history.hp);
         observation.shown=true;observation.enemy=enemy;
     }
+    out->kills=kill_count;
     if(vm_read8(CV_SRT_CHARACTER)!=character || vm_read16(CV_SRT_ROOM)!=room ||
        vm_read32(CV_SRT_RDX)!=rdx[character]) {*out={};previous_room=-1;return 0;}
     const uint64_t now=uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(

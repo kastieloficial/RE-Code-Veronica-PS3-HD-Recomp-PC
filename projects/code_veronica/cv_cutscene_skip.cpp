@@ -5,8 +5,13 @@
 #include "cv_version.h"
 #include "cv_options.h"
 #include "ppu_recomp.h"
+#include "../../libs/input/pad_map.h"
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <cwchar>
+#include <cwctype>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -22,6 +27,7 @@ extern "C" void ppu_register_function(uint64_t, void (*)(ppu_context*));
 extern "C" void rsx_d3d12_camera_cut(void);
 extern "C" void rsx_d3d12_set_cutscene_skip_hold_hook(int (*hold_fn)(void));
 extern "C" void cell_pad_set_cutscene_skip_hooks(unsigned (*report_fn)(unsigned, int), int (*is_skipping_fn)(void));
+extern "C" void perf_overlay_skip_hint(const wchar_t* text, int visible);
 
 #if defined(CV_REGION_JP)
 static constexpr uint32_t CV_SKIP_ENEMY_BASE  = 0x00BDEBF8u;
@@ -88,6 +94,8 @@ static bool labReadable(uint32_t address,unsigned count){
     return true;
 }
 static volatile LONG labVisualState;
+static bool labProbeOnly;
+static inline void labSetVisual(LONG v){ if(!labProbeOnly) InterlockedExchange(&labVisualState,v); }
 static unsigned lab906Delays,lab906Frames;
 static unsigned lab009LoopYields;
 static bool lab009Event2Mode;
@@ -316,7 +324,7 @@ static bool labSkip109Or10A(){
     lab109ShortenedWaits=0;
     lab109SecondTicks=lab109FollowingTicks=0;
     lab109FollowingAt=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip70BOr710(){
@@ -336,7 +344,7 @@ static bool labSkip70BOr710(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip800(){
@@ -351,7 +359,7 @@ static bool labSkip800(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip801(){
@@ -371,7 +379,7 @@ static bool labSkip801(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip715(){
@@ -389,7 +397,7 @@ static bool labSkip715(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip713(){
@@ -402,7 +410,7 @@ static bool labSkip713(){
     for(unsigned i=0;i<160;++i)if(labReadable(pc+i,sizeof ending)&&!memcmp(vm_base+pc+i,ending,sizeof ending)){matched=true;break;}
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip702(){
@@ -419,7 +427,7 @@ static bool labSkip702(){
     }
     if(!matched)return false;
     labDoorRoom=0x07020000u;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip70A(){
@@ -437,7 +445,7 @@ static bool labSkip70A(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip904(){
@@ -454,7 +462,7 @@ static bool labSkip904(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip90A(){
@@ -471,7 +479,7 @@ static bool labSkip90A(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip90E(){
@@ -497,7 +505,7 @@ static bool labSkip90E(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip910(){
@@ -524,7 +532,7 @@ static bool labSkip910(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip911(){
@@ -541,7 +549,7 @@ static bool labSkip911(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip912(){
@@ -567,7 +575,7 @@ static bool labSkip912(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip90B(){
@@ -595,7 +603,7 @@ static bool labSkip90B(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip91D(){
@@ -616,7 +624,7 @@ static bool labSkip91D(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip920(){
@@ -638,7 +646,7 @@ static bool labSkip920(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip915(){
@@ -656,7 +664,7 @@ static bool labSkip915(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip918(){
@@ -677,7 +685,7 @@ static bool labSkip918(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip917(){
@@ -699,7 +707,7 @@ static bool labSkip917(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip916(){
@@ -717,7 +725,7 @@ static bool labSkip916(){
     for(unsigned i=0;i<128;++i)if(!memcmp(vm_base+pc+i,ending1,sizeof ending1)){matched=true;break;}
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip712(){
@@ -730,7 +738,7 @@ static bool labSkip712(){
     for(unsigned i=0;i<128;++i)if(labReadable(pc+i,sizeof ending)&&!memcmp(vm_base+pc+i,ending,sizeof ending)){matched=true;break;}
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip70E(){
@@ -743,7 +751,7 @@ static bool labSkip70E(){
     for(unsigned i=0;i<64;++i)if(labReadable(pc+i,sizeof ending)&&!memcmp(vm_base+pc+i,ending,sizeof ending)){matched=true;break;}
     if(!matched)return false;
     labDoorRoom=0x070E0000u;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip705(){
@@ -761,7 +769,7 @@ static bool labSkip705(){
     }
     if(!segment)return false;
     labDoorRoom=0x07050000u;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkipChapter7(){
@@ -796,7 +804,7 @@ static bool labSkipChapter7(){
         for(unsigned offset=0;offset<128;++offset){
             if(!labReadable(pc+offset,size)||memcmp(vm_base+pc+offset,ending,size))continue;
             labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-            InterlockedExchange(&labVisualState,1);
+            labSetVisual(1);
             return true;
         }
     }
@@ -822,7 +830,7 @@ static bool labSkip606(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip602(){
@@ -846,7 +854,7 @@ static bool labSkip602(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip604(){
@@ -869,7 +877,7 @@ static bool labSkip604(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip605Variant3(){
@@ -903,7 +911,7 @@ static bool labSkip605Variant3(){
     if(!matched)return false;
 
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip607(){
@@ -929,7 +937,7 @@ static bool labSkip607(){
     }
     if(!matched)return false;
     labDoorRoom=0x06070000u;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip605(){
@@ -948,7 +956,7 @@ static bool labSkip605(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip608(){
@@ -969,7 +977,7 @@ static bool labSkip608(){
     }
     if(!matched)return false;
     labDoorRoom=0x06080000u;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip903(){
@@ -988,7 +996,7 @@ static bool labSkip903(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip603(){
@@ -1008,7 +1016,7 @@ static bool labSkip603(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=10;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip501(){
@@ -1027,7 +1035,7 @@ static bool labSkip501(){
     }
     if(!matched)return false;
     labDoorRoom=0x05010000u;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip404(){
@@ -1045,7 +1053,7 @@ static bool labSkip404(){
     }
     if(!matched)return false;
     labDoorRoom=0x04040200u;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip401Additional(){
@@ -1087,7 +1095,7 @@ static bool labSkip401Additional(){
     if(!matched)return false;
     if(returnScene)lab401ReturnTask=task;
     labDoorRoom=room;labDoorMode=returnScene?8u:(transfer?6u:7u);labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip206(){
@@ -1111,7 +1119,7 @@ static bool labSkip206(){
     }
     if(!matched)return false;
     labDoorRoom=0x02060000u;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip10B(){
@@ -1137,7 +1145,7 @@ static bool labSkip10B(){
     }
     if(!matched)return false;
     labDoorRoom=0x010B0000u;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip00F(){
@@ -1178,7 +1186,7 @@ static bool labSkip00F(){
     }
     if(!segment)return false;
     labDoorRoom=0x000F0000u;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip00B(){
@@ -1205,7 +1213,7 @@ static bool labSkip00B(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip008v0(){
@@ -1228,7 +1236,7 @@ static bool labSkip008v0(){
     }
     if(!matched)return false;
     labDoorRoom=0x00080000u;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip000Intro(){
@@ -1245,7 +1253,7 @@ static bool labSkip000Intro(){
     if(!preludeMatch&&!sceneMatch)return false;
     // Stop at the engine's handoff to the next task, before it shows text.
     labDoorRoom=0x00000100u;labDoorMode=4;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip204Or205(){
@@ -1287,7 +1295,7 @@ static bool labSkip204Or205(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip104(){
@@ -1300,7 +1308,7 @@ static bool labSkip104(){
     for(unsigned i=0;i<256;++i)if(labReadable(pc+i,sizeof ending)&&!memcmp(vm_base+pc+i,ending,sizeof ending)){matched=true;break;}
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip304(){
@@ -1313,7 +1321,7 @@ static bool labSkip304(){
     for(unsigned i=0;i<128;++i)if(labReadable(pc+i,sizeof ending)&&!memcmp(vm_base+pc+i,ending,sizeof ending)){matched=true;break;}
     if(!matched)return false;
     labDoorRoom=0x03040000;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip30F(){
@@ -1326,7 +1334,7 @@ static bool labSkip30F(){
     for(unsigned i=0;i<64;++i)if(labReadable(pc+i,sizeof ending)&&!memcmp(vm_base+pc+i,ending,sizeof ending)){matched=true;break;}
     if(!matched)return false;
     labDoorRoom=0x030F0000;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip311(){
@@ -1339,7 +1347,7 @@ static bool labSkip311(){
     for(unsigned i=0;i<64;++i)if(labReadable(pc+i,sizeof ending)&&!memcmp(vm_base+pc+i,ending,sizeof ending)){matched=true;break;}
     if(!matched)return false;
     labDoorRoom=0x03110200;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip310(){
@@ -1352,7 +1360,7 @@ static bool labSkip310(){
     for(unsigned i=0;i<64;++i)if(labReadable(pc+i,sizeof ending)&&!memcmp(vm_base+pc+i,ending,sizeof ending)){matched=true;break;}
     if(!matched)return false;
     labDoorRoom=0x03100100;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip30C(){
@@ -1369,7 +1377,7 @@ static bool labSkip30C(){
     }
     if(!matched)return false;
     labDoorRoom=0x030C0100;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip300(){
@@ -1382,7 +1390,7 @@ static bool labSkip300(){
     for(unsigned i=0;i<128;++i)if(labReadable(pc+i,sizeof ending)&&!memcmp(vm_base+pc+i,ending,sizeof ending)){matched=true;break;}
     if(!matched)return false;
     labDoorRoom=0x03000100;labDoorMode=3;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip308(){
@@ -1399,7 +1407,7 @@ static bool labSkip308(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip30A(){
@@ -1412,7 +1420,7 @@ static bool labSkip30A(){
     for(unsigned i=0;i<128;++i)if(labReadable(pc+i,sizeof ending)&&!memcmp(vm_base+pc+i,ending,sizeof ending)){matched=true;break;}
     if(!matched)return false;
     labDoorRoom=0x030A0000;labDoorMode=2;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip312(){
@@ -1425,7 +1433,7 @@ static bool labSkip312(){
     for(unsigned i=0;i<128;++i)if(labReadable(pc+i,sizeof ending)&&!memcmp(vm_base+pc+i,ending,sizeof ending)){matched=true;break;}
     if(!matched)return false;
     labDoorRoom=0x03120100;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip402(){
@@ -1438,7 +1446,7 @@ static bool labSkip402(){
        labWord(CV_SKIP_ENEMY_BASE+0x04u)==0x00380000u&&labWord(CV_SKIP_ENEMY_BASE+0x0Cu)==0x01000000u&&
        labWord(CV_SKIP_ENEMY_BASE+0x14u)!=0xC1700000u){
         labDoorRoom=0x04020000u;labDoorMode=12;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-        InterlockedExchange(&labVisualState,1);
+        labSetVisual(1);
         return true;
     }
     if((f70&0x01010010u)!=0x01010010u)return false;
@@ -1448,7 +1456,7 @@ static bool labSkip402(){
     for(unsigned i=0;i<64;++i)if(labReadable(pc+i,sizeof ending)&&!memcmp(vm_base+pc+i,ending,sizeof ending)){matched=true;break;}
     if(!matched)return false;
     labDoorRoom=0x04020000;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip403(){
@@ -1468,7 +1476,7 @@ static bool labSkip403(){
     }
     if(!matched)return false;
     labDoorRoom=0x04030100u;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip10D(){
@@ -1511,7 +1519,7 @@ static bool labSkip10D(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=timed?9u:(transfer?5u:0u);labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip105(){
@@ -1525,7 +1533,7 @@ static bool labSkip105(){
         static const unsigned char p1[]={0x5E,2,0,0,0xF8,0xF9,0,1,0x64,0x82,0x64,0x96,1,0};
         for(unsigned i=0;i<256;++i)if(labReadable(pc+i,sizeof p1)&&!memcmp(vm_base+pc+i,p1,sizeof p1)){
             labDoorRoom=0x01050000;labDoorMode=1;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-            InterlockedExchange(&labVisualState,1);
+            labSetVisual(1);
             return true;
         }
     }
@@ -1534,7 +1542,7 @@ static bool labSkip105(){
         static const unsigned char p2[]={0x69,0x17,1,0,0x69,0x29,1,0,0x64,0x80,0x13,1,0,0,0x39,0,0,0,0x12,1,5,8,0,0x3B,0,0,5,2,0,0x1F,0,0,0xFF};
         for(unsigned i=0;i<256;++i)if(labReadable(pc+i,sizeof p2)&&!memcmp(vm_base+pc+i,p2,sizeof p2)){
             labDoorRoom=0x01050000;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-            InterlockedExchange(&labVisualState,1);
+            labSetVisual(1);
             return true;
         }
     }
@@ -1575,7 +1583,7 @@ static bool labSkip009Event2(){
     }
     labDoorRoom=0x00090000u;labDoorMode=0;lab009Event2Mode=true;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
     lab906Delays=lab906Frames=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip002v1(){
@@ -1588,7 +1596,7 @@ static bool labSkip002v1(){
     for(unsigned i=0;i<1024;++i)if(labReadable(pc+i,sizeof ending)&&!memcmp(vm_base+pc+i,ending,sizeof ending)){matched=true;break;}
     if(!matched)return false;
     labDoorRoom=0x00020101;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkipDoor(){
@@ -1612,7 +1620,7 @@ static bool labSkipDoor(){
     for(unsigned i=0;i<512;++i)if(labReadable(pc+i,sizeof ending)&&!memcmp(vm_base+pc+i,ending,sizeof ending)){matched=true;break;}
     if(!matched)return false;
     labDoorRoom=0x00080100;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool lab906Active(){
@@ -1794,7 +1802,7 @@ static bool labSkip906(){
     if(!match)return false;
     labDoorRoom=0x09060000u;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
     lab906Delays=lab906Frames=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkipAlbinoid(){
@@ -1806,7 +1814,7 @@ static bool labSkipAlbinoid(){
     for(unsigned i=0;i<512;++i)if(labReadable(pc+i,sizeof ending)&&!memcmp(vm_base+pc+i,ending,sizeof ending)){matched=true;break;}
     if(!matched)return false;
     labDoorRoom=0x030E0000;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip401(){
@@ -1821,7 +1829,7 @@ static bool labSkip401(){
     if(!matched)return false;
     labDoorRoom=0x04010000u;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
     lab906Delays=lab906Frames=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip102(){
@@ -1847,7 +1855,7 @@ static bool labSkip102(){
     if(!matched)return false;
     labDoorRoom=0x01020000u;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
     lab906Delays=lab906Frames=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip003(){
@@ -1863,7 +1871,7 @@ static bool labSkip003(){
     for(unsigned i=0;i<128;++i)if(!memcmp(vm_base+pc+i,ending,sizeof ending)){matched=true;break;}
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip004(){
@@ -1886,7 +1894,7 @@ static bool labSkip004(){
     }
     if(!matched)return false;
     labDoorRoom=0x00040000u;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip005(){
@@ -1907,7 +1915,7 @@ static bool labSkip005(){
     if(!match)return false;
     labDoorRoom=room;labDoorMode=mode;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
     lab906Delays=lab906Frames=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip009(){
@@ -1922,7 +1930,7 @@ static bool labSkip009(){
     if(!match)return false;
     labDoorRoom=0x00090000u;labDoorMode=0;lab009Event2Mode=false;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
     lab906Delays=lab906Frames=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip009Variant(){
@@ -1942,7 +1950,7 @@ static bool labSkip009Variant(){
     if(!matched)return false;
     labDoorRoom=0x00090100u;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
     lab906Delays=lab906Frames=lab009LoopYields=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip91E(){
@@ -1980,7 +1988,7 @@ static bool labSkip91E(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=mode;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip007(){
@@ -1996,7 +2004,7 @@ static bool labSkip007(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip601(){
@@ -2013,7 +2021,7 @@ static bool labSkip601(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip301(){
@@ -2029,7 +2037,7 @@ static bool labSkip301(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip306(){
@@ -2045,7 +2053,7 @@ static bool labSkip306(){
     }
     if(!matched)return false;
     labDoorRoom=room;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 static bool labSkip91F(){
@@ -2058,7 +2066,7 @@ static bool labSkip91F(){
     static const unsigned char exitCode[]={0xFD,0x13,1,0,0,0x12,1,0x9E,1,0xFF,0,0,0};
     if(!labReadable(pc,sizeof exitCode)||memcmp(vm_base+pc,exitCode,sizeof exitCode))return false;
     labDoorRoom=0x091F0000u;labDoorMode=0;labDoorArmed=true;labDoorStarted=GetTickCount64();labDoorTicks=0;
-    InterlockedExchange(&labVisualState,1);
+    labSetVisual(1);
     return true;
 }
 
@@ -2070,12 +2078,169 @@ static int cv_cutscene_skip_is_skipping(){
     return labDoorArmed?1:0;
 }
 
+static bool labRunSkipMatchers(){
+    return !lab906Active()&&(
+        labSkip91F()||labSkip91E()||labSkip906()||labSkipAlbinoid()||
+        labSkip003()||labSkip004()||labSkip005()||labSkip007()||labSkip009()||labSkip009Variant()||
+        labSkipDoor()||labSkip002v1()||labSkip009Event2()||labSkip102()||labSkip105()||labSkip10D()||
+        labSkip401()||labSkip402()||labSkip308()||labSkip30A()||labSkip312()||labSkip30C()||
+        labSkip300()||labSkip301()||labSkip306()||labSkip30F()||labSkip311()||labSkip310()||labSkip304()||labSkip104()||
+        labSkip109Or10A()||labSkip204Or205()||labSkip000Intro()||labSkip008v0()||labSkip00B()||
+        labSkip00F()||labSkip10B()||labSkip206()||labSkip403()||labSkip401Additional()||labSkip404()||
+        labSkip501()||labSkip601()||labSkip603()||labSkip605()||labSkip607()||labSkip608()||labSkip605Variant3()||
+        labSkip604()||labSkip602()||labSkip606()||labSkipChapter7()||labSkip705()||labSkip70E()||
+        labSkip712()||labSkip713()||labSkip702()||labSkip70A()||labSkip70BOr710()||labSkip800()||
+        labSkip801()||labSkip715()||labSkip903()||labSkip904()||labSkip90A()||labSkip90B()||labSkip90E()||
+        labSkip910()||labSkip911()||labSkip912()||labSkip915()||labSkip916()||labSkip917()||
+        labSkip918()||labSkip91D()||labSkip920());
+}
+
+static bool labProbeSkippable(){
+    const auto s906d=lab906Delays,s906f=lab906Frames,s009y=lab009LoopYields;
+    const auto s009e=lab009Event2Mode,sArm=labDoorArmed;
+    const auto sRoom=labDoorRoom,sMode=labDoorMode,s401=lab401ReturnTask;
+    const auto sStart=labDoorStarted;
+    const auto sTicks=labDoorTicks,s109s=lab109Segment,s109w=lab109ShortenedWaits;
+    const auto s109e=lab109Ending,s109t2=lab109SecondTicks,s109tf=lab109FollowingTicks;
+    const auto s109a=lab109FollowingAt;
+    const auto s10dpc=lab10DTransferPC,s10dt=lab10DSavedTicks;
+    labProbeOnly=true;
+    const bool ok=labRunSkipMatchers();
+    labProbeOnly=false;
+    lab906Delays=s906d;lab906Frames=s906f;lab009LoopYields=s009y;
+    lab009Event2Mode=s009e;labDoorArmed=sArm;
+    labDoorRoom=sRoom;labDoorMode=sMode;lab401ReturnTask=s401;
+    labDoorStarted=sStart;
+    labDoorTicks=sTicks;lab109Segment=s109s;lab109ShortenedWaits=s109w;
+    lab109Ending=s109e;lab109SecondTicks=s109t2;lab109FollowingTicks=s109tf;
+    lab109FollowingAt=s109a;
+    lab10DTransferPC=s10dpc;lab10DSavedTicks=s10dt;
+    return ok;
+}
+
+static int labParseSelectVk(){
+    const char* env=std::getenv("PAD_KEYMAP");
+    if(env&&*env){
+        const char* p=env;
+        while(*p){
+            while(*p==','||*p==' ')++p;
+            if(!std::strncmp(p,"select=",7)){
+                int vk=std::atoi(p+7);
+                if(vk>0&&vk<256)return vk;
+                break;
+            }
+            while(*p&&*p!=',')++p;
+        }
+    }
+    return k_pad_default_key[PA_SELECT];
+}
+
+static void labVkLabel(int vk,wchar_t out[24]){
+    switch(vk){
+    case VK_TAB: std::wcscpy(out,L"TAB"); return;
+    case VK_BACK: std::wcscpy(out,L"BACKSPACE"); return;
+    case VK_RETURN: std::wcscpy(out,L"ENTER"); return;
+    case VK_SPACE: std::wcscpy(out,L"SPACE"); return;
+    case VK_ESCAPE: std::wcscpy(out,L"ESC"); return;
+    case VK_LSHIFT: case VK_RSHIFT: case VK_SHIFT: std::wcscpy(out,L"SHIFT"); return;
+    case VK_LCONTROL: case VK_RCONTROL: case VK_CONTROL: std::wcscpy(out,L"CTRL"); return;
+    case VK_LMENU: case VK_RMENU: case VK_MENU: std::wcscpy(out,L"ALT"); return;
+    case VK_UP: std::wcscpy(out,L"UP"); return;
+    case VK_DOWN: std::wcscpy(out,L"DOWN"); return;
+    case VK_LEFT: std::wcscpy(out,L"LEFT"); return;
+    case VK_RIGHT: std::wcscpy(out,L"RIGHT"); return;
+    case VK_CAPITAL: std::wcscpy(out,L"CAPS"); return;
+    default: break;
+    }
+    if((vk>='A'&&vk<='Z')||(vk>='0'&&vk<='9')){out[0]=wchar_t(vk);out[1]=0;return;}
+    if(vk>=VK_F1&&vk<=VK_F12){std::swprintf(out,24,L"F%d",vk-VK_F1+1);return;}
+    UINT scan=MapVirtualKeyW(UINT(vk),MAPVK_VK_TO_VSC);
+    if(scan){
+        if(vk==VK_INSERT||vk==VK_DELETE||vk==VK_HOME||vk==VK_END||vk==VK_PRIOR||vk==VK_NEXT)scan|=0x100u;
+        wchar_t tmp[32]={};
+        if(GetKeyNameTextW(LONG(scan<<16),tmp,31)>0){
+            int n=0;
+            for(;tmp[n]&&n<16;++n)out[n]=std::towupper(tmp[n]);
+            out[n]=0;
+            return;
+        }
+    }
+    std::wcscpy(out,L"TAB");
+}
+
+static bool labUseKeyboardHint(){
+    const char* ov=std::getenv("CV_BUTTON_ICONS");
+    if(ov&&*ov){
+        if(!std::strcmp(ov,"keyboard"))return true;
+        if(!std::strcmp(ov,"ps")||!std::strcmp(ov,"xbox")||!std::strcmp(ov,"switch"))return false;
+    }
+    const int last=pad_last_input();
+    return last==PAD_INPUT_KEYBOARD||last==PAD_KIND_NONE;
+}
+
+static int labLangIndex(){
+    const char* lg=std::getenv("SRT_LANGUAGE");
+    if(!lg||!*lg)return 1;
+    static const char* const ids[13]={"pt","en","es","ja","fr","de","it","pl","tr","ar","zh","ko","ru"};
+    for(int i=0;i<13;++i)if(!std::strcmp(lg,ids[i]))return i;
+    return 1;
+}
+
+static void labFormatSkipHint(int source,bool useKb,wchar_t out[96]){
+    static const wchar_t* const kCutscene[13]={
+        L"Cutscene",L"Cutscene",L"Cinem\u00e1tica",L"\u30ab\u30c3\u30c8\u30b7\u30fc\u30f3",
+        L"Cin\u00e9matique",L"Zwischensequenz",L"Filmato",L"Przerywnik",
+        L"Ara sahne",L"\u0645\u0634\u0647\u062f",L"\u8fc7\u573a\u52a8\u753b",L"\ucef7\uc2e0",L"\u041a\u0430\u0442-\u0441\u0446\u0435\u043d\u0430"
+    };
+    static const wchar_t* const kEvent[13]={
+        L"Elevador",L"Elevator",L"Ascensor",L"\u30a8\u30ec\u30d9\u30fc\u30bf\u30fc",
+        L"Ascenseur",L"Aufzug",L"Ascensore",L"Winda",
+        L"Asans\u00f6r",L"\u0645\u0635\u0639\u062f",L"\u7535\u68af",L"\uc5d8\ub9ac\ubca0\uc774\ud130",L"\u041b\u0438\u0444\u0442"
+    };
+    static const wchar_t* const kSkip[13]={
+        L"Pular",L"Skip",L"Saltar",L"\u30b9\u30ad\u30c3\u30d7",
+        L"Passer",L"\u00dcberspringen",L"Salta",L"Pomi\u0144",
+        L"Ge\u00e7",L"\u062a\u062e\u0637\u064a",L"\u8df3\u8fc7",L"\uac74\ub108\ub6f0\uae30",L"\u041f\u0440\u043e\u043f\u0443\u0441\u0442\u0438\u0442\u044c"
+    };
+    const int li=labLangIndex();
+    wchar_t key[24];
+    if(useKb)labVkLabel(labParseSelectVk(),key);
+    else std::wcscpy(key,L"SELECT");
+    std::swprintf(out,96,L"%ls\x01%ls\x02%ls",source==1?kEvent[li]:kCutscene[li],key,kSkip[li]);
+}
+
+extern "C" void cv_skip_hint_update(int source,int ready){
+    if(source<0||source>1)return;
+    static int s_ready[2]={0,0};
+    static int s_shown_src=-1;
+    static int s_shown_kb=-1;
+    static int s_shown_vk=-1;
+    s_ready[source]=ready?1:0;
+    const int want=s_ready[0]?0:(s_ready[1]?1:-1);
+    if(want<0){
+        if(s_shown_src>=0){
+            s_shown_src=-1;s_shown_kb=-1;s_shown_vk=-1;
+            perf_overlay_skip_hint(nullptr,0);
+        }
+        return;
+    }
+    const int kb=labUseKeyboardHint()?1:0;
+    const int vk=kb?labParseSelectVk():0;
+    if(want!=s_shown_src||kb!=s_shown_kb||vk!=s_shown_vk){
+        s_shown_src=want;s_shown_kb=kb;s_shown_vk=vk;
+        wchar_t buf[96];
+        labFormatSkipHint(want,kb!=0,buf);
+        perf_overlay_skip_hint(buf,1);
+    }
+}
+
 static unsigned cv_cutscene_skip_report(unsigned buttons,int fresh){
     static bool consumeSelect;
     static unsigned previous;
     const bool enabled=cv_options::enabled("CV_SKIP_ALL_CUTSCENES");
     if(!enabled&&!labDoorArmed){
         consumeSelect=false;
+        cv_skip_hint_update(0,0);
         if(fresh)previous=buttons;
         return buttons;
     }
@@ -2089,22 +2254,11 @@ static unsigned cv_cutscene_skip_report(unsigned buttons,int fresh){
     if(!(buttons&1u))consumeSelect=false;
     const bool select=(buttons&1u)&&!(previous&1u);
     if(select&&enabled&&sysNow){
-        const bool accepted=!lab906Active()&&(
-            labSkip91F()||labSkip91E()||labSkip906()||labSkipAlbinoid()||
-            labSkip003()||labSkip004()||labSkip005()||labSkip007()||labSkip009()||labSkip009Variant()||
-            labSkipDoor()||labSkip002v1()||labSkip009Event2()||labSkip102()||labSkip105()||labSkip10D()||
-            labSkip401()||labSkip402()||labSkip308()||labSkip30A()||labSkip312()||labSkip30C()||
-            labSkip300()||labSkip301()||labSkip306()||labSkip30F()||labSkip311()||labSkip310()||labSkip304()||labSkip104()||
-            labSkip109Or10A()||labSkip204Or205()||labSkip000Intro()||labSkip008v0()||labSkip00B()||
-            labSkip00F()||labSkip10B()||labSkip206()||labSkip403()||labSkip401Additional()||labSkip404()||
-            labSkip501()||labSkip601()||labSkip603()||labSkip605()||labSkip607()||labSkip608()||labSkip605Variant3()||
-            labSkip604()||labSkip602()||labSkip606()||labSkipChapter7()||labSkip705()||labSkip70E()||
-            labSkip712()||labSkip713()||labSkip702()||labSkip70A()||labSkip70BOr710()||labSkip800()||
-            labSkip801()||labSkip715()||labSkip903()||labSkip904()||labSkip90A()||labSkip90B()||labSkip90E()||
-            labSkip910()||labSkip911()||labSkip912()||labSkip915()||labSkip916()||labSkip917()||
-            labSkip918()||labSkip91D()||labSkip920());
+        const bool accepted=labRunSkipMatchers();
         consumeSelect=accepted;
     }
+    const bool wantHint=enabled&&!labDoorArmed&&sysNow&&!inFreeGameplay&&labProbeSkippable();
+    cv_skip_hint_update(0,wantHint?1:0);
     previous=buttons;
     return (consumeSelect||selectGuard)?(buttons&~1u):buttons;
 }

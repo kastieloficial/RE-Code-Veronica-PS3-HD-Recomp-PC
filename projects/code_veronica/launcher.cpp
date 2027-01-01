@@ -445,6 +445,7 @@ struct Settings {
     bool srt=true;
     bool srt_parts[6]={false,false,false,false,false,false}; // name, health, time, stats, inventory, lrt
     bool srt_hits=false; // No-Damage / Hit counter in SRT panel
+    bool srt_kills=false; // Enemy & boss kill counter in SRT panel
     bool srt_border=true, ghost_panel_border=true;
     bool srt_free=true,srt_separate=true;
     int srt_inventory_scale=100,srt_main_x=0,srt_main_y=0,srt_inv_x=1000,srt_inv_y=0;
@@ -910,6 +911,7 @@ Settings load_settings()
     { const wchar_t* keys[]={L"nome",L"vida",L"tempo",L"contadores",L"inventario",L"lrt"};
       for(int i=0;i<6;i++)s.srt_parts[i]=_wtoi(ini_get(L"srt",keys[i],L"0").c_str())!=0; }
     s.srt_hits=_wtoi(ini_get(L"srt",L"hits",L"0").c_str())!=0;
+    s.srt_kills=_wtoi(ini_get(L"srt",L"kills",L"0").c_str())!=0;
     s.srt_enemies=std::clamp(_wtoi(ini_get(L"srt",L"inimigos",L"0").c_str()),0,99);
     if(s.srt_enemies>5&&s.srt_enemies!=99)s.srt_enemies=5;
     s.srt_corner=std::clamp(_wtoi(ini_get(L"srt",L"posicao",L"0").c_str()),0,3);
@@ -1067,6 +1069,7 @@ void save_settings(const Settings& s)
     { const wchar_t* keys[]={L"nome",L"vida",L"tempo",L"contadores",L"inventario",L"lrt"};
       for(int i=0;i<6;i++)ini_set(L"srt",keys[i],s.srt_parts[i]?L"1":L"0"); }
     ini_set(L"srt",L"hits",s.srt_hits?L"1":L"0");
+    ini_set(L"srt",L"kills",s.srt_kills?L"1":L"0");
     ini_set(L"srt",L"inimigos",std::to_wstring(s.srt_enemies));
     ini_set(L"srt",L"posicao",std::to_wstring(s.srt_corner));
     ini_set(L"srt",L"mover_livremente",s.srt_free?L"1":L"0");
@@ -1322,7 +1325,7 @@ enum {
     ID_LOG_VIEW = 2100, ID_LOG_COPY, ID_LOG_SAVE, ID_LOG_FOLDER,
     ID_HOTKEY=3300, ID_HOTKEY_RESET=3310, ID_HOTKEY_RESTORE=3320,   /* + cv_port_hotkeys::Id: the Shortcuts page */
     ID_SHADER_COMPILER=3090, ID_SHADER_OPT = 2200,                                          /* + k_shader_opts index */
-    ID_SRT=2400, ID_SRT_PART=2410, ID_SRT_HITS=2419, ID_DD_SRT_ENEMIES=2420, ID_DD_SRT_CORNER, ID_DD_SRT_LANGUAGE, ID_SRT_SCALE, ID_SRT_OPACITY,
+    ID_SRT=2400, ID_SRT_PART=2410, ID_SRT_KILLS=2418, ID_SRT_HITS=2419, ID_DD_SRT_ENEMIES=2420, ID_DD_SRT_CORNER, ID_DD_SRT_LANGUAGE, ID_SRT_SCALE, ID_SRT_OPACITY,
     ID_DD_OV_CORNER = 2450, ID_DD_OV_LAYOUT, ID_DD_SRT_INVPOS, ID_DD_SRT_WINDOW, ID_DD_SRT_BOSSBAR, ID_DD_OV_SIZE, ID_DD_OV_BG,
     ID_TEX_BROWSE = 2300, ID_TEX_OPEN, ID_TEX_REPLACE, ID_TEX_DUMP, ID_TEX_DUMP_BROWSE, ID_TEX_DUMP_OPEN, ID_TEX_ALL, ID_TEX_ALL_RUN, ID_TEX_FORMAT_PNG, ID_TEX_FORMAT_DDS,
     ID_SKIN_BROWSE = 2320, ID_SKIN_OPEN, ID_SKIN_DEFAULT,
@@ -1711,7 +1714,7 @@ void section(Graphics& gr, const std::wstring& t, float x, float y, float w, con
 
 
 /* Release shown under the sidebar, beside the credit. Bump it per release. */
-const wchar_t* const k_launcher_version = L"v3.0.3.5";
+const wchar_t* const k_launcher_version = L"v3.0.3.6";
 extern "C" const wchar_t* cv_launcher_version(void) { return k_launcher_version; }   /* cv_discord.cpp */
 
 /* ---------------------------------------------------------------- updates
@@ -3784,9 +3787,9 @@ void srt_slider(Graphics& gr,int id,RectF r,int value,int minimum,int maximum,co
 const wchar_t* slt(cv_srt_layout_text::Id id){return cv_srt_layout_text::texts[g_lang][id];}
 RectF srt_layout_preview(){return g_srt_preview_rect;}
 float srt_main_logical_h(){
-    const bool any_main=g.s.srt_parts[0]||g.s.srt_parts[1]||g.s.srt_parts[2]||g.s.srt_parts[3]||g.s.srt_parts[5]||g.s.srt_hits||g.s.srt_enemies>0;
+    const bool any_main=g.s.srt_parts[0]||g.s.srt_parts[1]||g.s.srt_parts[2]||g.s.srt_parts[3]||g.s.srt_parts[5]||g.s.srt_hits||g.s.srt_kills||g.s.srt_enemies>0;
     if(!any_main)return 0.f;
-    int h=16+(g.s.srt_parts[0]?28:0)+(g.s.srt_parts[1]?104:0)+(g.s.srt_parts[2]?(g.s.srt_parts[5]?36:40):0)+(g.s.srt_parts[5]?40:0)+(g.s.srt_parts[3]?45:0)+(g.s.srt_hits?44:0);
+    int h=16+(g.s.srt_parts[0]?28:0)+(g.s.srt_parts[1]?104:0)+(g.s.srt_parts[2]?(g.s.srt_parts[5]?36:40):0)+(g.s.srt_parts[5]?40:0)+(g.s.srt_parts[3]?45:0)+((g.s.srt_hits||g.s.srt_kills)?45:0);
     if(g.s.srt_enemies>0){
         const int ec=(g.s.srt_enemies==99)?5:g.s.srt_enemies;
         h+=28+ec*39+(g.s.srt_boss_bar==0?68:0);
@@ -4042,10 +4045,17 @@ void draw_srt(Graphics& gr,const Font& head,const Font& body,const Font& fsm)
         L"Hasar sayac\u0131 (No-Damage)", L"\u0639\u062f\u0627\u062f \u0627\u0644\u0636\u0631\u0631 (No-Damage)",
         L"\u53d7\u51fb\u8ba1\u6570\u5668 (No-Damage)", L"\ud53c\uaca9 \uce74\uc6b4\ud130 (No-Damage)", L"\u0421\u0447\u0451\u0442\u0447\u0438\u043a \u0443\u0440\u043e\u043d\u0430 (No-Damage)"
     };
+    static const wchar_t* const k_srt_kills_lbl[LANG_COUNT] = {
+        L"Contador de abates", L"Kill counter", L"Contador de bajas",
+        L"\u6483\u7834\u30ab\u30a6\u30f3\u30bf\u30fc", L"Compteur d'\u00e9liminations",
+        L"Kill-Z\u00e4hler", L"Contatore uccisioni", L"Licznik zab\u00f3jstw",
+        L"\u00d6ld\u00fcrme sayac\u0131", L"\u0639\u062f\u0627\u062f \u0627\u0644\u0642\u062a\u0644\u0649",
+        L"\u51fb\u6740\u8ba1\u6570\u5668", L"\ucc98\uce58 \uce74\uc6b4\ud130", L"\u0421\u0447\u0451\u0442\u0447\u0438\u043a \u0443\u0431\u0438\u0439\u0441\u0442\u0432"
+    };
     const int lg_srt = (g_lang >= 0 && g_lang < LANG_COUNT) ? g_lang : LANG_EN;
     cat_bar(k_srt_sec_info[lg_srt],y);
     const float ix=x+14.f,iw=w-28.f;
-    draw_box(x,y,w,3*ROW+10.f);
+    draw_box(x,y,w,4*ROW+10.f);
     {
         /* Three columns of compact rows; the last one is wider, for the two lists */
         const float gap3=28.f,c1=(iw-2*gap3)*0.29f,c2=(iw-2*gap3)*0.31f,c3=iw-2*gap3-c1-c2,ry=y+5.f;
@@ -4058,10 +4068,11 @@ void draw_srt(Graphics& gr,const Font& head,const Font& body,const Font& fsm)
             row_switch(xs[c],ry+k*ROW,ws[c],g.s.srt_parts[i],ID_SRT_PART+i,lbl,L"",fsm,k==2);
         }
         row_switch(x3,ry,c3,g.s.srt_hits,ID_SRT_HITS,k_srt_hits_lbl[lg_srt],L"",fsm);
-        row_list(x3,ry+ROW,c3,ID_DD_SRT_ENEMIES,k_srt_area_enemies[lg_srt],L"",srt_enemy_value(g.s.srt_enemies));
-        row_list(x3,ry+2*ROW,c3,ID_DD_SRT_BOSSBAR,T(S_SRT_BOSS_BAR),L"",T(S_SRT_BOSS_PANEL+g.s.srt_boss_bar),true);
+        row_switch(x3,ry+ROW,c3,g.s.srt_kills,ID_SRT_KILLS,k_srt_kills_lbl[lg_srt],L"",fsm);
+        row_list(x3,ry+2*ROW,c3,ID_DD_SRT_ENEMIES,k_srt_area_enemies[lg_srt],L"",srt_enemy_value(g.s.srt_enemies));
+        row_list(x3,ry+3*ROW,c3,ID_DD_SRT_BOSSBAR,T(S_SRT_BOSS_BAR),L"",T(S_SRT_BOSS_PANEL+g.s.srt_boss_bar),true);
     }
-    y+=3*ROW+22.f;
+    y+=4*ROW+22.f;
 
     /* 2. Appearance and placement in one box: compact rows at the left, the screen to drag the panels on at the right */
     const bool inv_on=g.s.srt_parts[4]!=0;
@@ -4123,7 +4134,7 @@ void draw_srt(Graphics& gr,const Font& head,const Font& body,const Font& fsm)
                 if(g.s.srt_parts[2])layers.push_back({T(S_SRT_TIME),g.s.srt_parts[5]?36.f:40.f});
                 if(g.s.srt_parts[5])layers.push_back({T(S_SRT_LRT),40.f});
                 if(g.s.srt_parts[3])layers.push_back({T(S_SRT_STATS),45.f});
-                if(g.s.srt_hits)layers.push_back({L"Hits / No-Damage",44.f});
+                if(g.s.srt_hits||g.s.srt_kills)layers.push_back({(g.s.srt_hits&&g.s.srt_kills)?L"Hits / Kills":(g.s.srt_hits?L"Hits":k_srt_kills_lbl[lg_srt]),45.f});
                 if(g.s.srt_enemies>0){
                     const int ec=(g.s.srt_enemies==99)?5:g.s.srt_enemies;
                     std::wstring el=std::wstring(T(S_SRT_ENEMIES))+L" ("+srt_enemy_value(g.s.srt_enemies)+L")";
@@ -6106,6 +6117,7 @@ void click(int id)
     else if(id==ID_SRT)toggle_srt();
     else if(id>=ID_SRT_PART&&id<ID_SRT_PART+6) {g.s.srt_parts[id-ID_SRT_PART]^=true;set_srt_env();changed();}
     else if(id==ID_SRT_HITS) {g.s.srt_hits=!g.s.srt_hits;set_srt_env();changed();}
+    else if(id==ID_SRT_KILLS) {g.s.srt_kills=!g.s.srt_kills;set_srt_env();changed();}
     else if(id==ID_SRT_FREE){g.s.srt_free=!g.s.srt_free;if(!g.s.srt_free)g.s.srt_separate=false;set_srt_env();changed();}
     else if(id==ID_SRT_SEPARATE){g.s.srt_separate=!g.s.srt_separate;if(g.s.srt_separate){g.s.srt_free=true;g.s.srt_parts[4]=true;}set_srt_env();changed();}
     else if(id==ID_SRT_RESET){g.s.srt_main_x=0;g.s.srt_main_y=0;g.s.srt_inv_x=1000;g.s.srt_inv_y=0;g.s.ghost_panel_x=980;g.s.ghost_panel_y=780;set_env("CV_GHOST_POS_X","980");set_env("CV_GHOST_POS_Y","780");set_env("CV_GHOST_POS_GEN",std::to_string(++g_ghost_pos_gen));std::error_code ec;fs::remove(port_directory()/L"ghosts"/L"panel_pos.txt",ec);set_env("SRT_RESET_WINDOWS","1");set_srt_env();set_env("SRT_RESET_WINDOWS","");changed();}
@@ -6628,6 +6640,7 @@ void set_srt_env()
     const char* keys[]={"SRT_NAME","SRT_HEALTH","SRT_TIME","SRT_STATS","SRT_INVENTORY","SRT_LRT"};
     for(int i=0;i<6;i++)set_env(keys[i],g.s.srt_parts[i]?"1":"0");
     set_env("SRT_HITS",g.s.srt_hits?"1":"0");
+    set_env("SRT_KILLS",g.s.srt_kills?"1":"0");
     set_env("SRT_OPACITY",std::to_string(g.s.srt_opacity));
     set_env("SRT_INVENTORY_POS",g.s.srt_inventory_below?"below":"side");
     set_env("SRT_WINDOW",g.s.srt_window?"1":"0");

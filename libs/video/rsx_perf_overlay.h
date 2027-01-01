@@ -28,6 +28,9 @@ const rsx_ui_quad* perf_overlay_quads(uint32_t w, uint32_t h, uint32_t* count);
  * whether or not the overlay is on: on: 1 a green tick, 0 a grey
  * "off" sign, 2 a camera, 3 a clock, -1 a red cross (it failed). Any thread. */
 void perf_overlay_toast(const wchar_t* text, int on);
+/* Persistent bottom-right hint pill (e.g. skippable 3D cutscene indicator).
+ * Fades in while visible != 0, fades out when visible == 0. Any thread. */
+void perf_overlay_skip_hint(const wchar_t* text, int visible);
 #ifdef __cplusplus
 }
 #endif
